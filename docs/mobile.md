@@ -77,6 +77,7 @@ git commit -m "chore(mobile): update mobile submodule"
 
 ## MYOC 发布与签名说明
 
+- MYOC 硬规则：移动端（`mobile/`）与主仓的改动在推送到 `origin` 前，均须先合并到各自的 `main` 分支；移动端先合并并推送其 `main`，主仓再更新子模块指针、合并并推送到主仓 `main`。
 - 桌面端与移动端均通过各自的受保护 GitHub Environment `myoc-release` 发布正式 GitHub Release：
   桌面端使用主仓库的 `.github/workflows/myoc-windows.yml`，移动端使用 `mobile/` 内的
   `.github/workflows/myoc-android.yml`。

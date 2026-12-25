@@ -99,13 +99,13 @@
 
 ## 双端 GitHub 云端编译与更新规范
 
-- **目标分支与本地约束**：主仓实施目标分支统一为 `main`；不安装重型编译工具链、不在本地运行 Gradle/桌面构建、不擅自 push、不擅自修改工作流触发与签名策略。本地只做非编译静态检查：`py -3 scripts/translations.py all`、色彩对比度验算、`git diff --check` 与仓库隔离检查。
+- **目标分支与本地约束**：主仓与移动端实施/推送目标分支统一为 `main`；所有改动在推送到 `origin` 前必须先合并到各自的 `main` 分支；不安装重型编译工具链、不在本地运行 Gradle/桌面构建、不擅自 push、不擅自修改工作流触发与签名策略。本地只做非编译静态检查：`py -3 scripts/translations.py all`、色彩对比度验算、`git diff --check` 与仓库隔离检查。
 - **桌面 Windows**（`MYOC` 仓库 `main`）：
   - 工作流 `.github/workflows/myoc-windows.yml`（710 行）；普通 `main` push 不触发，须手动 `workflow_dispatch`。
   - 默认 `publish_release = false`；版本留空生成 `0.0.1-dev.<7位短SHA>`，产物为 `MYOC-V<version>-Windows-x64.zip` 与同名 `.sha256`，artifact `MYOC-Windows-x64` 保留 5 天。
   - 正式发布需另行授权：仅在 `main` 设置 `publish_release = true`（需显式 `X.Y.Z` 版本）或推送 `vX.Y.Z` 标签，经受保护 `myoc-release` environment校验版本并发布 GitHub Releases。
 - **手机 Android**（`mobile` 仓库 `main`）：按以下顺序执行，严格区分普通构建与正式发布：
-  1. 本地只执行非编译静态检查：`py -3 scripts/translations.py all`、色彩对比度验算、`git diff --check`。
+  1. 本地只执行非编译静态检查：`py -3 scripts/translations.py all`、色彩对比度验算、`git diff --check`；推送前必须先将所有改动合并到 `main` 分支。
   2. 获授权后将目标提交推送至 `main`；普通 `main` 推送不自动触发 `ci.yml`。
   3. 手动触发 `.github/workflows/ci.yml`（`workflow_dispatch`）运行完整 Android 质量门禁：`scripts/check.sh` 覆盖 translations、全模块 `assembleDebug`、全模块 `lintDebug` 与全模块 `testDebugUnitTest`（包含 `:core:testDebugUnitTest`）；手动运行同时检查 `relay/`，不会发布 `dev-latest`（仅 `push` 到 `dev` 才发布）。
   4. 门禁通过后，对同一目标提交手动触发 `.github/workflows/myoc-android.yml`（默认 `publish_release = false`，`version` 留空自动生成 `0.0.1-dev.<7位短SHA>`）；该工作流运行 translations、`settings`/`drawer`/`app` 单测、`settings` lint 与 `assembleRelease`，产出 `MYOC-V<version>-Android-unsigned.apk` 为 artifact `MYOC-Android-unsigned`（保留 5 天），不直接运行 `:core:testDebugUnitTest`，且不发布 Release。
