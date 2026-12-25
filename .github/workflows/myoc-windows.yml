@@ -15,8 +15,8 @@ jobs:
         working-directory: packages/desktop
         shell: pwsh
     env:
-      OPENCODE_RUNE_VERSION: 0.1.0-beta.1
-      OPENCODE_RUNE_WINDOW_TITLE: MYOC Islands
+      OPENCODE_RUNE_VERSION: 0.0.1
+      OPENCODE_RUNE_WINDOW_TITLE: MYOC
       OPENCODE_RUNE_BUILD_CHANNEL: local
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '3'
@@ -29,18 +29,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/desktop
-          save-if: always
+          cache-on-failure: true
       - run: cargo build --locked -p opencode-desktop --profile release-quick
       - name: Package portable desktop
         run: |
           New-Item -ItemType Directory -Path dist
           Copy-Item target/release-quick/opencode-desktop.exe dist/
           Copy-Item ../../LICENSE dist/
-          Compress-Archive -Path dist/* -DestinationPath MYOC-Windows-x64.zip
-          Get-FileHash MYOC-Windows-x64.zip
+          Compress-Archive -Path dist/* -DestinationPath MYOC-V0.0.1-Windows-x64.zip
+          Get-FileHash MYOC-V0.0.1-Windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: MYOC-Windows-x64
-          path: packages/desktop/MYOC-Windows-x64.zip
+          path: packages/desktop/MYOC-V0.0.1-Windows-x64.zip
           if-no-files-found: error
           retention-days: 5
