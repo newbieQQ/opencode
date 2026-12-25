@@ -541,6 +541,7 @@
   "rune.navigation.hide.verb.reply": "Ocultar hasta recibir una respuesta",
   "rune.navigation.manualGroupBy.none": "No agrupar",
   "rune.navigation.mode.sidebar": "Barra lateral",
+  "rune.navigation.mode.islands": "Islas",
   "rune.navigation.row.count": "Número de sesiones",
   "rune.navigation.row.project": "Proyecto",
   "rune.navigation.row.server": "Servidor",

@@ -95,13 +95,14 @@ impl PanelsHost for App {
         fn panel_render(&self, p: &Pal, ctx: &PanelViewCtx<'_>) -> El = render;
         fn panel_is_wide(&self, plugin: &str) -> bool = wide;
         fn panel_launchers(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLauncherDesc> = launchers;
+        fn session_menu_tools(&self, session: &str) -> Vec<(&'static str, PanelLauncherDesc)> = session_menu_tools;
+        fn open_panel_entry(&mut self, plugin: &str, id: &str, pane: SessionPane, tx: &mut Tx) = open_entry;
         fn panel_closed(&mut self, plugin: &str, session: &str, tab: &str, tx: &mut Tx) = closed;
         fn panel_closed_info(&self, plugin: &str, session: &str, tab: &PanelTabDesc) -> ClosedTabInfo = closed_info;
         fn panel_restore(&mut self, plugin: &str, session: &str, tab: &str, data: Option<&str>, tx: &mut Tx) -> bool = restore;
         fn panel_home_pane(&self, plugin: &str) -> Option<SessionPane> = home_pane;
     );
     crate::kernel::forward_self_to!(crate::plugin_host::panels =>
-        fn open_panel_entry(&mut self, plugin: &str, id: &str, pane: SessionPane, tx: &mut Tx) = open_entry;
         fn hover_panel_entry(&mut self, plugin: &str, id: &str, tx: &mut Tx) = hover_entry;
         fn panel_tab_lead(&self, p: &Pal, plugin: &str, tab: &PanelTabDesc, selected: bool) -> Option<El> = tab_lead;
         fn panel_tab_lead_stamp(&self, p: &Pal, plugin: &str, tab: &PanelTabDesc, selected: bool) -> Option<u64> = tab_lead_stamp;
@@ -157,6 +158,10 @@ impl PanelsHost for App {
         self.settings.shared_side_panel
     }
 
+    fn island_layout(&self) -> bool {
+        self.settings.new_navigation.islands() && !self.narrow()
+    }
+
     fn panel_chrome(&self) -> PanelChrome {
         let c = crate::view::chrome();
         let mut h = DefaultHasher::new();
@@ -169,6 +174,7 @@ impl PanelsHost for App {
             std::mem::discriminant(&c.layout),
             c.narrow,
             c.bottom,
+            self.island_layout(),
         )
             .hash(&mut h);
         PanelChrome {

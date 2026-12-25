@@ -66,6 +66,8 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
     let hide_all = matches!(heading, SectionHeading::Status(StatusBucket::Idle)) && !(sec.unread.is_empty() && sec.read.is_empty());
     // A project's group, in either sort, has the project's + and menu (`project_head`).
     let project = matches!(heading, SectionHeading::Project { .. });
+    let nav = &s.settings.new_navigation;
+    let draggable = project && (!nav.islands() || nav.project_sort == opencode_feature_settings::new_navigation::ProjectSort::Manual);
     let has_context = project || has_marks || hide_all;
     let menu_server: Option<&ServerKey> = has_context.then(|| match heading {
         SectionHeading::Project { server: Some(srv), .. } => srv,
@@ -115,6 +117,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             SectionHeading::Hidden => 6u8.hash(&mut h),
             SectionHeading::Date(d) => (7u8, d.id()).hash(&mut h),
         }
+        draggable.hash(&mut h);
         sec.unread.len().hash(&mut h);
         for (srv, id) in sec.unread.iter() {
             (srv.as_str(), id.as_str()).hash(&mut h);
@@ -231,7 +234,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             (hdr, hdr_end) = section_head::end(s, p, hdr, end, marked, options && !tray, sec.collapsed);
         }
         // A project's group moves by its header (`group_drag`).
-        if matches!(heading, SectionHeading::Project { .. }) {
+        if draggable {
             let drag_id = sec.id.clone();
             hdr = hdr.on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| super::group_drag::on_drag(s, &drag_id, d, tx));
         }

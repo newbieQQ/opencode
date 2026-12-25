@@ -31,7 +31,7 @@ fn move_menu(s: &App, except: Option<&str>) -> Option<Menu> {
 /// A right-click on tab `uid`.
 pub(super) fn tab(s: &mut App, uid: &str, press: PointerPress, tx: &mut Tx) {
     let sel = sec::state(s).selection.uids().to_vec();
-    if sel.len() >= 2 && sel.iter().any(|u| u == uid) {
+    if sec::on(s) && sel.len() >= 2 && sel.iter().any(|u| u == uid) {
         return batch(s, sel, press.into(), tx);
     }
     sec::clear_selection(s);
@@ -126,6 +126,7 @@ pub(crate) fn session_add_to(s: &App, uid: &str) -> Menu {
 
 /// Runs an item [`session_add_to`] added; `false` for another id.
 pub(crate) fn run_session_menu(s: &mut App, uid: &str, id: &str, tx: &mut Tx) -> bool {
+    if !sec::in_recent(s) { return false; }
     match id {
         "sec:new" => sec::sessions::create(s, uid, tx),
         "sec:out" => sec::sessions::remove(s, uid),
@@ -139,7 +140,7 @@ pub(crate) fn run_session_menu(s: &mut App, uid: &str, id: &str, tx: &mut Tx) ->
 
 /// Runs an item [`tab_menu_lines`] added; `false` for another id.
 pub(crate) fn run_tab_menu(s: &mut App, uid: &str, id: &str, tx: &mut Tx) -> bool {
-    if !id.starts_with("sec:") || s.tab(uid).is_none() {
+    if !id.starts_with("sec:") || !sec::on(s) || s.tab(uid).is_none() {
         return false;
     }
     let uids = [uid.to_owned()];
@@ -156,6 +157,7 @@ pub(crate) fn run_tab_menu(s: &mut App, uid: &str, id: &str, tx: &mut Tx) -> boo
 }
 
 fn run(s: &mut App, uids: &[String], id: &str, at: PopupAnchor, tx: &mut Tx) {
+    if !sec::on(s) { return; }
     match id {
         "sec:new" => sec::create(s, uids, tx),
         "sec:out" => sec::ungroup(s, uids),
@@ -188,6 +190,7 @@ fn confirm_delete(s: &mut App, uids: Vec<String>, at: PopupAnchor, tx: &mut Tx) 
 
 /// A right-click on section `id`'s header in the Recent sidebar: rename, fold, remove.
 pub(super) fn recent_header(s: &mut App, id: &str, collapsed: bool, at: PopupAnchor, tx: &mut Tx) {
+    if !sec::in_recent(s) { return; }
     let Some(section) = sec::state(s).doc.get(id).cloned() else { return };
     let menu = Menu::new(section.name.clone())
         .min_width(192.0)
@@ -198,6 +201,7 @@ pub(super) fn recent_header(s: &mut App, id: &str, collapsed: bool, at: PopupAnc
     let id = id.to_owned();
     popup::open(s, menu, at, tx, move |s: &mut App, picked, tx| {
         tx.instant();
+        if !sec::in_recent(s) { return; }
         match picked {
             Some("rename") => sec::start_rename(s, &id, tx),
             Some("toggle") => sec::sessions::fold(s, &id),
@@ -209,6 +213,7 @@ pub(super) fn recent_header(s: &mut App, id: &str, collapsed: bool, at: PopupAnc
 
 /// A right-click on section `id`'s header.
 pub(super) fn header(s: &mut App, id: &str, at: PopupAnchor, tx: &mut Tx) {
+    if !sec::on(s) { return; }
     let Some(section) = sec::state(s).doc.get(id).cloned() else { return };
     let open: Vec<String> = section.members.iter().filter(|u| s.tab(u).is_some()).cloned().collect();
     let menu = Menu::new(section.name.clone())
@@ -222,6 +227,7 @@ pub(super) fn header(s: &mut App, id: &str, at: PopupAnchor, tx: &mut Tx) {
     let id = id.to_owned();
     popup::open(s, menu, at, tx, move |s: &mut App, picked, tx| {
         tx.instant();
+        if !sec::on(s) { return; }
         match picked {
             Some("rename") => sec::start_rename(s, &id, tx),
             Some("toggle") => sec::toggle(s, &id, tx),

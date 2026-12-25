@@ -380,6 +380,7 @@
   "rune.navigation.hide.verb.reply": "ซ่อนจนกว่าจะมีการตอบกลับ",
   "rune.navigation.manualGroupBy.none": "ไม่จัดกลุ่ม",
   "rune.navigation.mode.sidebar": "แถบด้านข้าง",
+  "rune.navigation.mode.islands": "เกาะ",
   "rune.navigation.row.count": "จำนวนเซสชัน",
   "rune.navigation.row.project": "โปรเจกต์",
   "rune.navigation.row.server": "เซิร์ฟเวอร์",

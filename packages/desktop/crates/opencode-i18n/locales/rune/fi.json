@@ -380,6 +380,7 @@
   "rune.navigation.hide.verb.reply": "Piilota vastaukseen asti",
   "rune.navigation.manualGroupBy.none": "Ei ryhmittelyä",
   "rune.navigation.mode.sidebar": "Sivupalkki",
+  "rune.navigation.mode.islands": "Saaret",
   "rune.navigation.row.count": "Istuntojen määrä",
   "rune.navigation.row.project": "Projekti",
   "rune.navigation.row.server": "Palvelin",

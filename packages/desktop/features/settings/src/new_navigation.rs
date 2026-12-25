@@ -1,4 +1,4 @@
-//! Navigation settings (Tabs or the Sidebar list)
+//! Navigation settings (Tabs, Sidebar or Islands)
 //! (`packages/app/src/shell/navigation/{contract,seed}.ts`, `settings/model.tsx`, `opencode#67793`).
 
 use serde_json::{Value, json};
@@ -10,7 +10,16 @@ named_enum! {
     NavMode {
         Tabs => "tabs", "navigation.setting.mode.tabs",
         Sessions => "sessions", "rune.navigation.mode.sidebar",
-    } default Tabs
+        Islands => "islands", "rune.navigation.mode.islands",
+    } default Islands
+}
+
+named_enum! {
+    ProjectSort {
+        Manual => "manual", "rune.navigation.sort.manual",
+        Name => "name", "sidebar.recent.view.sortBy.name",
+        Updated => "updated", "sidebar.recent.view.sortBy.updated",
+    } default Manual
 }
 
 named_enum! {
@@ -112,6 +121,7 @@ pub struct NavigationSettings {
     pub mode: NavMode,
     /// Only read in Sidebar mode; Tabs are always at the top.
     pub sidebar_sort: SidebarSort,
+    pub project_sort: ProjectSort,
     pub group_by: GroupBy,
     pub manual_group_by: ManualGroupBy,
     pub row_details: RowDetails,
@@ -133,12 +143,13 @@ pub struct NavigationSettings {
     pub running_at_bottom: bool,
 }
 
-/// Desktop defaults to Tabs, matching `TabLayout::Horizontal`; the Sidebar defaults to Recent.
+/// Islands shows top tabs and a project tree without overwriting the Sidebar preferences.
 impl Default for NavigationSettings {
     fn default() -> Self {
         Self {
-            mode: NavMode::Tabs,
+            mode: NavMode::default(),
             sidebar_sort: SidebarSort::Recent,
+            project_sort: ProjectSort::Manual,
             group_by: GroupBy::None,
             manual_group_by: ManualGroupBy::None,
             row_details: RowDetails::Compact,
@@ -157,9 +168,17 @@ impl Default for NavigationSettings {
 }
 
 impl NavigationSettings {
+    pub fn islands(&self) -> bool {
+        self.mode == NavMode::Islands
+    }
+
+    pub fn list_group(&self) -> GroupBy {
+        if self.islands() { GroupBy::Project } else { self.group_by }
+    }
+
     /// The Sidebar sorted by Recent: every session, with the List options.
     pub fn recent_list(&self) -> bool {
-        self.mode == NavMode::Sessions && self.sidebar_sort == SidebarSort::Recent
+        self.islands() || (self.mode == NavMode::Sessions && self.sidebar_sort == SidebarSort::Recent)
     }
 
     /// The Sidebar sorted by Manual: the open tabs down the side, in their sections.
@@ -210,6 +229,7 @@ impl NavigationSettings {
         let mut obj = json!({
             "mode": self.mode.name(),
             "sidebarSort": self.sidebar_sort.name(),
+            "projectSort": self.project_sort.name(),
             "groupBy": self.group_by.name(),
             "manualGroupBy": self.manual_group_by.name(),
             "rowDetails": self.row_details.name(),
@@ -243,6 +263,7 @@ impl NavigationSettings {
         Self {
             mode: if side_tabs { NavMode::Sessions } else { NavMode::parse(v["mode"].as_str()) },
             sidebar_sort: if side_tabs { SidebarSort::Manual } else { SidebarSort::parse(v["sidebarSort"].as_str()) },
+            project_sort: ProjectSort::parse(v["projectSort"].as_str()),
             group_by: GroupBy::parse(v["groupBy"].as_str()),
             manual_group_by: ManualGroupBy::parse(v["manualGroupBy"].as_str()),
             row_details: RowDetails::parse(v["rowDetails"].as_str()),

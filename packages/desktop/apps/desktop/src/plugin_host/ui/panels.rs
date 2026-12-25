@@ -370,7 +370,7 @@ fn files_drag_width(app: &App, ctx: &PanelViewCtx, surface: &str) -> f32 {
     let _ = opencode_ui::virtual_key::with_prefixed_key("pane-", ctx.pane.name(), move |k| rune::memo::layout_with(k, move |r| mode(r[2])));
     let side = app.kernel.slots.untracked(&crate::panels::SIDE);
     let w = match ctx.pane {
-        SessionPane::Bottom => side.laid_w.get() - app.sidebar_shown_w() - 16.0,
+        SessionPane::Bottom => crate::panels::width::bottom_width(app, side.laid_w.get(), app.sidebar_shown_w()),
         _ => side.live_size.side_w.get(),
     };
     // Use the bucket floor even on entry so shrinking within it never exceeds

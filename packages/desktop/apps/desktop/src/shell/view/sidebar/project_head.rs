@@ -65,7 +65,7 @@ pub(crate) fn new_button(p: &Pal, size: f32, server: ServerKey, place: Place) ->
         Place::Scratch => t!("command.session.new").to_owned(),
     };
     row()
-        .key("new")
+        .key("project-new-session")
         .role("button")
         .label(label)
         .help(t!("command.session.new"))

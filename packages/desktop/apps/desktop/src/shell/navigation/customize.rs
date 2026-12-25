@@ -2,7 +2,8 @@
 //! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`): Sort first, then Group by,
 //! Show on row and Actions (sorted by Manual, its own Group by).
 
-use opencode_feature_settings::new_navigation::{GroupBy, HideAction, ManualGroupBy, RowAction, SidebarSort, toggle_row_action};
+use opencode_feature_settings::new_navigation::{GroupBy, HideAction, ManualGroupBy, ProjectSort, RowAction, SidebarSort, toggle_row_action};
+use opencode_feature_projects::ProjectsHost;
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -59,6 +60,7 @@ fn reopen(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
         }
     });
     let section = format!("project:{}\0{id}", server.as_str());
+    super::state_mut(s).collapsed.remove("projects");
     super::state_mut(s).collapsed.remove(&section);
     tx.scroll_into_view_in(super::list::SCROLL_KEY, format!("nav-vhdr-{section}"));
 }
@@ -93,7 +95,7 @@ fn row_menu(s: &App) -> Menu {
 /// off, always one choice, or ask each time; Manual (open tabs) has no Hide.
 fn actions_menu(s: &App, manual: bool) -> Menu {
     let nav = &s.settings.new_navigation;
-    RowAction::ALL.iter().filter(|&&a| !(manual && a == RowAction::HideUntilReply)).fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
+    RowAction::ALL.iter().filter(|&&a| !(manual && a == RowAction::HideUntilReply || nav.islands() && a == RowAction::Pin)).fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
         let on = nav.row_actions.contains(&a);
         if a != RowAction::HideUntilReply {
             return m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(on).keep_open());
@@ -129,6 +131,16 @@ fn build_menu(s: &App) -> Menu {
         return manual_menu(s);
     }
     let nav = &s.settings.new_navigation;
+    if nav.islands() {
+        let sort = ProjectSort::ALL.into_iter().fold(Menu::new(t!("sidebar.recent.view.sortBy")), |m, o| {
+            m.item(Item::new(format!("navv:projectSort:{}", o.name()), o.label()).radio(o == nav.project_sort))
+        });
+        return Menu::new(t!("navigation.view.title")).align(Align::End).min_width(220.0)
+            .item(Item::new("navv:pick", t!("command.project.open")))
+            .submenu_value("navv:projectSort", t!("sidebar.recent.view.sortBy"), nav.project_sort.label(), sort)
+            .submenu("navv:row", t!("rune.navigation.view.row"), row_menu(s))
+            .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu(s, false));
+    }
     let servers = crate::servers::registry::visible(s).len();
     let eff_group = nav.group_by.effective(servers);
     let group_by = GroupBy::for_servers(servers).into_iter().fold(
@@ -144,6 +156,15 @@ fn build_menu(s: &App) -> Menu {
 
 fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
     let Some(rest) = picked.strip_prefix("navv:") else { return };
+    if rest == "pick" {
+        super::state_mut(s).collapsed.remove("projects");
+        s.open_project_dialog(tx);
+        return;
+    }
+    if let Some(v) = rest.strip_prefix("projectSort:") {
+        s.change_settings(|x| x.new_navigation.project_sort = ProjectSort::parse(Some(v)));
+        return;
+    }
     if let Some(v) = rest.strip_prefix("sort:") {
         let next = SidebarSort::parse(Some(v));
         s.change_settings(|x| x.new_navigation.sidebar_sort = next);
@@ -191,7 +212,7 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
 /// The List options menu with Recent's Open project rows, `targets` taking each one's project.
 fn full_menu(s: &App, targets: &mut Vec<(ServerKey, String)>) -> Menu {
     let menu = build_menu(s);
-    if !(s.settings.new_navigation.recent_list() && s.settings.new_navigation.group_by == GroupBy::Project) {
+    if !(s.settings.new_navigation.recent_list() && s.settings.new_navigation.list_group() == GroupBy::Project) {
         return menu;
     }
     let projects = closed_projects(s, targets);

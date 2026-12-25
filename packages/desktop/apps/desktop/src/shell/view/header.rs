@@ -225,25 +225,19 @@ fn header_info_hash(s: &App, i: &SessionInfo) -> u64 {
     hash
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, toggle_in_strip: bool) -> El {
-    header_with_context(s, p, info, t, toggle_in_strip, None)
-}
-
-pub(super) fn header_with_context(
+pub(super) fn header(
     s: &App,
     p: &Pal,
     info: Option<&SessionInfo>,
     t: Option<&Transcript>,
     toggle_in_strip: bool,
-    precomputed_ctx: Option<plugins::ContextSnapshot>,
 ) -> El {
     let c = super::chrome::chrome();
     // Stays `region_with` inside `session-header-overlay`'s pinned sibling `RetainedRegion`
     // (`SESSION_OVERLAY_REGIONS`) so it never nests retained regions or propagates `has_retained`
     // onto `session-content-{target}`, while active-family `session.usage.updated` ticks splice
     // only this header and rebuild `session-header-ctx-{target}`.
-    let ctx_snap = precomputed_ctx.or_else(|| info.map(|i| plugins::context_snapshot(s, &i.id, t)));
+    let ctx_snap = info.filter(|i| !plugins::in_composer(s, i)).map(|i| plugins::context_snapshot(s, &i.id, t));
     let launch = info.is_some_and(|i| launching(s, i));
     let info_hash = info.map(|i| header_info_hash(s, i));
     // Keep `ctx_snap.stamp` on the outer region so usage-only ticks still wake the inner

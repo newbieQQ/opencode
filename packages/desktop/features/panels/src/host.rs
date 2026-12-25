@@ -26,6 +26,12 @@ pub struct PanelChrome {
 /// Generic `H: PanelsHost + 'static` bounds appear only at `rune::El` view/callback
 /// boundaries, delegating 1-line to non-generic handlers.
 pub trait PanelsHost: opencode_kernel::AppEnv {
+    fn island_layout(&self) -> bool { false }
+
+    fn panel_gap(&self) -> f32 { if self.island_layout() { 5.0 } else { 8.0 } }
+
+    fn panel_radius(&self) -> f32 { if self.island_layout() { 14.0 } else { 10.0 } }
+
     /// Side/split/bottom panel state (tracked read).
     fn side(&self) -> &SideState;
     /// Side/split/bottom panel state without subscribing the caller's tracked region.
@@ -186,6 +192,11 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     /// Lists the `+` / `"New tab"` launcher entries offered by `ctx.plugin`.
     fn panel_launchers(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLauncherDesc> {
         let _ = ctx;
+        Vec::new()
+    }
+    /// Session actions offered only in the Islands side and split `+` menus. Resolve them
+    /// while the menu is shown so transcript-dependent actions need no panel cache entry.
+    fn session_menu_tools(&self, _session: &str) -> Vec<(&'static str, PanelLauncherDesc)> {
         Vec::new()
     }
     /// Runs launcher entry `id` of `plugin` in `pane`.

@@ -380,6 +380,7 @@
   "rune.navigation.hide.verb.reply": "返信まで非表示",
   "rune.navigation.manualGroupBy.none": "グループ化しない",
   "rune.navigation.mode.sidebar": "サイドバー",
+  "rune.navigation.mode.islands": "アイランド",
   "rune.navigation.row.count": "セッション数",
   "rune.navigation.row.project": "プロジェクト",
   "rune.navigation.row.server": "サーバー",

@@ -13,7 +13,6 @@ use super::{AgeBucket, Design, LINE_GAP, Shown, slot_age_el, slot_age_width};
 use crate::App;
 use crate::view::sidebar::section_head::{self, FADE, fade};
 
-const ROW_H: f32 = 28.0;
 const SLOT_W: f32 = 20.0;
 /// How far a 16 pt icon centred in the status slot sits from the slot's end.
 const AGE_INSET: f32 = (SLOT_W - 16.0) * 0.5;
@@ -43,6 +42,7 @@ pub(crate) struct PinActions<'a> {
 /// shows, and the session facts needed by its Hide action when enabled in Recent.
 #[derive(Hash)]
 pub(crate) struct PinDetails<'a> {
+    islands: bool,
     pub(crate) design: Design,
     pub(crate) age: Option<AgeBucket>,
     pub(crate) project: &'a str,
@@ -80,6 +80,7 @@ impl<'a> PinDetails<'a> {
         };
         let activity = facts.map_or(0, |(activity, _)| activity);
         Self {
+            islands: s.settings.new_navigation.islands(),
             design,
             age: design.shows_time().then(|| AgeBucket::of(s.now_minute_ms(), activity)),
             project: project.filter(|_| design.shows_project()).unwrap_or(""),
@@ -106,10 +107,12 @@ impl<'a> PinDetails<'a> {
         actions: Option<&PinActions<'_>>,
     ) -> El {
         let built = actions.filter(|a| !matches!(title, PinTitle::Edit(_)) && !a.actions.is_empty()).and_then(|a| {
+            // The same action in the project row needs a distinct focus and popup anchor.
+            let pin_key = self.islands.then(|| format!("pin-{}", a.uid));
             let target = ActionRow {
                 server: a.server,
                 id: a.id,
-                uid: a.uid,
+                uid: pin_key.as_deref().unwrap_or(a.uid),
                 activity: self.activity,
                 pinned: true,
                 unread: a.unread,
@@ -180,14 +183,15 @@ impl<'a> PinDetails<'a> {
             let slot = slot_age_el(a, 16.0, meta).key("status");
             if keep_status { slot.mr(AGE_INSET + actions_in) } else { fade_for_actions(slot.mr(AGE_INSET), always_show, hover_actions) }
         };
+        let row_h = crate::view::sidebar::rows::compact_height(self.islands);
         let inline = bar_el.map(|bar| {
-            let pinned = bar.pin(None, Some((ROW_H - ACTION_BTN) * 0.5), Some(ACTIONS_END), None);
+            let pinned = bar.pin(None, Some((row_h - ACTION_BTN) * 0.5), Some(ACTIONS_END), None);
             if always_show { pinned } else { pinned.group_opacity(0.0, 1.0) }
         });
         match self.design.second_line(p, self.project, self.server.as_deref(), age.as_deref(), meta) {
             // Matches `TabNavItem` (`pinned-area.tsx:545-565`, `tab-nav.css:1-8`): 20×20 slot 4 pt from end.
             None => item
-                .h(ROW_H)
+                .h(row_h)
                 .center_y()
                 .child(title_el)
                 .children(draft)
@@ -204,7 +208,7 @@ impl<'a> PinDetails<'a> {
                     .child(title_el)
                     .children(draft)
                     .children(mark.map(|m| status_slot(m, 16.0)));
-                item.min_h(self.design.height())
+                item.min_h(self.design.height(self.islands))
                     .pt(6.0)
                     .pb(6.0)
                     .items_start()

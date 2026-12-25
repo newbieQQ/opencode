@@ -27,7 +27,7 @@ impl Context {
         Self {
             route: Tracked::version(&s.route),
             settings: s.kernel.slots.version(&crate::settings::SETTINGS_SCREEN),
-            surface: s.nav_surface(),
+            surface: s.keyboard_surface(),
         }
     }
 }
@@ -114,8 +114,12 @@ impl App {
         self.nav_current().map(Cow::Owned)
     }
 
+    pub(super) fn keyboard_surface(&self) -> NavSurface {
+        if self.settings.new_navigation.islands() && !self.narrow() { NavSurface::Tabs } else { self.nav_surface() }
+    }
+
     fn visit_nav_uids<R>(&self, mut visit: impl FnMut(&str) -> ControlFlow<R>) -> Option<R> {
-        let res = match self.nav_surface() {
+        let res = match self.keyboard_surface() {
             NavSurface::Sessions => {
                 let (_, list) = crate::shell::navigation::cached_view(self);
                 list.order
@@ -166,7 +170,7 @@ impl App {
         offset: i32,
         include: impl Fn(&str) -> bool,
     ) -> Option<String> {
-        match self.nav_surface() {
+        match self.keyboard_surface() {
             NavSurface::Sessions => {
                 let (_, list) = crate::shell::navigation::cached_view(self);
                 let iter = list
@@ -227,7 +231,7 @@ impl App {
         if target.reveal {
             // Numbered picks reveal; stepping does not (official tab-strip.tsx
             // createSessionRowNavigation / inbox.tsx navigate(key, reveal)).
-            if self.nav_surface() == NavSurface::Sessions {
+            if self.keyboard_surface() == NavSurface::Sessions {
                 crate::shell::navigation::list::reveal(self, &target.id, tx);
             }
         }
@@ -372,7 +376,7 @@ impl App {
         if self.window.is_settings() || crate::servers::connect_screen::should_show(self) {
             return;
         }
-        let next = if self.nav_surface() == NavSurface::Sessions {
+        let next = if self.keyboard_surface() == NavSurface::Sessions {
             use crate::shell::navigation::view_model::Status;
             let (_, list) = crate::shell::navigation::cached_view(self);
             let current = self.navigation_current();

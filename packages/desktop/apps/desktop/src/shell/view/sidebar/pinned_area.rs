@@ -99,7 +99,8 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[&s
 /// Horizontal `PinnedArea` for top tabs (`pinned-area.tsx`, `orientation="horizontal"`):
 /// leading divider, icon-only pinned sessions and outlined groups, trailing divider.
 pub(crate) fn horizontal(s: &App, p: &Pal) -> Option<El> {
-    if !has_visible_items(s) {
+    // Islands keeps pins in the project sidebar and open tabs in the titlebar.
+    if s.settings.new_navigation.islands() || !has_visible_items(s) {
         return None;
     }
     split_call!(horizontal, s, p)

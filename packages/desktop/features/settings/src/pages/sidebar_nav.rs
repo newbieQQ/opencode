@@ -28,6 +28,7 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
         |r, mode| {
             let (key, sketch) = match mode {
                 NavMode::Tabs => ("new-nav-mode-tabs", Sketch::Top),
+                NavMode::Islands => ("new-nav-mode-islands", Sketch::Islands),
                 NavMode::Sessions if nav.sidebar_sort == SidebarSort::Manual => ("new-nav-mode-sessions", Sketch::Side),
                 NavMode::Sessions => ("new-nav-mode-sessions", Sketch::List),
             };

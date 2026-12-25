@@ -496,6 +496,9 @@ fn strip(
                     return;
                 }
                 s.select_tab_from_tablist(id, tx);
+                if !vertical && s.settings.new_navigation.islands() && *s.sidebar_open {
+                    crate::shell::navigation::list::reveal(s, id, tx);
+                }
             })
             .on_close(|s: &mut App, id, tx| s.close_tab_animated(id, tx))
             .on_double_click(|s: &mut App, id, tx| {

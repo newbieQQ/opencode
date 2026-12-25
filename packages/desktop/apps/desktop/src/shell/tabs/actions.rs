@@ -761,8 +761,6 @@ impl App {
 
     /// The active session/tab list layout currently presented by the window chrome.
     ///
-    /// Shared by `view::sidebar::list` and `nav_order` / `nav_current` / `nav_select` so
-    /// keyboard shortcuts (⌥↑/⌥↓, ⌃Tab, ⌘1–⌘9, ⌥⇧↑/⌥⇧↓) always match the visible sidebar order.
     /// The Sidebar sorted by Manual is side tabs (`NavSurface::Tabs` in the vertical layout).
     pub(crate) fn nav_surface(&self) -> NavSurface {
         if self.narrow() { return NavSurface::Narrow; }
@@ -772,7 +770,7 @@ impl App {
     /// The exact top-to-bottom (or left-to-right for top tabs) visible session/draft order shown by
     /// the active sidebar or titlebar layout, read from the same helpers each view renders.
     pub(crate) fn nav_order(&self) -> Vec<String> {
-        let order = match self.nav_surface() {
+        let order = match self.keyboard_surface() {
             NavSurface::Sessions => crate::shell::navigation::list::visible_uids(self),
             NavSurface::Tabs => crate::shell::navigation::tabs::visible_uids(self),
             NavSurface::Narrow => crate::shell::narrow::nav_order(self),
@@ -782,7 +780,7 @@ impl App {
 
     /// The tab, pinned session or list row the open page belongs to.
     pub(crate) fn nav_current(&self) -> Option<String> {
-        let surface = self.nav_surface();
+        let surface = self.keyboard_surface();
         let Route::Session { id, server } = &*self.route else { return self.current_tab() };
         if self.settings_open() || surface == NavSurface::Narrow {
             return self.current_tab();

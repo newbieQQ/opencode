@@ -29,7 +29,7 @@ pub const PEEK_SHADOW_BLUR: f32 = 28.0;
 /// `top_hover_hit` and its ancestors — a sibling `peek-corridor` covering `peek-edge` shadowed the
 /// edge zone completely, and `sidebar` / `main-content` shadowed `peek-corridor` once open.
 pub(crate) fn peek(s: &App) -> Vec<El> {
-    if !s.shows_sidebar() {
+    if !s.shows_sidebar() || s.settings.new_navigation.islands() {
         return vec![];
     }
     let chrome = chrome();

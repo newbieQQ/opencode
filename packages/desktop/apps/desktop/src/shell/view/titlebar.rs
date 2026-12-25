@@ -159,16 +159,20 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         auto_open,
         s.search_label(),
     );
-    let nav = rune::memo("titlebar-nav", nav_ver, || {
-        row()
-            .gap(2.0)
-            .mr(-2.0)
-            .center_y()
-            .no_window_drag()
-            .child(home_button(p, home_open))
-            .child(search_button(p, s.search_label()))
-            .child(automations_button(p, auto_open))
-    });
+    let nav = if s.settings.new_navigation.islands() {
+        toggle_button(s, p, *s.sidebar_open, false)
+    } else {
+        rune::memo("titlebar-nav", nav_ver, || {
+            row()
+                .gap(2.0)
+                .mr(-2.0)
+                .center_y()
+                .no_window_drag()
+                .child(home_button(p, home_open))
+                .child(search_button(p, s.search_label()))
+                .child(automations_button(p, auto_open))
+        })
+    };
     let pinned_bar = super::sidebar::pinned_area::horizontal(s, p);
     let (visible_indices, sections) = crate::shell::navigation::tabs::horizontal_strip_indices(s);
     // Floor-quantize overflowing strip widths to 8 pt steps so the budget never exceeds the
@@ -228,6 +232,35 @@ fn nav_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, pressed: bo
         .press_color(p.icon)
         .child(icon(glyph, 16.0).color(if pressed { p.icon } else { p.icon_muted }));
     if pressed { b.fill(p.pressed) } else { b }
+}
+
+const RAIL_W: f32 = 48.0;
+
+pub(super) fn rail_width(open: bool) -> f32 {
+    RAIL_W + if open { 10.0 } else { 5.0 }
+}
+
+/// Outside window-main so the dock and its resize handles share the remaining width.
+pub(super) fn rail(s: &App, p: &Pal) -> El {
+    let settings = s.settings_open();
+    let auto = *s.route == Route::Automations && !settings;
+    let commands = t!("command.commands.search");
+    let servers = t!("settings.section.server");
+    let button = |item: El| item.h(36.0).radius(9.0);
+    col().key("island-rail").role("navigation").label_static(t!("rune.a11y.sidebar"))
+        .w(RAIL_W).mt(chrome().top()).ml(5.0).mb(5.0).pt(5.0).pb(8.0).gap(5.0)
+        .items_center().radius(14.0).fill(p.bg_base).border(1.0, p.border_muted)
+        .child(button(home_button(p, s.home_shown())))
+        .child(button(search_button(p, s.search_label())))
+        .child(button(automations_button(p, auto)))
+        .child(el().size(24.0, 1.0).fill(p.border_muted).a11y_hidden())
+        .child(button(nav_button(p, "rail-commands", commands, &ic::TERMINAL, false))
+            .help(commands).on_press(App::open_command_search))
+        .child(spacer())
+        .child(button(nav_button(p, "rail-settings", t!("sidebar.settings"), &ic::SETTINGS_GEAR, settings))
+            .help(t!("sidebar.settings")).on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)))
+        .child(button(nav_button(p, "rail-servers", servers, &ic::SERVER, false))
+            .help(servers).on_press(|s: &mut App, tx: &mut Tx| s.open_settings_page(crate::settings::pages::Page::Servers, tx)))
 }
 
 fn automations_button(p: &Pal, open: bool) -> El {

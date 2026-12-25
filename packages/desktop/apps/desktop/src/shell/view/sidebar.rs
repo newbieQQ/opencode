@@ -152,8 +152,9 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     } else {
         (if open { 0.0 } else { 1.0 - FADE_FLOOR }, rune::Anim::new(rune::Curve::tween(0.22, rune::Easing::EASE_OUT)))
     };
-    let row_h = chrome().row_h;
-    let body = contents_region(s, p, chrome().top() - row_h, peek_shown);
+    let islands = s.settings.new_navigation.islands();
+    let row_h = if islands { chrome().top() } else { chrome().row_h };
+    let body = contents_region(s, p, if islands { 6.0 } else { chrome().top() - row_h }, peek_shown);
     let dim = el()
         .key("sidebar-dim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -164,7 +165,7 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     let mut inner = col()
         .key("sidebar-inner")
         .w(surface)
-        .pin(start, Some(row_h), (!peek_shown).then_some(GAP_ROOM), Some(0.0))
+        .pin(start, Some(row_h), (!peek_shown).then_some(GAP_ROOM), Some(if islands { 5.0 } else { 0.0 }))
         .fill(p.bg_deep)
         .frame_motion(slide)
         .motion_snaps()
@@ -172,6 +173,9 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
         .opacity_motion(inner_fade)
         .child(body)
         .child(dim);
+    if islands {
+        inner = inner.fill(p.bg_base).radius(14.0).clip_rounded(14.0).border(1.0, p.border_muted);
+    }
     // Lifted off the panel along its end edge while peeking; omit the shadows while docked
     // (`lift == 0.0`) so `VisualRare::shadows` stays unallocated across docked toggles while
     // Rune's staying/retreating shadow tracks fade them in on peek and out on leave/dock.
@@ -257,15 +261,23 @@ impl Default for SidebarLive {
 /// Kernel slot owning this window's live sidebar resize handles (keeps `App` field count flat).
 pub(crate) static SIDEBAR_LIVE: opencode_kernel::Slot<SidebarLive> = opencode_kernel::Slot::new();
 
+fn width_limit(s: &App) -> f32 {
+    if !s.settings.new_navigation.islands() || s.narrow() { return SIDEBAR_MAX; }
+    let main = s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.get();
+    let available = if main > 0.0 { main } else { crate::narrow::machine::BREAKPOINT - super::titlebar::rail_width(true) };
+    let gutters = 2.0 * crate::panels::PanelsHost::panel_gap(s);
+    (available - gutters - crate::panels::width::SESSION_MIN_W).clamp(SIDEBAR_MIN, SIDEBAR_MAX)
+}
+
 /// Effective sidebar width without subscribing to `s.sidebar_w`.
 fn effective_w_untracked(s: &App) -> f32 {
     let base = *rune::Tracked::untracked(&s.sidebar_w);
     if matches!(rune::Tracked::untracked(&s.gestures.sidebar_drag), Resize::Dragging(_))
         && let Some(w) = s.kernel.slots.untracked(&SIDEBAR_LIVE).drag.get().current_value()
     {
-        return w;
+        return w.min(width_limit(s));
     }
-    base
+    base.min(width_limit(s))
 }
 
 /// Effective sidebar width: active interior-mutable drag width while dragging, else `*s.sidebar_w`.
@@ -312,6 +324,8 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
             opencode_ui::style::settled_software(),
             hover_none,
             touch_buckets,
+            s.settings.new_navigation.mode,
+            s.settings.new_navigation.islands().then(|| effective_w_untracked(s).to_bits()),
         ),
         chrome(),
         opencode_i18n::locale().id(),
@@ -380,15 +394,16 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
     let has_native_header = chrome.sidebar_header();
     let header_standalone = !has_native_header && !header_slots.is_empty();
     let mut header_slots_iter = Some(header_slots);
+    let islands = s.settings.new_navigation.islands();
     col()
         .key("sidebar-contents")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .pt(top)
-        .pl(INSET_START)
-        .pr(if peek_shown { INSET_END + GAP_ROOM } else { INSET_END })
-        .pb(10.0)
+        .pl(if islands { 7.0 } else { INSET_START })
+        .pr(if islands { 7.0 } else if peek_shown { INSET_END + GAP_ROOM } else { INSET_END })
+        .pb(if islands { 6.0 } else { 10.0 })
         // Shares the session header's 48px centre line with the traffic lights; drags the window.
         // A titlebar row above holds the toggle instead (`titlebar.tsx` on Windows).
         .children(has_native_header.then(|| native_header(s, p, chrome.lights_end, header_slots_iter.take().unwrap_or_default())))
@@ -535,17 +550,18 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
     el().key("sidebar-resize")
         // Below a titlebar row, which moves the window instead.
         .absolute(anchor_w, chrome().row_h)
-        .w(8.0)
+        .w(if s.settings.new_navigation.islands() { 5.0 } else { 8.0 })
         .h_full()
         .cursor(Cursor::ResizeColumn)
         .on_drag(|s: &mut App, d: &mut Drag, tx: &mut Tx| {
-            let stored_w = *rune::Tracked::untracked(&s.sidebar_w);
+            let limit = width_limit(s);
+            let stored_w = (*rune::Tracked::untracked(&s.sidebar_w)).min(limit);
             let prev_drag = *rune::Tracked::untracked(&s.gestures.sidebar_drag);
             let prev_state = s.kernel.slots.untracked(&SIDEBAR_LIVE).drag.get();
             // Dragging toward the chat widens it: right, or left in a right-to-left window.
             let cfg = SplitDragConfig::points().direction(sidebar_direction()).epsilon(0.0);
             let event = match d.phase {
-                Phase::Down => SplitDragEvent::press(0.0, stored_w, SIDEBAR_MIN, SIDEBAR_MAX),
+                Phase::Down => SplitDragEvent::press(0.0, stored_w, SIDEBAR_MIN, limit),
                 Phase::Move => SplitDragEvent::Moved { position: d.dx },
                 Phase::Up if d.cancelled() => SplitDragEvent::Cancel,
                 Phase::Up => SplitDragEvent::Release,
@@ -566,7 +582,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                         return tx.live_only();
                     }
                     let prev_w = prev_state.current_value().unwrap_or(stored_w);
-                    let width = next_w.or_else(|| next_state.current_value()).unwrap_or(stored_w);
+                    let width = next_w.or_else(|| next_state.current_value()).unwrap_or(stored_w).min(limit);
                     let drag_from = match next_drag { Resize::Dragging(from) => Some(from), _ => None };
                     let on_session = s.active_session_id().is_some() && !s.settings_open();
                     let side_shown = on_session && s.side_open();
@@ -580,7 +596,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                             let next_side_w = s.side_width(laid_w);
                             let side = s.kernel.slots.untracked(&crate::panels::SIDE);
                             side.live_size.side_w.snap(next_side_w);
-                            side.live_size.side_slot_w.snap(crate::panels::width::side_slot_width(next_side_w));
+                            side.live_size.side_slot_w.snap(crate::panels::width::side_slot_width(s, next_side_w));
                         }
                         return tx.instant();
                     }
@@ -590,7 +606,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                         let next_side_w = s.side_width(laid_w);
                         let side = s.kernel.slots.untracked(&crate::panels::SIDE);
                         side.live_size.side_w.snap(next_side_w);
-                        side.live_size.side_slot_w.snap(crate::panels::width::side_slot_width(next_side_w));
+                        side.live_size.side_slot_w.snap(crate::panels::width::side_slot_width(s, next_side_w));
                         if prev_side_w.to_bits() != next_side_w.to_bits() {
                             let threshold = prev_side_w < 96.0 || next_side_w < 96.0 || !crate::panels::view::toggle_in_strip(s);
                             let bucket = (crate::plugin_host::ui::panels::needs_drag_bucket_commits(s, crate::panels::SessionPane::Side)
@@ -611,7 +627,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                         )
                         .is_some();
                         let side = s.kernel.slots.untracked(&crate::panels::SIDE);
-                        let pane_w = laid_w - width - 16.0;
+                        let pane_w = crate::panels::width::bottom_width(s, laid_w, width);
                         need_commit |= compact_bottom
                             || (crate::plugin_host::ui::panels::needs_drag_bucket_commits(
                                 s,
@@ -637,8 +653,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                 Phase::Up => {
                     s.kernel.slots.untracked(&SIDEBAR_LIVE).drag.set(next_state);
                     let final_w = match effects.effect {
-                        Some(SplitDragEffect::Cancel { restore, .. }) if prev_state.is_dragging() => restore,
-                        Some(SplitDragEffect::Commit { value, .. }) if prev_state.is_dragging() => value,
+                        Some(SplitDragEffect::Commit { value, .. }) if prev_state.is_dragging() => value.min(limit),
                         _ => stored_w,
                     };
                     let w_changed = final_w.to_bits() != stored_w.to_bits();
@@ -660,7 +675,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                         let next_side_w = s.side_width(laid_w);
                         let side = s.kernel.slots.untracked(&crate::panels::SIDE);
                         side.live_size.side_w.snap(next_side_w);
-                        side.live_size.side_slot_w.snap(crate::panels::width::side_slot_width(next_side_w));
+                        side.live_size.side_slot_w.snap(crate::panels::width::side_slot_width(s, next_side_w));
                     }
                     tx.instant();
                 }

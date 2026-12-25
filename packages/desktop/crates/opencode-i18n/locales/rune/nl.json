@@ -380,6 +380,7 @@
   "rune.navigation.hide.verb.reply": "Verbergen tot er een antwoord is",
   "rune.navigation.manualGroupBy.none": "Niet groeperen",
   "rune.navigation.mode.sidebar": "Zijbalk",
+  "rune.navigation.mode.islands": "Eilanden",
   "rune.navigation.row.count": "Aantal sessies",
   "rune.navigation.row.project": "Project",
   "rune.navigation.row.server": "Server",

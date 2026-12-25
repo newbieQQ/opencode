@@ -331,7 +331,7 @@ fn side_region_inner(
         outer = outer.a11y_hidden();
     }
     let card = prep.on_session.then(|| {
-        let mut card = side_ops.wire_drawn_layout(side_card_base(p, prep.col_open));
+        let mut card = side_ops.wire_drawn_layout(side_card_base(p, prep.col_open, host.panel_radius()));
         if side_mounted(host)
             && let Some(body) = side_ops.open_side_body(
                 p,
@@ -452,7 +452,7 @@ fn build_open_side_body(
             })
         },
     );
-    wrap_body_clip(p, body, !(sliding || prep.resizing_w), bottom_corners)
+    wrap_body_clip(p, body, !(sliding || prep.resizing_w), bottom_corners, host.panel_radius())
 }
 
 #[cfg(target_arch = "wasm32")]

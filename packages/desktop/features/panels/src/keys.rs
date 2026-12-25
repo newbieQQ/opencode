@@ -520,7 +520,7 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
         }
         tx.instant();
         host.wake_panel_launchers();
-        if resolve_side_region(host).is_none_or(|reg| crate::menus::add_menu_entries(&reg).is_empty()) {
+        if resolve_side_region(host).is_none_or(|reg| crate::menus::add_menu_entries(host, &reg, pane).is_empty()) {
             return false;
         }
         host.side_mut().menu = SideMenu::Add { pane, active: Some(0) };

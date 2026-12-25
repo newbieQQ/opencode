@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Compact rows have a 3 pt gap in both the project tree and pinned stack.
+pub(crate) fn compact_height(islands: bool) -> f32 {
+    if islands { 34.0 - 3.0 } else { 28.0 }
+}
+
 /// Explicit top-proximity state for a virtualized sidebar scroll viewport.
 ///
 /// While [`TopAnchor::PinnedTop`] (`scrollY <= 0.5`), the viewport opts out of scroll anchoring

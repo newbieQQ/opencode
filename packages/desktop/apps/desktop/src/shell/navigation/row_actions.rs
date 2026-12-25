@@ -319,7 +319,7 @@ pub(super) fn open_session_menu(
             .item(Item::new("pin-up", t!("sidebar.recent.moveUp")).enabled(at > 0))
             .item(Item::new("pin-down", t!("sidebar.recent.moveDown")).enabled(at + 1 < count));
     }
-    if !pinned && !archived && !id.is_empty() {
+    if !pinned && !archived && !id.is_empty() && crate::tabs::sections::in_recent(s) {
         menu = menu.submenu("sec:add", t!("rune.sections.addTo"), crate::view::sidebar::sections::session_add_to(s, uid));
     }
     menu = menu

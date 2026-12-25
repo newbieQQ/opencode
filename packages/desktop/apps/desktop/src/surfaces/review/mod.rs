@@ -274,7 +274,7 @@ impl App {
                     == crate::panels::SessionPane::Bottom
             });
         let panel_w = if in_bottom {
-            (laid_w - self.sidebar_shown_w() - 16.0).max(0.0)
+            crate::panels::width::bottom_width(self, laid_w, self.sidebar_shown_w())
         } else {
             self.side_width(laid_w)
         };

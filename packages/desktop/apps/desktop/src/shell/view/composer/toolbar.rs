@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use opencode_i18n::t;
 
+use super::super::header::plugins::ComposerUsage;
 use super::super::narrow::{self, Agent};
 use super::super::*;
 use super::picker_trigger;
@@ -19,6 +20,7 @@ use super::picker_trigger;
 /// `fold_for_mic()`, and `items_inner()` within one composer build so `s.selection()`,
 /// `SharedModels::find_key`, and `narrow::text_w` shaping run once instead of twice.
 struct ToolbarModelMeta {
+    usage: Option<ComposerUsage>,
     selected: crate::pickers::Selection,
     presets: bool,
     show_agent: bool,
@@ -52,7 +54,7 @@ thread_local! {
 }
 
 impl ToolbarModelMeta {
-    fn resolve(s: &App) -> Self {
+    fn resolve(s: &App, scope: &str) -> Self {
         let selected = s.selection();
         let presets = s.picker_model_presets();
         let show_agent = s.picker_show_agent();
@@ -82,7 +84,14 @@ impl ToolbarModelMeta {
                 (has_effort, badge_stamp)
             })
         };
+        let usage = rune::Tracked::untracked(&s.settings).new_navigation.islands().then(|| {
+            // Dictation in progress and Exit Shell cannot fold away with the other pickers.
+            let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
+            let reserve = shell_exit_w(s).unwrap_or_default() + if dictating { 28.0 + MIC_GAP } else { 0.0 };
+            ComposerUsage::resolve(s, scope, reserve)
+        }).flatten();
         Self {
+            usage,
             selected,
             presets,
             show_agent,
@@ -157,7 +166,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
                 .filter(|p| p.app == app_ptr && p.scope.as_ref() == scope)
                 .map(|p| p.meta)
         })
-        .unwrap_or_else(|| Rc::new(ToolbarModelMeta::resolve(s)));
+        .unwrap_or_else(|| Rc::new(ToolbarModelMeta::resolve(s, scope)));
     let has_queue = queues
         && !editing_ready
         && matches!(
@@ -170,6 +179,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     );
     let key = super::super::header::scoped(scope, "composer-toolbar-items");
     let inputs = (
+        meta.usage.map(|usage| usage.width.to_bits()),
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
@@ -211,7 +221,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
 /// dictation mic), cached in their own `region_with` and grouped inside `toolbar-trailing` so
 /// wide-to-dock launches glide them together with `submit-slot` along the shrinking right edge.
 pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
-    let meta = Rc::new(ToolbarModelMeta::resolve(s));
+    let meta = Rc::new(ToolbarModelMeta::resolve(s, scope));
     let scope_key = if scope.is_empty() { Cow::Borrowed("") } else { Cow::Owned(scope.to_owned()) };
     PENDING_META.with_borrow_mut(|slot| {
         *slot = Some(PendingToolbarMeta {
@@ -222,6 +232,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
     });
     let key = super::super::header::scoped(scope, "composer-toolbar-trailing");
     let inputs = (
+        meta.usage.map(ComposerUsage::stamp),
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
@@ -280,7 +291,7 @@ fn items_inner(
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let shell_w = shell_exit_w(s);
     let fold_with = |effort_w: Option<f32>| {
-        folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating)
+        folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating, meta.usage)
     };
     let fold = fold_with(m.effort_w.filter(|_| !m.default_effort));
     let effort_shows =
@@ -353,6 +364,9 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec
             out.push(m.mr(MIC_GAP));
         }
     }
+    if let Some(button) = meta.usage.and_then(|usage| usage.button(s, p)) {
+        out.push(button.mr(MIC_GAP));
+    }
     out
 }
 
@@ -360,7 +374,7 @@ fn fold_for_mic(s: &App, scope: &str, dictating: bool, meta: &ToolbarModelMeta) 
     let m = meta.measured(s);
     let shell_w = shell_exit_w(s);
     let eff = m.effort_w.filter(|_| !m.default_effort);
-    folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, eff, true, dictating)
+    folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, eff, true, dictating, meta.usage)
 }
 
 fn shell_exit_w(s: &App) -> Option<f32> {
@@ -383,6 +397,7 @@ fn folds(
     effort_w: Option<f32>,
     mic: bool,
     dictating: bool,
+    usage: Option<ComposerUsage>,
 ) -> narrow::Toolbar {
     let model_w = model_w.map(|w| w + badge_w);
     // A ghost button: 11 in, then the chevron 4 after the label and 7 from the end, or 11.
@@ -392,6 +407,9 @@ fn folds(
         let picker_chev = t.chevrons;
         // The add button and its 2 pt margin, the room, and Send.
         let (mut sum, mut count) = (30.0 + 0.0 + 28.0_f32, 3usize);
+        if let Some(usage) = usage {
+            sum += usage.width + MIC_GAP;
+        }
         if mic && (dictating || (shell_w.is_none() && t.mic)) {
             sum += 28.0 + MIC_GAP;
         }

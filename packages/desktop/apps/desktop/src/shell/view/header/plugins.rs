@@ -23,7 +23,8 @@ use crate::palette::Pal;
 use crate::plugin_host::{Life, Tier, commands, sources};
 
 use super::scoped;
-use context::context_button;
+use context::{UsageDisplay, context_button};
+pub(in crate::shell::view) use context::{ComposerUsage, composer_snapshot, in_composer};
 pub(crate) use context::{ContextSnapshot, context_snapshot};
 
 /// Slot order of the bundled `context` usage ring trigger in `session.header`.
@@ -40,6 +41,7 @@ struct HeaderPluginsEntry {
     contrib_epoch: u64,
     keymap_ver: u64,
     locale_id: &'static str,
+    islands: bool,
     context_on: bool,
     details_on: bool,
     details_bind_found: bool,
@@ -47,13 +49,13 @@ struct HeaderPluginsEntry {
     details_keycaps: Rc<[String]>,
 }
 
-fn compute_native_enabled(plugins: &crate::plugin_host::PluginHost, id: &str) -> bool {
+fn compute_native_enabled(plugins: &crate::plugin_host::PluginHost, id: &str, islands: bool) -> bool {
     if plugins.is_disabled(id) {
         return false;
     }
     if let Some(p) = plugins.list.iter().find(|p| p.manifest.id == id) {
         let eligible_tier = matches!(p.tier, Tier::Bundled | Tier::Dev);
-        let active_life = p.life.listed() || matches!(p.life, Life::Loading | Life::Errored { script: None, .. });
+        let active_life = p.life.listed() || (!islands && matches!(p.life, Life::Loading | Life::Errored { script: None, .. }));
         let has_header_slot = || {
             p.half.contribs.borrow().slots.iter().any(|sl| sl.spec.at == SlotName::SessionHeader)
         };
@@ -93,6 +95,7 @@ fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
     let contrib_epoch = crate::plugin_host::contrib::epoch();
     let keymap_ver = crate::keymap::overrides::version();
     let locale_id = opencode_i18n::locale().id();
+    let islands = !cfg!(target_arch = "wasm32") && rune::Tracked::untracked(&s.settings).new_navigation.islands();
     CACHE.with_borrow_mut(|entries| {
         if let Some(pos) = entries.iter().position(|e| {
             e.plugins_id == plugins_id
@@ -100,13 +103,14 @@ fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
                 && e.contrib_epoch == contrib_epoch
                 && e.keymap_ver == keymap_ver
                 && e.locale_id == locale_id
+                && e.islands == islands
         }) {
             f(&entries[pos]);
             return;
         }
         let plugins = rune::Tracked::untracked(&s.plugins);
-        let context_on = compute_native_enabled(plugins, "context");
-        let details_on = compute_native_enabled(plugins, "details");
+        let context_on = compute_native_enabled(plugins, "context", islands);
+        let details_on = compute_native_enabled(plugins, "details", islands);
         let (details_bind_found, details_bind_hash, details_keycaps) = if details_on {
             let mut found = false;
             let mut hash = 0u64;
@@ -132,6 +136,7 @@ fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
             contrib_epoch,
             keymap_ver,
             locale_id,
+            islands,
             context_on,
             details_on,
             details_bind_found,
@@ -160,7 +165,7 @@ fn native_enabled(s: &App, id: &str) -> bool {
     match id {
         "context" => with_header_plugins(s, |e| e.context_on),
         "details" => with_header_plugins(s, |e| e.details_on),
-        _ => compute_native_enabled(rune::Tracked::untracked(&s.plugins).as_ref(), id),
+        _ => compute_native_enabled(rune::Tracked::untracked(&s.plugins).as_ref(), id, false),
     }
 }
 
@@ -186,8 +191,7 @@ fn plugin_message(
 
 /// Zero-allocation, untracked-on-`s.plugins` memo version covering everything the native
 /// `session.header` triggers depend on outside `header_info_hash` / `context_snapshot` / palette /
-/// locale. Included in both `header_with_context()` and `session_body()`'s `header_page_inputs`
-/// (when `with_header` is true) so popover close (scrim/Escape), shortcut edits, knob changes,
+/// locale. Included in `header()` so popover close (scrim/Escape), shortcut edits, knob changes,
 /// provider catalog updates, and plugin enable/disable refresh only `session-header` without
 /// invalidating `timeline-area`, `timeline-fade`, or `composer-dock`.
 pub(crate) fn version(s: &App) -> u64 {
@@ -201,6 +205,7 @@ pub(crate) fn version(s: &App) -> u64 {
     );
     let mut h = std::hash::DefaultHasher::new();
     (
+        rune::Tracked::untracked(&s.settings).new_navigation.islands(),
         context_on,
         details_on,
         plugins.overlay.popover_open("context", "usage"),
@@ -227,8 +232,9 @@ pub(super) fn header_actions(
     scope: &str,
     precomputed: Option<ContextSnapshot>,
 ) -> Vec<El> {
-    let ctx_el = native_enabled(s, "context")
-        .then(|| context_button(s, p, info, t, compact, scope, precomputed))
+    let display = if compact { UsageDisplay::Menu } else { UsageDisplay::Header };
+    let ctx_el = (!in_composer(s, info) && native_enabled(s, "context"))
+        .then(|| context_button(s, p, info, t, display, scope, precomputed))
         .flatten();
     let det_el = native_enabled(s, "details")
         .then(|| details_button(s, p, info, scope))

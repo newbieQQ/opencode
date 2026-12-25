@@ -121,7 +121,7 @@ impl NarrowHost for App {
     }
 
     fn layout_has_sidebar(&self) -> bool {
-        self.tab_layout().has_sidebar()
+        self.tab_layout().has_sidebar() || self.settings.new_navigation.islands()
     }
 
     fn settings_open(&self) -> bool {
@@ -478,7 +478,7 @@ pub fn narrow(s: &App) -> bool {
 /// The side-tabs or inbox sidebar shows: its layout has one, and the window is wide.
 #[inline]
 pub fn shows_sidebar(s: &App) -> bool {
-    s.tab_layout().has_sidebar() && !narrow(s)
+    (s.tab_layout().has_sidebar() || s.settings.new_navigation.islands()) && !narrow(s)
 }
 
 /// The timeline's column in a narrow window: edge to edge, 1 px in from each side, less `px-4`.

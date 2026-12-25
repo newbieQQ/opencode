@@ -380,6 +380,7 @@
   "rune.navigation.hide.verb.reply": "隱藏直到回覆",
   "rune.navigation.manualGroupBy.none": "不分組",
   "rune.navigation.mode.sidebar": "側邊欄",
+  "rune.navigation.mode.islands": "浮島",
   "rune.navigation.row.count": "工作階段數量",
   "rune.navigation.row.project": "專案",
   "rune.navigation.row.server": "伺服器",

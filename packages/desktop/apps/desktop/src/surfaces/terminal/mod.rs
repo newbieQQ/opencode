@@ -399,7 +399,7 @@ impl TerminalSurfaceHost for App {
             })
             .unwrap_or_else(|| self.dock_placement() == DockPlacement::Bottom);
         if in_bottom {
-            ((laid_w - self.sidebar_shown_w() - 16.0).max(0.0), self.bottom_height())
+            (crate::panels::width::bottom_width(self, laid_w, self.sidebar_shown_w()), self.bottom_height())
         } else {
             (self.side_width(laid_w), 744.0 / self.effective_zoom())
         }

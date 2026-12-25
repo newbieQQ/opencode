@@ -52,7 +52,7 @@ pub fn bottom_reserve_height(host: &dyn PanelsHost, reg: Option<&ResolvedRegion>
                 .iter()
                 .any(|n| n.session_id == reg.session_id && n.pane == SessionPane::Bottom);
         if has_bottom && bottom_open(host) {
-            return bottom_height(host) + 8.0;
+            return bottom_height(host) + host.panel_gap();
         }
     }
     0.0
@@ -161,7 +161,9 @@ fn bottom_dock_inner(
     } else {
         h.max(BOTTOM_MIN_H)
     };
-    let pane_w = side.laid_w.get() - host.sidebar_shown_w() - 16.0;
+    let gap = host.panel_gap();
+    let radius = host.panel_radius();
+    let pane_w = side.laid_w.get() - host.sidebar_shown_w() - 2.0 * gap;
     let compact = crate::width::active_compact_in_pane(host, SessionPane::Bottom);
     let compact_key = compact
         .as_ref()
@@ -292,7 +294,7 @@ fn bottom_dock_inner(
         (*plugin, d.id, d.order, d.opened, &d.title, &d.description).hash(&mut eh);
     }
     let body_inputs = (
-        (p.theme, p.generation, p.dark),
+        (p.theme, p.generation, p.dark, radius.to_bits()),
         opencode_i18n::locale().id(),
         (
             opencode_ui::keymap::overrides::version(),
@@ -324,8 +326,8 @@ fn bottom_dock_inner(
         rune::region_with(body_key, body_inputs, || {
             let mut frame = col().key("bottom-body").w_full().grow(1.0).min_h(0.0);
             frame = match bottom_corners {
-                Some([br, bl]) => frame.clip_corners([10.0, 10.0, br, bl]),
-                None => frame.clip_rounded(10.0),
+                Some([br, bl]) => frame.clip_corners([radius, radius, br, bl]),
+                None => frame.clip_rounded(radius),
             };
             // The dock spans the window past the sidebar, 8 in from each side.
             let inner = frame.child(
@@ -347,7 +349,7 @@ fn bottom_dock_inner(
         rune::el()
             .key("bottom-resize")
             .w_full()
-            .h(8.0)
+            .h(gap)
             .cursor(Cursor::ResizeRow),
         h,
         max_h,
@@ -363,7 +365,7 @@ fn bottom_dock_inner(
             .w_full()
             .h(h)
             .paint_contained_self()
-            .radius(10.0)
+            .radius(radius)
             .fill(p.bg_base)
             .elevate(p.raised),
     )
@@ -385,10 +387,9 @@ fn bottom_dock_inner(
         } else {
             SIDE_SPRING
         })
-        .pl(8.0)
-        .pr(8.0)
-        .child(col().w_full().pb(8.0).child(handle).child(card));
-    let target_h = if open { h + 16.0 } else { 0.0 };
+        .px(gap)
+        .child(col().w_full().pb(gap).child(handle).child(card));
+    let target_h = if open { h + 2.0 * gap } else { 0.0 };
     let animate = side.pane_flight.get() == PaneFlight::Owed;
     let outer = (hooks.wire_outer)(outer, target_h, animate, open && resizing_h);
     Some(if open {
@@ -563,10 +564,11 @@ fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag
     );
     let sync_live = |host: &dyn PanelsHost| -> (f32, Option<f32>) {
         let next_h = bottom_height(host);
-        let next_reserve = next_h + 8.0;
+        let gap = host.panel_gap();
+        let next_reserve = next_h + gap;
         let side = host.side();
         side.live_size.bottom_h.snap(next_h);
-        side.live_size.bottom_dock_h.snap(next_h + 16.0);
+        side.live_size.bottom_dock_h.snap(next_h + 2.0 * gap);
         side.live_size.bottom_reserve_h.snap(next_reserve);
         let next_col_h = side
             .col_base_h

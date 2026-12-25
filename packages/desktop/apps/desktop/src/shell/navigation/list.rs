@@ -156,6 +156,26 @@ pub fn reveal(s: &App, uid: &str, tx: &mut Tx) {
     }
 }
 
+/// Only explicit Locate moves focus. Activation leaves focus with the opened session.
+pub(crate) fn locate_pin(s: &mut App, uid: &str, focus: bool, tx: &mut Tx) {
+    let (input, _) = super::cached_view(s);
+    let Some(session) = input.sessions.iter().find(|r| r.uid.as_ref() == uid) else { return };
+    let section = session.project_id.as_deref().map(|id| format!("project:{}\0{id}", session.server.as_str()))
+        .unwrap_or_else(|| super::view_model::NO_PROJECT.to_owned());
+    let collapsed = &mut super::state_mut(s).collapsed;
+    collapsed.remove("projects");
+    collapsed.remove(&section);
+    let (_, view) = super::cached_view(s);
+    let Some(sec) = view.sections.iter().find(|sec| sec.id == section) else { return };
+    let Some(row) = sec.rows.iter().find(|r| r.uid() == uid) else { return };
+    tx.scroll_into_view_in(SCROLL_KEY, row.vkey(&sec.id));
+    if focus {
+        let key = row.element_key();
+        *super::state(s).deferred_focus.borrow_mut() = DeferredFocus::Row(key.clone());
+        tx.focus_when_shown(key, true);
+    }
+}
+
 struct FocusStop {
     scroll_key: &'static str,
     vkey: String,
@@ -278,9 +298,13 @@ pub fn view(s: &App, p: &Pal) -> El {
         home_active,
         auto_active,
         search_label,
+        settings.islands(),
     );
     let actions = rune::memo("nav-sessions-actions", actions_ver, || {
         let new_btn = action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false);
+        if settings.islands() {
+            return new_btn.h(36.0).radius(9.0).on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx));
+        }
         let home = action_btn(p, "nav-home", &crate::view::sidebar::pinned_area::SESSIONS_STACK, t!("home.title"), home_active);
         let search = action_btn(p, "nav-search", &ic::MAGNIFYING_GLASS, search_label, false);
         let automations = action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active);
@@ -306,13 +330,17 @@ pub fn view(s: &App, p: &Pal) -> El {
         let empty = empty
             .child(text(t!("navigation.empty.title")).font(UI_MED).color(p.muted))
             .child(text(t!("navigation.empty.description")).font(UI_SMALL).color(p.faint));
-        col().key("nav-sessions-body").w_full().gap(10.0).pb(8.0).child(crate::view::sidebar::section_head::list_header(s, p)).child(empty)
+        col().key("nav-sessions-body").w_full().gap(10.0).pb(8.0)
+            .children(settings.islands().then(|| crate::view::sidebar::pinned_area::vertical(s, p, false)).flatten())
+            .child(crate::view::sidebar::section_head::list_header(s, p)).child(empty)
     } else if lines.is_empty() {
         col().key("nav-sessions-body").w_full().pb(8.0).child(crate::view::sidebar::section_head::list_header(s, p))
     } else {
         // Drawn as side tabs' sections are: each section one block, its header over its rows'
         // group, so a fold wipes the group shut as one and the blocks below glide up.
-        let actions: &[RowAction] = settings.row_actions.as_slice();
+        let project_actions = (settings.islands() && !settings.row_actions.contains(&RowAction::Pin))
+            .then(|| std::iter::once(RowAction::Pin).chain(settings.row_actions.iter().copied()).collect::<Vec<_>>());
+        let actions = project_actions.as_deref().unwrap_or(&settings.row_actions);
         // Past side tabs' threshold, only sections and rows near the viewport are built; the rest
         // are spacers of their estimated height. First/last sections plus any selected, active-menu,
         // renaming, dragged, or deferred-focus entry stay mounted.
@@ -322,7 +350,9 @@ pub fn view(s: &App, p: &Pal) -> El {
         // Pins are side tabs' pinned area, the same in both sorts. Pass only the first 9
         // non-closing UIDs (and only while shortcut hints are shown) so we never clone the full
         // session list via `App::nav_order`.
-        let pinned = if crate::view::sidebar::pinned_area::has_visible_items(s) {
+        let pinned = if settings.islands() {
+            crate::view::sidebar::pinned_area::vertical(s, p, false)
+        } else if crate::view::sidebar::pinned_area::has_visible_items(s) {
             let mut shortcuts = [""; crate::view::sidebar::pinned_area::SHORTCUT_LIMIT];
             let len = if crate::tab_hints::shown(s) {
                 crate::view::sidebar::pinned_area::take_shortcut_uids(s, &list_view.order, &mut shortcuts)
@@ -485,7 +515,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                             let r = &section.rows[row as usize];
                             let gap = row_gap(scan_first_row, has_header, under_project);
                             scan_first_row = false;
-                            sec_h += gap + row_height(r, design);
+                            sec_h += gap + row_height(r, design, settings.islands());
                             if keep_row(r, selected_key == Some(r.selection_key())) {
                                 keep_section = true;
                                 break;
@@ -531,7 +561,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                         let r = &section.rows[row_idx];
                         let gap = row_gap(first_row, header.is_some(), under_project);
                         first_row = false;
-                        let h = row_height(r, design);
+                        let h = row_height(r, design, settings.islands());
                         let selected = selected_key == Some(r.selection_key());
                         let row_y = y;
                         y += gap + h;
@@ -651,14 +681,14 @@ fn row_gap(first_row: bool, has_header: bool, under_project: bool) -> f32 {
 /// `TWO_LINE_H + LINE_GAP + 16.0` when `sr.hidden_until_reply` adds a 16 pt `SUB_META` line),
 /// plus `ROW_GAP + 28.0` for each `sr.more` subagent-toggle button.
 #[inline]
-fn row_height(r: &Row, design: Design) -> f32 {
+fn row_height(r: &Row, design: Design, islands: bool) -> f32 {
     match r {
-        Row::Draft(_) => 28.0,
+        Row::Draft(_) => crate::view::sidebar::rows::compact_height(islands),
         Row::Session(sr) => {
             let base = if sr.hidden_until_reply {
                 if design.two_line() { TWO_LINE_H + LINE_GAP + 16.0 } else { TWO_LINE_H }
             } else {
-                design.height()
+                design.height(islands)
             };
             base + sr.more.len() as f32 * (ROW_GAP + 28.0)
         }
@@ -702,7 +732,7 @@ fn project_group_spans(s: &App) -> Vec<(String, [f32; 2])> {
                     sec_h += header_h;
                 }
                 NavLine::Row { row, .. } => {
-                    sec_h += row_gap(first_row, has_header, under_project) + row_height(&section.rows[row as usize], design);
+                    sec_h += row_gap(first_row, has_header, under_project) + row_height(&section.rows[row as usize], design, settings.islands());
                     first_row = false;
                 }
             }

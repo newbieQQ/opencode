@@ -168,14 +168,14 @@ fn flat(mut rune: Value, mut v3: Option<Value>, mut language: Option<Value>) -> 
 /// when `navigation` is absent, non-object, or still carries `enabled: false` (matching
 /// `v2.5.1`'s `shell/navigation/seed.ts`).
 fn legacy_navigation(v3: &Value) -> Option<Value> {
-    // v2.5.1 reads an absent `tabLayout` as its default, `horizontal`.
-    let tab_layout = v3.get("appearance").and_then(|a| a.get("tabLayout")).and_then(Value::as_str).or(Some("horizontal"));
+    // A V3 document can contain only unrelated settings. Leave the current default intact.
+    let tab_layout = v3.get("appearance").and_then(|a| a.get("tabLayout")).and_then(Value::as_str);
     let proto_nav = v3.get("appearance").and_then(|a| a.get("navigation")).and_then(Value::as_str);
     let organize = v3.get("general").and_then(|g| g.get("sidebarOrganize")).and_then(Value::as_str);
     match organize {
         Some("consolidated") if proto_nav == Some("tabs") => Some(json!({
             "mode": "tabs",
-            "tabPosition": if tab_layout == Some("horizontal") { "top" } else { "side" },
+            "tabPosition": if tab_layout == Some("vertical") { "side" } else { "top" },
         })),
         Some("consolidated") => Some(json!({ "mode": "sessions" })),
         _ => match tab_layout {
@@ -196,6 +196,7 @@ fn legacy_navigation(v3: &Value) -> Option<Value> {
                 "groupBy": "project",
             })),
             Some("vertical") => Some(json!({ "mode": "tabs", "tabPosition": "side" })),
+            None if matches!(proto_nav, Some("tabs" | "sessions")) => Some(json!({ "mode": proto_nav })),
             _ => None,
         },
     }

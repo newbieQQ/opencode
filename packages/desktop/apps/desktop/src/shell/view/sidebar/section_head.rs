@@ -127,7 +127,7 @@ pub(crate) fn end(s: &App, p: &Pal, head: El, end: El, marked: bool, options: bo
 pub(crate) fn list_header(s: &App, p: &Pal) -> El {
     let nav = &s.settings.new_navigation;
     let by_project = if nav.recent_list() {
-        nav.group_by == opencode_feature_settings::new_navigation::GroupBy::Project
+        nav.list_group() == opencode_feature_settings::new_navigation::GroupBy::Project
     } else {
         nav.manual_group_by == opencode_feature_settings::new_navigation::ManualGroupBy::Project
     };

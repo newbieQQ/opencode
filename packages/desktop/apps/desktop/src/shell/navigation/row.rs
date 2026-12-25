@@ -106,7 +106,9 @@ pub(super) fn slot(s: &App, wrap: El) -> El {
 
 fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, selected: bool, pos: usize, size: usize) -> El {
     // Keep the fixed-height wrapper on both selected and inactive rows so `nav-draft-{id}` keeps one path.
-    let wrap = col().key(format!("nav-draft-wrap-{}", d.draft.id)).w_full().h(28.0);
+    let islands = s.settings.new_navigation.islands();
+    let wrap = col().key(format!("nav-draft-wrap-{}", d.draft.id)).w_full()
+        .h(crate::view::sidebar::rows::compact_height(islands));
     if selected
         && !s.settings_open()
         && let Some(slot) = s.kernel.slots.try_untracked(&crate::view::COMPOSER_EDITOR_REGION)
@@ -117,14 +119,14 @@ fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, selected: bool, pos: usize, 
             let p = &crate::view::WindowPalette::sync_retained(s, cx);
             let title = crate::tabs::draft_title(super::drafts::draft_text_untracked(s, &id));
             crate::view::note_draft_title_rendered(s, &id);
-            render_draft_row_inner(p, &uid, &id, title, true, pos, size)
+            render_draft_row_inner(p, &uid, &id, title, true, (pos, size), islands)
         });
     }
     let title = crate::tabs::draft_title(Some(&d.draft.preview));
-    wrap.child(render_draft_row_inner(p, d.uid.as_str(), d.draft.id.as_ref(), title, selected, pos, size))
+    wrap.child(render_draft_row_inner(p, d.uid.as_str(), d.draft.id.as_ref(), title, selected, (pos, size), islands))
 }
 
-fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected: bool, pos: usize, size: usize) -> El {
+fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected: bool, (pos, size): (usize, usize), islands: bool) -> El {
     let ver = {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
@@ -132,7 +134,7 @@ fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected:
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),
             session_view::scroller::device_scale().to_bits(),
-            (uid, id, title.as_str(), selected, pos, size),
+            (uid, id, title.as_str(), selected, pos, size, islands),
         )
             .hash(&mut h);
         h.finish()
@@ -148,14 +150,14 @@ fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected:
                 .focus_selected(selected)
                 .position_in_set(pos, size)
                 .w_full()
-                .h(28.0)
+                .h(crate::view::sidebar::rows::compact_height(islands))
                 .px(8.0)
                 .gap(8.0)
                 .center_y()
                 .radius(6.0)
                 .clip_x()
                 .fill(if selected { p.pressed } else { Color::TRANSPARENT })
-                .hover(if selected { p.pressed } else { p.hover })
+                .hover(if !selected { p.hover } else if islands { Color::TRANSPARENT } else { p.pressed })
                 .focus_inset(p)
                 .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&uid, tx))
                 .closable_tab(move |s: &mut App, tx: &mut Tx| {
@@ -259,6 +261,7 @@ fn render_session_row(
 ) -> El {
     let info = &sr.session;
     let design = Design::of(shown, under_project, under_server);
+    let islands = s.settings.new_navigation.islands();
     let nesting = nesting_of(design, under_project);
     // Subagents nest under their parent's tile instead of repeating it.
     let tile = design.tile() && !under_project && sr.depth == 0;
@@ -279,7 +282,7 @@ fn render_session_row(
     let server_label = design.shows_server().then(|| items::server_name(s, servers, &info.server));
     // Read `PIN_DRAG` outside the row's `rune::memo` so the sidebar region subscribes to it; the
     // row's drag offset and lifted flag join `row_ver` so only rows whose place changes rebuild.
-    let draggable = sr.pinned && sr.depth == 0 && !sr.archived;
+    let draggable = !islands && sr.pinned && sr.depth == 0 && !sr.archived;
     let (drag_offset, drag_lifted) = if draggable {
         let drag = s.kernel.slots.get(&super::pin_drag::PIN_DRAG);
         (drag.offset(sr.uid()), drag.lifted(sr.uid()))
@@ -302,13 +305,13 @@ fn render_session_row(
             (sr.status, sr.depth, sr.subagents, sr.pinned, selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (drag_offset.to_bits(), drag_lifted),
             (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, heard),
-            (design, actions, server_label.as_deref(), age),
+            (design, actions, server_label.as_deref(), age, islands),
         )
             .hash(&mut h);
         h.finish()
     };
 
-    let h = design.height();
+    let h = design.height(islands);
     let row_el = with_prefixed_key("nav-row-", sr.uid(), |row_key| {
         rune::memo(row_key, row_ver, || {
             let title = crate::tabs::tab_title(&info.title);
@@ -346,11 +349,11 @@ fn render_session_row(
             // instead of a blank column's width before it, as pinned rows do (`row/pinned.rs`).
             let status_empty = slot_age.is_none() && mark.is_none() && !has_draft;
             let trail = if status_empty { 0.0 } else { slot_w + 6.0 + if draft_beside { 22.0 } else { 0.0 } };
-            let always_show_actions = act_count > 0 && (marked || hover_none);
+            let always_show_actions = act_count > 0 && (marked || hover_none || (islands && sr.pinned));
             let hover_actions = act_count > 0 && !always_show_actions;
             // On touch (`hover_none`), inline actions stay visible; keep the status mark beside them
             // instead of hiding it, since inactive titles share `p.muted`.
-            let keep_status = hover_none && act_count > 0 && (mark.is_some() || slot_age.is_some());
+            let keep_status = (hover_none || (islands && sr.pinned)) && act_count > 0 && (mark.is_some() || slot_age.is_some());
             let actions_span = if keep_status { actions_clear(act_count) - STATUS_OVERHANG } else { 0.0 };
             let end_clear = if keep_status {
                 0.0
@@ -449,11 +452,11 @@ fn render_session_row(
             // Two-line rows hang their tile, time and status from the first line.
             let row_el = if stacked { row_el.items_start() } else { row_el.center_y() };
             let row_el = row_el
-                .radius(6.0)
+                .radius(if islands { 7.0 } else { 6.0 })
                 .focus_inset(p)
                 .hover_group_focus()
                 .fill(if highlighted || marked { p.pressed } else { Color::TRANSPARENT })
-                .hover(if highlighted { p.pressed } else { p.hover })
+                .hover(if islands && (highlighted || marked) { Color::TRANSPARENT } else if highlighted { p.pressed } else { p.hover })
                 .press(p.pressed)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     if draggable && super::pin_drag::take_press(s, &uid_press) {

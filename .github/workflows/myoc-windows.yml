@@ -1,0 +1,46 @@
+name: MYOC Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [islands-ui]
+    paths: ['.github/workflows/myoc-windows.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: packages/desktop
+        shell: pwsh
+    env:
+      OPENCODE_RUNE_VERSION: 0.1.0-beta.1
+      OPENCODE_RUNE_WINDOW_TITLE: MYOC Islands
+      OPENCODE_RUNE_BUILD_CHANNEL: local
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: packages/desktop
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/desktop
+          save-if: always
+      - run: cargo build --locked -p opencode-desktop --profile release-quick
+      - name: Package portable desktop
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Copy-Item target/release-quick/opencode-desktop.exe dist/
+          Copy-Item ../../LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath MYOC-Windows-x64.zip
+          Get-FileHash MYOC-Windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MYOC-Windows-x64
+          path: packages/desktop/MYOC-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 5

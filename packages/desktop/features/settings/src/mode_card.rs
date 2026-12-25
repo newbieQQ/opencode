@@ -20,7 +20,7 @@ const WINDOW_H: f32 = 56.0;
 
 /// What a card's window shows (`ModeSketch`'s `mode`): tabs across the top or down the side, or sessions grouped under headings.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Sketch { Top, Side, Inbox, List }
+pub(crate) enum Sketch { Top, Side, Inbox, List, Islands }
 
 #[derive(Clone, Copy)]
 enum Line { Heading, Session, Approval, Done, Working }
@@ -84,6 +84,15 @@ fn window(p: &Pal, sketch: Sketch, checked: bool) -> El {
     let frame = |inner: El| inner.key("sketch").corners([5.0, 5.0, 0.0, 0.0]).clip_corners([5.0, 5.0, 0.0, 0.0]).fill(c.layer_01).box_shadow(Pal::ring_in(c.border_muted));
     // `[data-active]`: its own fill in a hairline, or 40% accent and no hairline on the chosen card.
     let active = |e: El, fill: Color| if checked { e.fill(accent(0.4)) } else { e.fill(fill).box_shadow(Pal::ring_in(c.border_base)) };
+    if sketch == Sketch::Islands {
+        let block = || el().radius(2.5).fill(c.layer_03);
+        let tabs = row().w_full().gap(3.0).child(active(block().w(22.0).h(7.0), c.text_faint)).child(block().w(18.0).h(7.0));
+        let tree = col().w(24.0).padding(3.0).gap(3.0).radius(3.0).fill(c.layer_02)
+            .child(block().w_full().h(4.0)).child(active(block().w_full().h(4.0), c.text_faint));
+        let panes = row().w_full().grow(1.0).gap(3.0).items_stretch()
+            .child(block().w(7.0)).child(tree).child(block().grow(1.0));
+        return frame(col()).padding(4.0).gap(3.0).child(tabs).child(panes);
+    }
     if sketch == Sketch::Top {
         let tab = |on: bool| {
             let t = el().w(24.0).h(8.0).radius(2.5);

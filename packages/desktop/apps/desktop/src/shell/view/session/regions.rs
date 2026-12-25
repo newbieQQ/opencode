@@ -17,7 +17,7 @@ use opencode_kit::model::{SessionInfo, SharedStr, intern_directory};
 use rune::{Cx, El, RetainedRegion, Tx, col};
 
 use super::super::chrome::{WindowChrome, chrome, replace_chrome};
-use super::super::header::{self, plugins as header_plugins};
+use super::super::header;
 use crate::palette::Pal;
 use crate::{App, Route};
 
@@ -213,14 +213,12 @@ fn build_header_bar(
             directory: intern_directory(&tab.directory),
             ..Default::default()
         });
-    let header_ctx = header_plugins::context_snapshot(s, header_target, t);
-    header::header_with_context(
+    header::header(
         s,
         p,
         s.session_untracked(header_target).or(saved.as_ref()),
         t,
         toggle_in_strip,
-        Some(header_ctx),
     )
 }
 
@@ -434,6 +432,10 @@ pub(super) fn mount_jump_controls(s: &App, p: &Pal, mount: JumpMount<'_>) -> El 
 /// neither native header popover (`context` / `details`) is open. Returns `true` when the caller
 /// can skip a full root `view::app()` rebuild (`CommitKind::Retained`).
 pub(crate) fn invalidate_session_header(s: &App, tx: &mut Tx) -> bool {
+    // Usage-only events must also refresh the toolbar's measured width and picker folds.
+    if !cfg!(target_arch = "wasm32") && rune::Tracked::untracked(&s.settings).new_navigation.islands() {
+        return false;
+    }
     let Some(slot) = s.kernel.slots.try_untracked(&SESSION_OVERLAY_REGIONS) else {
         return false;
     };

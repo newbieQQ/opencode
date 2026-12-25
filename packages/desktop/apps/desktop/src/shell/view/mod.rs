@@ -421,12 +421,13 @@ fn clear_rendered_dock(s: &App) {
 
 fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     cx.time_scale(crate::knobs::time_scale(s));
-    let w = sidebar::effective_w(s);
     let sidebar_drag = *s.gestures.sidebar_drag;
     let sidebar_dragging = matches!(sidebar_drag, sidebar::Resize::Dragging(_));
     let side_tabs = s.shows_sidebar();
     // A narrow window's panel runs edge to edge, 1 pt clear for its outline (`--shell-inline-inset`).
-    let inset = if s.narrow() { 1.0 } else { 8.0 };
+    let islands = s.settings.new_navigation.islands() && !s.narrow();
+    let inset = if s.narrow() { 1.0 } else if islands { 5.0 } else { 8.0 };
+    let radius = if islands { 14.0 } else { 10.0 };
     let open = *s.sidebar_open && side_tabs;
     // The side region's width comes from the row's while it's open or sliding shut (it keeps the
     // last as the far end of a close's travel); shut, nothing reads it, so a resize runs no view.
@@ -452,10 +453,10 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     .filter(|cached| cached.is_finite() && *cached > 0.0);
     let measured_w = if let Some(cached) = chat_drag_cached {
         cached
-    } else if side_mounted || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
+    } else if islands || side_mounted || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
         let measured = cx
             .layout_with("window-main", |r| r[2])
-            .or_else(|| cx.layout_with("zoom", |r| r[2]))
+            .or_else(|| cx.layout_with("zoom", move |r| r[2] - if islands { titlebar::rail_width(open) } else { 0.0 }))
             .unwrap_or(0.0);
         if measured.is_finite() && measured > 0.0 {
             s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.set(measured);
@@ -464,6 +465,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     } else {
         0.0
     };
+    let w = sidebar::effective_w(s);
     let win_w = if side_mounted { measured_w } else { 0.0 };
     let home_needs_panel = s.home_shown();
     let need_panel_sz = home_needs_panel
@@ -500,9 +502,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         bar.pl(8.0 + area.inset_l).pr(8.0 + area.inset_r).min_h(57.0 + area.bar_inset_b).h(57.0 + area.bar_inset_b).pb(area.bar_inset_b)
     });
     let sb = area.layout(s, inset, touch_bar.is_some(), bottom.visible, chrome());
-    // A layout switch moves the panel, the sidebar and every tab on GLIDE, with the panel on top:
-    // the tabs slide under its edges between the titlebar and the sidebar rather than over the
-    // page. The titlebar row comes and goes at once, and below the panel while it does.
+    // During layout switches the tabs glide under the panel edges.
     let switching = s.switching_layout();
     let band = titlebar::band::titlebar_band(s, p, cx, area.inset_l, area.inset_r);
     let (band_below, band) = if switching { (band, None) } else { (None, band) };
@@ -522,16 +522,16 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     let surface = |frame: El| {
         let frame = frame.grow(1.0).shrink().min_w(0.0).min_h(0.0).ml(sb.panel_inset_x).mt(chrome().top()).mr(sb.panel_inset_x).mb(sb.panel_mb)
             .fill(p.bg_base).elevate(p.raised);
-        let frame = if sb.narrow_bleed_x { frame.corners([10.0, 10.0, 0.0, 0.0]) } else { frame.radius(10.0) };
+        let frame = if sb.narrow_bleed_x { frame.corners([radius, radius, 0.0, 0.0]) } else { frame.radius(radius) };
         if sw {
             let frame = frame.motion(Spring::NONE).motion_snaps();
             if switching { frame.raise() } else { frame }
         } else if switching { frame.motion(GLIDE).raise() } else { frame.motion(crate::panels::view::SIDE_SPRING).motion_snaps() }
     };
-    let top_r = if !s.narrow() && !s.settings_open() && session::pose::timeline_owns_pose(s).is_some() { 0.0 } else { 10.0 };
+    let top_r = if !islands && !s.narrow() && !s.settings_open() && session::pose::timeline_owns_pose(s).is_some() { 0.0 } else { radius };
     let bottom_switcher_shown = chrome().bottom && kb <= 0.0 && !kb_resizes;
-    let drop_bot_r = if sb.narrow_bleed_x { 0.0 } else { 10.0 };
-    let bot_r = if sb.narrow_bleed_x || (!bottom_switcher_shown && crate::surfaces::files::narrow_owns_pose(s)) { 0.0 } else { 10.0 };
+    let drop_bot_r = if sb.narrow_bleed_x { 0.0 } else { radius };
+    let bot_r = if sb.narrow_bleed_x || (!bottom_switcher_shown && crate::surfaces::files::narrow_owns_pose(s)) { 0.0 } else { radius };
     // On wide desktop `Route::Session` with no bottom panel/dock or debug bar touching the outer
     // 10 pt bottom corners, the centered composer dock sits inset on `p.bg_base` inside `surface`'s
     // rounded frame; using axis-aligned `clip_soft(0.0)` avoids a full-panel rounded-clip render pass.
@@ -575,7 +575,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
             Route::Session { id, .. } => session_page(s, p, id),
             Route::Draft(_) => draft_region(s, p, panel_sz),
         } });
-    let drop_overlay = crate::dropzone::overlay(s, p, panel_sz).clip_corners([10.0, 10.0, drop_bot_r, drop_bot_r]);
+    let drop_overlay = crate::dropzone::overlay(s, p, panel_sz).clip_corners([radius, radius, drop_bot_r, drop_bot_r]);
     let page = col()
         .key("panel")
         .role("main")
@@ -690,6 +690,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         })
         // The titlebar row before the page, as in Desktop's DOM, so Tab reaches it first.
         .children(band)
+        .children(islands.then(|| titlebar::rail(s, p).mr(if open { 5.0 } else { 0.0 })))
         .child(crate::plugin_host::services::shaders::apply(s, opencode_plugin_spec::ShaderTarget::Content, el().key("window-main").grow(1.0).shrink().min_w(0.0).h_full().child(root)))
         .children(right.elements);
     let top_slot = window_slots::resolve_window_top(s, p, cx, true);
@@ -776,14 +777,14 @@ fn active_main_tab_key(s: &App) -> Option<String> {
     if s.settings_open() || s.narrow() {
         return None;
     }
-    let side = s.shows_sidebar();
+    let side = s.shows_sidebar() && !s.settings.new_navigation.islands();
     if side
         && ((!*s.sidebar_open && !s.peek_state().open())
             || s.nav_surface() != crate::tabs::actions::NavSurface::Tabs)
     {
         return None;
     }
-    if let Route::Session { server, id } = &*s.route {
+    if !s.settings.new_navigation.islands() && let Route::Session { server, id } = &*s.route {
         let root = s.root_of(id);
         if crate::tabs::pins::is_visible_pin(s, server, root) {
             let prefix = if side { "pin-" } else { "pin-h-" };

@@ -380,6 +380,7 @@
   "rune.navigation.hide.verb.reply": "Скрыть до ответа",
   "rune.navigation.manualGroupBy.none": "Не группировать",
   "rune.navigation.mode.sidebar": "Боковая панель",
+  "rune.navigation.mode.islands": "Острова",
   "rune.navigation.row.count": "Число сессий",
   "rune.navigation.row.project": "Проект",
   "rune.navigation.row.server": "Сервер",

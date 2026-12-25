@@ -591,6 +591,7 @@
   "rune.navigation.hide.verb.reply": "收到回复前隐藏",
   "rune.navigation.manualGroupBy.none": "不分组",
   "rune.navigation.mode.sidebar": "侧边栏",
+  "rune.navigation.mode.islands": "浮岛",
   "rune.navigation.row.count": "会话数",
   "rune.navigation.row.project": "项目",
   "rune.navigation.row.server": "服务器",

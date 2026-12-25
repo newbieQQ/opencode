@@ -111,13 +111,14 @@ fn tab_item(tab: &crate::tabs::Tab, current: Option<&str>) -> SelectableItem {
 }
 
 fn push_pinned_area(s: &App, push: &mut impl FnMut(SelectableItem)) {
+    let prefix = if s.settings.new_navigation.islands() { "nav:" } else { "pinned:" };
     for r in pins::visible_refs(s) {
         push(SelectableItem {
             server: Some(r.server.clone()),
             session_id: Some(r.session_id.clone()),
             can_mute: true,
             pin: Some(SelectablePin { pinned: true, target: PinTarget::Nav(r.clone()) }),
-            ..SelectableItem::base(format!("pinned:{}", r.key()), pins::is_current(s, &r))
+            ..SelectableItem::base(format!("{prefix}{}", r.key()), pins::is_current(s, &r))
         });
     }
 }
@@ -132,10 +133,16 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
     let surface = s.nav_surface();
     let current_tab = if s.settings_open() { None } else { s.current_tab() };
     let mut out = Vec::new();
-    let mut seen: FxHashSet<String> = FxHashSet::default();
+    let mut seen = FxHashMap::default();
     let mut push = |item: SelectableItem| {
-        if seen.insert(item.key.clone()) {
-            out.push(item);
+        match seen.entry(item.key.clone()) {
+            Entry::Vacant(slot) => {
+                slot.insert(out.len());
+                out.push(item);
+            }
+            // Keep the pin's range position and the project row's full action metadata.
+            Entry::Occupied(slot) if item.nav_uid.is_some() => out[*slot.get()] = item,
+            _ => {}
         }
     };
 
@@ -153,6 +160,10 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
         NavSurface::Sessions => {
             use crate::shell::navigation::model::{Row, SectionKind};
             let (input, view) = crate::shell::navigation::cached_view(s);
+            let islands = s.settings.new_navigation.islands();
+            if islands && !input.collapsed.contains("pinned") {
+                push_pinned_area(s, &mut push);
+            }
             let selected = input.selected.as_deref();
             let running_at_bottom = s.settings.new_navigation.running_tray();
             let (mut order_sections, mut shelf_sections) = (Vec::with_capacity(view.sections.len()), Vec::new());
@@ -161,6 +172,9 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
             }
             order_sections.extend(shelf_sections);
             for si in order_sections {
+                if islands && input.collapsed.contains("projects") && view.sections[si].id.starts_with("project:") {
+                    continue;
+                }
                 for r in &view.sections[si].rows {
                     let Row::Session(sr) = r else { continue };
                     let away = sr.session.archived || sr.archived;

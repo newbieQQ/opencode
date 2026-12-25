@@ -77,6 +77,68 @@ pub(super) fn launchers(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLaunch
     crate::plugin_host::panels::launchers(app, ctx)
 }
 
+fn source_prompt(app: &App, session: &str) -> Option<String> {
+    if !app.settings.sources() { return None; }
+    let info = app.session_untracked(session)?;
+    let transcript = app.transcripts.get(session)?;
+    session_view::sources_chip::latest(transcript, info.revert(), app.busy(session)).map(|chip| chip.prompt)
+}
+
+/// Read labels and capabilities from registered contributions, including dormant records.
+/// The Sources scan belongs to the open menu, never the per-frame panel resolver.
+pub(super) fn session_menu_tools(app: &App, session: &str) -> Vec<(&'static str, PanelLauncherDesc)> {
+    use crate::plugin_host::{Tier, icons};
+    let Some(info) = app.session_untracked(session) else { return Vec::new() };
+    let mut entries = Vec::new();
+    for (_, plugin) in app.plugins.listed() {
+        if !matches!(plugin.tier, Tier::Bundled | Tier::Dev) { continue; }
+        let c = plugin.half.contribs.borrow();
+        let (name, panel, action, command) = match plugin.manifest.id.as_str() {
+            "context" => ("context", "main", "main", None),
+            "details" if c.commands.iter().any(|cmd| cmd.key == "details.toggle")
+                && crate::plugin_host::services::session::session_project_id(app, info).is_some() => {
+                ("details", "main", "toggle", Some("details.toggle"))
+            }
+            "sources" if c.link_handlers.iter().any(|link| link.key == "sources.turn")
+                && source_prompt(app, session).is_some() => ("sources", "turn", "turn", None),
+            _ => continue,
+        };
+        let Some(q) = c.panels.iter().find(|q| q.spec.id == panel && q.spec.enabled != Some(false)) else { continue };
+        let icon = icons::resolve(name, q.spec.icon.as_deref().unwrap_or("window-analytics"));
+        entries.push((name, PanelLauncherDesc::new(action, q.spec.title.clone(), icon, 0).command(command)));
+    }
+    entries
+}
+
+pub(super) fn open_entry(app: &mut App, plugin: &str, id: &str, pane: SessionPane, tx: &mut Tx) {
+    if !cfg!(target_arch = "wasm32") && app.settings.new_navigation.islands() && !app.narrow() && pane != SessionPane::Bottom {
+        match (plugin, id) {
+            ("details", "toggle") => {
+                crate::plugin_host::run_command(app, "details.toggle", tx);
+                return;
+            }
+            ("sources", "turn") => {
+                if let Some(prompt) = app.active_session_id().and_then(|sid| source_prompt(app, sid)) {
+                    let href = format!("{}{prompt}", session_view::sources_chip::LINK);
+                    crate::plugin_host::open_link(app, &href, tx);
+                }
+                return;
+            }
+            ("context", "main") => {
+                if app.active_session_id().and_then(|sid| app.session_untracked(sid)).is_some()
+                    && crate::plugin_host::ensure_plugin_running(app, plugin)
+                    && app.find_panel(plugin).is_some()
+                {
+                    app.open_side_tab("context:main", Some(pane), false, false, tx);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    crate::plugin_host::panels::open_entry(app, plugin, id, pane, tx);
+}
+
 pub(super) fn closed(app: &mut App, plugin: &str, session: &str, tab: &str, tx: &mut Tx) {
     #[cfg(not(target_arch = "wasm32"))]
     {

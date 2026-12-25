@@ -658,6 +658,7 @@ pub fn collect_input(s: &App) -> ViewInput {
     );
     let mut visited: FxHashSet<ServerKey> = FxHashSet::default();
     let mut next_projects_key: Vec<(ServerKey, ProjectStamp)> = Vec::with_capacity(ordered_keys.len());
+    let mut closed_projects = FxHashSet::default();
 
     for key in &ordered_keys {
         let archived_extra: &[SessionInfo] = archives.get(key).map_or(&[], |a| a.list.as_slice());
@@ -682,12 +683,14 @@ pub fn collect_input(s: &App) -> ViewInput {
                 projects_stamp, is_active: true,
             };
             let sc = cache.servers.entry(here.clone()).or_default();
+            closed_projects.extend(snap.closed.iter().map(|id| (here.clone(), id.clone())));
             collect_server(s, &snap, show_subagents, sc, &mut sessions);
             visited.insert(here.clone());
             next_projects_key.push((here.clone(), projects_stamp));
             continue;
         }
         let collected = s.checkout.with_parked_nav(key, |link, closed, branches, new_worktree, nw_ver| {
+            closed_projects.extend(closed.iter().map(|id| (key.clone(), id.clone())));
             link.with_nav_data(|projects, raw_sessions, recent_page, running, requests, pending, inboxes, projects_ver| {
                 let projects_stamp: ProjectStamp = (
                     crate::session_cost::projects_structural_version_cell(projects_ver.0, projects_ver.1),
@@ -716,23 +719,18 @@ pub fn collect_input(s: &App) -> ViewInput {
     let projects: Rc<[NavProject]> = match &cache.all_projects {
         Some(all) if cache.all_projects_key == next_projects_key => Rc::clone(all),
         _ => {
-            let total: usize = next_projects_key
-                .iter()
+            let built: Rc<[NavProject]> = next_projects_key.iter()
                 .filter_map(|(k, _)| cache.servers.get(k)?.projects.as_deref())
-                .map(|p| p.len())
-                .sum();
-            let mut merged = Vec::with_capacity(total);
-            for (k, _) in &next_projects_key {
-                if let Some(list) = cache.servers.get(k).and_then(|sc| sc.projects.as_deref()) {
-                    merged.extend(list.iter().cloned());
-                }
-            }
-            let built: Rc<[NavProject]> = merged.into();
+                .flatten().cloned().collect();
             cache.all_projects_key = next_projects_key;
             cache.all_projects = Some(Rc::clone(&built));
             built
         }
     };
+    // Closing a project changes independently of the cached server project snapshots.
+    let projects = if s.settings.new_navigation.islands() && !closed_projects.is_empty() {
+        projects.iter().filter(|p| !closed_projects.contains(&(p.server.clone(), p.id.to_string()))).cloned().collect()
+    } else { projects };
     let subagents: Rc<HashMap<String, SubagentView>> = if !show_subagents {
         Rc::clone(cache.empty_subagents.get_or_insert_with(|| Rc::new(HashMap::new())))
     } else {

@@ -40,9 +40,6 @@ const SESSION_FIT_W: f32 = 450.0;
 /// dragged, wider while a panel shows split diffs.
 const REVIEW_FIT_W: f32 = 480.0;
 const REVIEW_FIT_SPLIT_W: f32 = 800.0;
-/// The row's inline insets (`px-[var(--shell-inline-inset,8px)]`) and the gap between its panes.
-const ROW_INSET: f32 = 8.0;
-const ROW_GAP: f32 = 8.0;
 
 /// Explicit state machine tracking whether a divider drag promotes a compact (tape) panel to Full.
 ///
@@ -248,16 +245,21 @@ pub fn clamp_session_width(width: f32, available: f32, split: bool, resized: boo
     width.max(min_w).min(max_w)
 }
 
-/// Outer `side-region` slot width (`w + ROW_GAP` when open with positive width, else `0.0`).
+/// The bottom pane spans the main column between its two outer gutters.
+pub fn bottom_width(host: &dyn PanelsHost, main: f32, sidebar: f32) -> f32 {
+    (main - sidebar - 2.0 * host.panel_gap()).max(0.0)
+}
+
+/// The side slot also reserves the outer gutter while open.
 #[inline]
-pub fn side_slot_width(w: f32) -> f32 {
-    if w.is_finite() && w > 0.0 { w + ROW_GAP } else { 0.0 }
+pub fn side_slot_width(host: &dyn PanelsHost, w: f32) -> f32 {
+    if w.is_finite() && w > 0.0 { w + host.panel_gap() } else { 0.0 }
 }
 
 /// The session row's width less the gap between its panes (`available` in `screen-layout.ts`),
 /// for a window `zoomed_w` wide.
 pub fn session_row_available(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
-    (zoomed_w - host.sidebar_shown_w() - ROW_INSET * 2.0 - ROW_GAP).max(0.0)
+    (zoomed_w - host.sidebar_shown_w() - host.panel_gap() * 3.0).max(0.0)
 }
 
 /// Coarse drag step for plugins that consume dimensions and for terminal grid updates.

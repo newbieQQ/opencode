@@ -25,6 +25,31 @@ pub struct Chip {
     pub sites: Vec<(String, String)>,
 }
 
+/// The newest visible, finished reply with source pages. Walk each prompt once, even if
+/// several assistant steps contributed to it. Use the same page extraction as the chip.
+pub fn latest(t: &Transcript, revert: Option<&str>, busy: bool) -> Option<Chip> {
+    let visible = t.visible_len(revert);
+    let mut end = visible;
+    for (start, message) in t.messages[..visible].iter().enumerate().rev() {
+        if !matches!(message, Message::User { .. }) { continue; }
+        let turn = &t.messages[start + 1..end];
+        let active = busy && end == visible;
+        end = start;
+        if active { continue; }
+        let Some(last) = turn.iter().rev().find(|m| matches!(m, Message::Assistant(_))) else { continue };
+        if !matches!(last, Message::Assistant(a) if a.completed.is_some()) || crate::run_state::aborted(last) {
+            continue;
+        }
+        if let Some(reply) = turn.iter().rposition(|m| crate::timeline::parts::last_reply_text(m).is_some())
+            && let Some(chip) = of(t, start + 1 + reply)
+            && chip.count > 0
+        {
+            return Some(chip);
+        }
+    }
+    None
+}
+
 /// The turn that reply `message` ends: its web searches' results and the pages it opened,
 /// deduped by page, when it ran any (`turnSources`, `steps.length > 0`).
 pub fn of(t: &Transcript, message: usize) -> Option<Chip> {

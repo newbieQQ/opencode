@@ -50,9 +50,7 @@ struct ContextUsage {
     show_cost: bool,
 }
 
-/// Single-pass per-frame snapshot of the native `context` usage ring's stamp and metrics,
-/// shared between `session_body`, `header_with_context`, and `context_button` so `context_usage`
-/// runs once per frame rather than three times.
+/// Native `context` usage ring's stamp and metrics, shared with the button renderer.
 #[derive(Clone, Copy)]
 pub(crate) struct ContextSnapshot {
     pub(crate) stamp: u64,
@@ -136,12 +134,106 @@ fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> Context
     ContextUsage { reading, cost, show_cost }
 }
 
+pub(in crate::shell::view) fn in_composer(s: &App, info: &SessionInfo) -> bool {
+    !cfg!(target_arch = "wasm32")
+        && rune::Tracked::untracked(&s.settings).new_navigation.islands()
+        && info.parent.is_none()
+        && !crate::location_missing::replaces_composer(s)
+}
+
+pub(in crate::shell::view) fn composer_snapshot(s: &App) -> Option<ContextSnapshot> {
+    if cfg!(target_arch = "wasm32") || !rune::Tracked::untracked(&s.settings).new_navigation.islands() {
+        return None;
+    }
+    let crate::Route::Session { id, .. } = rune::Tracked::untracked(&s.route) else { return None };
+    if !in_composer(s, s.session_untracked(id)?) {
+        return None;
+    }
+    let mut snap = context_snapshot(s, id, None);
+    // A missing step or a completed compaction has no token count to advertise.
+    if !matches!(snap.usage?.reading, MeterReading::Measured { .. }) {
+        return None;
+    }
+    let _paused = rune::tracked::Paused::new();
+    snap.open = !s.narrow() && s.side_tab_visible("context:main");
+    let mut h = std::hash::DefaultHasher::new();
+    (snap.stamp, snap.open, crate::plugin_host::contrib::epoch()).hash(&mut h);
+    snap.stamp = h.finish();
+    Some(snap)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum UsageDisplay {
+    Header,
+    Menu,
+    Full,
+    Tokens,
+    Ring,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::shell::view) struct ComposerUsage {
+    snapshot: ContextSnapshot,
+    display: UsageDisplay,
+    pub width: f32,
+}
+
+const METRIC: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04).features("\"tnum\"");
+
+impl ComposerUsage {
+    pub fn resolve(s: &App, scope: &str, reserved: f32) -> Option<Self> {
+        if !scope.is_empty() { return None; }
+        let snapshot = composer_snapshot(s)?;
+        let usage = snapshot.usage?;
+        let measure = |label: &str| crate::shell::view::narrow::text_w(label, METRIC).ceil();
+        let tokens = 28.0 + 8.0 + measure(&token_label(usage.reading.total()?));
+        let full = if usage.show_cost { tokens + 22.0 + measure(&cost_label(usage.cost)) } else { tokens };
+        // Only subscribe to changes of presentation, not every pixel of a divider drag.
+        let display = rune::memo::layout_with("composer", move |r| {
+            let room = r[2] - reserved;
+            if room < 190.0 {
+                return None;
+            }
+            if room <= 275.0 || room < tokens + 180.0 {
+                return Some(UsageDisplay::Ring);
+            }
+            if room <= 375.0 || room < full + 220.0 {
+                return Some(UsageDisplay::Tokens);
+            }
+            Some(UsageDisplay::Full)
+        }).unwrap_or(Some(UsageDisplay::Ring))?;
+        let width = match display {
+            UsageDisplay::Full => full,
+            UsageDisplay::Tokens => tokens,
+            _ => 28.0,
+        };
+        Some(Self { snapshot, display, width })
+    }
+
+    pub fn stamp(self) -> (u64, u32) {
+        (self.snapshot.stamp, self.width.to_bits())
+    }
+
+    pub fn button(self, s: &App, p: &Pal) -> Option<El> {
+        let crate::Route::Session { id, .. } = rune::Tracked::untracked(&s.route) else { return None };
+        context_button(s, p, s.session_untracked(id)?, None, self.display, "composer", Some(self.snapshot))
+    }
+}
+
+fn token_label(total: u64) -> String {
+    format_number(total as f64, &NumberFormat { notation: Some(NumberNotation::Compact), ..Default::default() })
+}
+
+fn cost_label(cost: f64) -> String {
+    format_number(cost, &NumberFormat { style: Some(NumberStyle::Currency), ..Default::default() })
+}
+
 pub(super) fn context_button(
     s: &App,
     p: &Pal,
     info: &SessionInfo,
     t: Option<&Transcript>,
-    compact: bool,
+    display: UsageDisplay,
     scope: &str,
     precomputed: Option<ContextSnapshot>,
 ) -> Option<El> {
@@ -153,14 +245,15 @@ pub(super) fn context_button(
     }
 
     let snap = precomputed.unwrap_or_else(|| context_snapshot(s, sid, t));
-    let (usage, popover_open) = (snap.usage?, snap.open);
+    let usage = snap.usage?;
     let lang = opencode_i18n::locale().id();
-    let open = if compact { popover_open } else { s.side_tab_visible("context:main") };
+    let compact = display == UsageDisplay::Menu;
+    let open = if display == UsageDisplay::Header { s.side_tab_visible("context:main") } else { snap.open };
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced),
         lang,
         sid,
-        compact,
+        display,
         open,
         usage.reading,
         usage.cost.to_bits(),
@@ -174,19 +267,21 @@ pub(super) fn context_button(
                 MeterReading::Measured { percent, .. } => percent.unwrap_or(0),
                 MeterReading::Zero | MeterReading::Unmeasured => 0,
             };
-            let circle = compact_progress_circle(p, percent);
+            let circle = if matches!(display, UsageDisplay::Full | UsageDisplay::Tokens | UsageDisplay::Ring)
+                && matches!(usage.reading, MeterReading::Measured { percent: None, .. })
+            {
+                icon(super::plugin_icons::resolve("context", "status"), RING_SIZE).color(p.icon_muted)
+            } else {
+                compact_progress_circle(p, percent)
+            };
             let btn_key = scoped(scope, "context-usage");
             let label = if compact {
                 plugin_message(s, "context", lang, "usage.view", "View context usage")
             } else {
                 plugin_message(s, "context", lang, "usage.toggle", "Toggle session context")
             };
-            let tokens_text = usage.reading.total().map(|total| {
-                format_number(total as f64, &NumberFormat { notation: Some(NumberNotation::Compact), ..Default::default() })
-            });
-            let cost_text = (usage.show_cost || !compact).then(|| {
-                format_number(usage.cost, &NumberFormat { style: Some(NumberStyle::Currency), ..Default::default() })
-            });
+            let tokens_text = usage.reading.total().map(token_label);
+            let cost_text = usage.show_cost.then(|| cost_label(usage.cost));
             let mut spoken = label.as_ref().to_owned();
             if let Some(tok) = tokens_text.as_deref() {
                 spoken.push_str(", ");
@@ -226,7 +321,7 @@ pub(super) fn context_button(
 
             let cost_text = cost_text.unwrap_or_default();
             // Count sits in a `button-v2`, which sets figures at one width (`button.css:21`).
-            let metric_font = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04).features("\"tnum\"");
+            let metric_font = METRIC;
             // Light-mode `faint` drops to ~3.1:1 on white; lift metric digits to `muted` (`ui_nodes.rs:311`).
             let faint_digit = if !p.dark { p.muted } else { p.faint };
             let mut btn = row()
@@ -240,10 +335,13 @@ pub(super) fn context_button(
                 .radius(6.0)
                 .hover(p.hover)
                 .press(p.pressed)
+                .help(if display == UsageDisplay::Header { label.as_ref() } else { spoken.as_str() })
                 .label(spoken)
-                .help(label.as_ref())
                 .on_press(toggle_context_panel)
                 .child(circle);
+            if display == UsageDisplay::Ring {
+                return btn;
+            }
 
             let tokens_el = match (usage.reading.total(), tokens_text) {
                 (Some(total), Some(tokens_text)) => odometer_end(
@@ -260,7 +358,7 @@ pub(super) fn context_button(
             };
             btn = btn.child(tokens_el);
 
-            if usage.show_cost {
+            if usage.show_cost && display != UsageDisplay::Tokens {
                 let cost_val = (usage.cost * 100.0).round();
                 let cost_key = scoped(scope, &format!("header-cost-{sid}"));
                 let cost = odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit);
@@ -297,7 +395,8 @@ fn toggle_context_panel(app: &mut App, tx: &mut Tx) {
             let pane = crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, key);
             crate::panels::state::shown_new_tab(app, &root, pane, Some(key)).is_some()
         });
-    if app.tab_state(&session, key) == 3 && !covered_by_new_tab {
+    let narrow_composer = !cfg!(target_arch = "wasm32") && app.settings.new_navigation.islands() && app.narrow();
+    if !narrow_composer && app.tab_state(&session, key) == 3 && !covered_by_new_tab {
         app.close_side_tab(key, tx);
     } else {
         if !crate::plugin_host::ensure_plugin_running(app, "context") {

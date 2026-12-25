@@ -8,7 +8,7 @@ mod sections;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings};
+use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings, ProjectSort};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use super::nav_key_in;
@@ -201,9 +201,11 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             zones.push(None);
             continue;
         }
+        // Islands renders the native pin stack separately. Keep the project copy in the
+        // normal list so keyboard navigation visits each session exactly once.
         let z = if in_hidden {
             Zone::Hidden
-        } else if pin_set.contains(&*s.key) && (is_active || is_sel) {
+        } else if !settings.islands() && pin_set.contains(&*s.key) && (is_active || is_sel) {
             Zone::Pinned
         } else {
             Zone::Active
@@ -313,7 +315,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
 
     // A person's own sections sit right under the pins, above the automatic ones; a session in one
     // shows only there.
-    if !input.user_sections.is_empty() {
+    if !settings.islands() && !input.user_sections.is_empty() {
         let in_user: FxHashMap<&str, usize> =
             input.user_sections.iter().enumerate().flat_map(|(i, u)| u.members.iter().map(move |m| (m.as_str(), i))).collect();
         let mut lists: Vec<Vec<usize>> = vec![Vec::new(); input.user_sections.len()];
@@ -330,7 +332,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         }
     }
 
-    match settings.group_by.effective(input.servers.len()) {
+    match settings.list_group().effective(input.servers.len()) {
         GroupBy::None => specs.push(Spec::sessions(
             "main",
             SectionKind::Main,
@@ -369,11 +371,20 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 project_id: Option<String>,
                 name: String,
                 list: Vec<usize>,
+                updated: Option<i64>,
                 shelf: Option<RunningLink>,
             }
             // Buckets borrow `(server, project)`: the section id, server key, owned project id and
             // name are built once per bucket (its first session) instead of once per session.
             let mut buckets: FxHashMap<Option<(&str, &str)>, ProjectBucket> = FxHashMap::default();
+            if settings.islands() {
+                for p in input.projects.iter().filter(|p| !p.id.is_empty() && p.id.as_ref() != "global") {
+                    buckets.insert(Some((p.server.as_str(), &p.id)), ProjectBucket {
+                        rank: 0, server: Some(p.server.clone()), project_id: Some(p.id.to_string()),
+                        name: p.name.to_string(), list: Vec::new(), updated: None, shelf: None,
+                    });
+                }
+            }
             // packages/app/src/shell/navigation/view.ts buckets only unshelved sessions. That
             // loses the project (and its menu) as soon as its last visible session starts.
             // Count shelved roots in tray order, but keep each row in just one place.
@@ -387,10 +398,11 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                         Some(pid) => {
                             let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
                                 .map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
-                            ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new(), shelf: None }
+                            ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new(), updated: None, shelf: None }
                         }
-                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new(), shelf: None },
+                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new(), updated: None, shelf: None },
                     });
+                bucket.updated = bucket.updated.max(Some(s.activity));
                 if on_shelf {
                     bucket.shelf.get_or_insert_with(|| RunningLink { first_uid: s.uid.clone(), count: 0 }).count += 1;
                 } else {
@@ -415,16 +427,24 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 let id = if id == NO_PROJECT { crate::tabs::sections::model::GROUP } else { id };
                 dragged.get(id).copied().unwrap_or(usize::MAX)
             };
+            let sort = if settings.islands() { settings.project_sort } else { ProjectSort::Manual };
             ordered.sort_unstable_by(|a, b| {
-                at(&a.0)
-                    .cmp(&at(&b.0))
+                match sort {
+                    ProjectSort::Manual => at(&a.0).cmp(&at(&b.0)),
+                    ProjectSort::Updated => b.1.updated.cmp(&a.1.updated),
+                    ProjectSort::Name => Ordering::Equal,
+                }
                     .then_with(|| a.1.rank.cmp(&b.1.rank))
                     .then_with(|| rune::text::compare_names(&a.1.name, &b.1.name))
                     .then_with(|| a.0.cmp(&b.0))
             });
+            let by_pin = |a: &usize, b: &usize| {
+                let pinned = |i: usize| settings.islands() && pin_set.contains(&*input.sessions[i].key);
+                pinned(*b).cmp(&pinned(*a)).then_with(|| cmp_recent(a, b))
+            };
             for (id, b) in ordered {
                 let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
-                specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));
+                specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &by_pin)));
             }
         }
         GroupBy::Server => {
@@ -485,7 +505,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         .into_iter()
         .filter_map(|item| {
             let empty = item.entries.is_empty();
-            if empty && !matches!(item.heading, Some(SectionHeading::Project { shelf: Some(_), .. })) {
+            let keep_project = matches!(&item.heading, Some(SectionHeading::Project { shelf, .. }) if settings.islands() || shelf.is_some());
+            if empty && !keep_project {
                 return None;
             }
             let mut sec = finish(item, input, &requests, &status_of, &make_session_row);
@@ -506,7 +527,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             order.push(r.uid().to_owned());
         }
     }
-    let empty = base_count == 0 && input.drafts.is_empty();
+    let empty = base_count == 0 && input.drafts.is_empty() && !(settings.islands() && !sections.is_empty());
     let shelf_idx = (!empty).then(|| sections.iter().position(|sec| sec.kind == SectionKind::Working)).flatten();
     let (lines_inline, lines_shelf) = if empty {
         let empty_lines: Rc<[NavLine]> = Rc::from([]);

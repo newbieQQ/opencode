@@ -98,7 +98,7 @@ pub(super) fn prepare_side_frame(
     let col_open = on_session && side_open(host) && w > 0.0;
     let in_strip = toggle_in_strip(host);
     let chrome = host.panel_chrome();
-    let slot_w = if col_open { side_slot_width(w) } else { 0.0 };
+    let slot_w = if col_open { side_slot_width(host, w) } else { 0.0 };
     let side = host.side();
     let resizing_w = side.chat_resize.dragging() || host.sidebar_resizing();
     let resizing_split = side.split_resize.dragging();
@@ -125,7 +125,7 @@ pub(super) fn prepare_side_frame(
         SlotPhase::Resting(_) => follow_sidebar,
         SlotPhase::Dragging => false,
     };
-    let col_bottom = 8.0 + chrome.foot;
+    let col_bottom = host.panel_gap() + chrome.foot;
     let top = chrome.top;
     let layer_top = if scale > 0.0 {
         ((main_top * scale + 0.5).floor() + ((top - main_top) * scale + 0.5).floor()) / scale
@@ -168,10 +168,10 @@ pub(super) fn side_region_outer_base() -> El {
 }
 
 #[inline(never)]
-pub(super) fn side_card_base(p: &Pal, col_open: bool) -> El {
+pub(super) fn side_card_base(p: &Pal, col_open: bool, radius: f32) -> El {
     // Mount the card's frame with the column: its border follows the same track even on the
     // first open. At zero opacity no body, plugin output or row layout is needed.
-    card_frame(p)
+    card_frame(p, radius)
         .key("side-panel")
         .role("region")
         .label_static(opencode_i18n::t!("session.panel.reviewAndFiles"))
@@ -315,7 +315,7 @@ pub(super) fn prepare_open_side_body<'a>(
     // so the cached region never subscribes to `&*self.route` or global `resolved_gen`.
     let reg = resolve_side_region(host);
     let unlisted = crate::state::routed_unlisted(host);
-    let bottom_w = (side.laid_w.get() - host.sidebar_shown_w() - 16.0).max(0.0);
+    let bottom_w = crate::width::bottom_width(host, side.laid_w.get(), host.sidebar_shown_w());
     let (panes, held, cs_key, csp_key, pose_target, active_follows_open, reg_stamp) =
         match reg.as_deref() {
             Some(r) => {
@@ -493,7 +493,7 @@ pub(super) fn finish_side_region(
     column = column.child(
         el().key("side-dim")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .corners([CARD_RADIUS; 4])
+            .corners([host.panel_radius(); 4])
             .fill(p.bg_deep)
             .opacity(if prep.col_open { 0.0 } else { 1.0 })
             .opacity_motion(if opencode_ui::style::settled_software() {
@@ -565,7 +565,7 @@ pub(super) fn prepare_story_card<'a>(
     let geom_known = width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0;
     let ratio = split_ratio(host);
     let panes = visible_side_panes(host, &reg);
-    let bottom_w = (host.side().laid_w.get() - host.sidebar_shown_w() - 16.0).max(0.0);
+    let bottom_w = crate::width::bottom_width(host, host.side().laid_w.get(), host.sidebar_shown_w());
     let pose_target = crate::menus::designated_pose_pane(host, &reg, width, bottom_w, geom_known);
     let held = (
         closing_side_entry(host, &reg, SessionPane::Side),
@@ -602,17 +602,17 @@ pub(super) fn finish_story_card(
     body: El,
     bottom_corners: Option<[f32; 2]>,
 ) -> El {
-    card_frame(p)
-        .child(wrap_body_clip(p, body, true, bottom_corners))
+    card_frame(p, CARD_RADIUS)
+        .child(wrap_body_clip(p, body, true, bottom_corners, CARD_RADIUS))
         .key("side-panel")
         .size(width, height)
 }
 
 #[inline(never)]
-fn card_frame(p: &Pal) -> El {
+fn card_frame(p: &Pal, radius: f32) -> El {
     col()
         .w_full()
-        .radius(CARD_RADIUS)
+        .radius(radius)
         .fill(p.bg_base)
         .elevate(p.raised)
 }
@@ -635,6 +635,7 @@ pub(super) fn wrap_body_clip(
     body: El,
     clip_rounded: bool,
     bottom_corners: Option<[f32; 2]>,
+    radius: f32,
 ) -> El {
     let mut wrap = col().key("side-body-clip").w_full().grow(1.0).min_h(0.0);
     // While the side slot slides open or shut (`slot_w < w`), `side-region-clip` cuts across the
@@ -648,8 +649,8 @@ pub(super) fn wrap_body_clip(
             // open `ui.panelSidebar` tree edge, while `files-panel` / `html::view` round their bottom
             // `bg_base` paint quads) so `trim_round_mask` clears inherited rounded clipping ahead of
             // the scrollport without losing a single corner pixel.
-            Some([br, bl]) => wrap.clip_corners([CARD_RADIUS, CARD_RADIUS, br, bl]),
-            None => wrap.clip_rounded(CARD_RADIUS),
+            Some([br, bl]) => wrap.clip_corners([radius, radius, br, bl]),
+            None => wrap.clip_rounded(radius),
         }
     };
     wrap = wrap.child(body);
@@ -661,8 +662,8 @@ pub(super) fn wrap_body_clip(
         wrap = wrap.child(
             el().key("side-corners")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .corners([CARD_RADIUS; 4])
-                .outline(CARD_RADIUS, 0.0, p.bg_deep)
+                .corners([radius; 4])
+                .outline(radius, 0.0, p.bg_deep)
                 .a11y_hidden(),
         );
     }

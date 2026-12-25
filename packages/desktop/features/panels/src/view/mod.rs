@@ -107,7 +107,7 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
     // When the side region is open without a tab bar (sole-tab compact strip), slide inward on
     // `SIDE_SPRING` along the chat panel's end edge.
     let side_offset = if open && !in_strip {
-        side_slot_width(side_width(host, laid_w))
+        side_slot_width(host, side_width(host, laid_w))
     } else {
         0.0
     };
@@ -115,7 +115,7 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
     let icon_fade: Anim = if sw { INSTANT } else { SIDE_SPRING.into() };
     let mut toggle = el()
         .key("side-toggle")
-        .pin(None, Some(host.panel_chrome().top + 10.0), Some(20.0 + side_offset), None)
+        .pin(None, Some(host.panel_chrome().top + 10.0), Some(12.0 + host.panel_gap() + side_offset), None)
         .motion(if sw { Spring::NONE } else { SIDE_SPRING })
         .help(opencode_i18n::t!("command.review.toggle"))
         .help_keys(Bind::SideToggle.keycaps())
@@ -195,7 +195,8 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
     if side_w <= 0.0 {
         return estimate;
     }
-    let exact_x = (zoomed_w - side_w - 16.0).max(0.0);
+    let gap = host.panel_gap();
+    let exact_x = (zoomed_w - side_w - 2.0 * gap).max(0.0);
     // Hold the invisible captured handle's laid-out `x` steady while a horizontal drag runs via
     // `El::live_width` + `Tx::live_only()` so debug `live_only` verification sees matching rects;
     // lands on the exact new edge on `Phase::Up`.
@@ -215,8 +216,8 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
     let max = chat_width_max(host, zoomed_w);
     Some(
         el().key("side-resize")
-            .pin(Some(x), Some(host.panel_chrome().top), None, Some(8.0))
-            .w(8.0)
+            .pin(Some(x), Some(host.panel_chrome().top), None, Some(gap))
+            .w(gap)
             .children(estimate)
             .cursor(Cursor::ResizeColumn)
             .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| on_chat_resize_drag(s, chat, max, d, tx)),
@@ -334,7 +335,7 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
             let next_w = side_width(host, laid_w);
             let side = host.side();
             side.live_size.side_w.snap(next_w);
-            side.live_size.side_slot_w.snap(side_slot_width(next_w));
+            side.live_size.side_slot_w.snap(side_slot_width(host, next_w));
             let threshold = !side_open(host) || crate::width::side_bar_hidden(host)
                 || (prev_w < 96.0) != (next_w < 96.0) || (prev_w <= 88.0) != (next_w <= 88.0);
             let crossed = crate::width::drag_bucket_crossed(&side.body_drag_w, next_w)
@@ -345,7 +346,7 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
             let next_w = side_width(host, laid_w);
             let side = host.side();
             side.live_size.side_w.snap(next_w);
-            side.live_size.side_slot_w.snap(side_slot_width(next_w));
+            side.live_size.side_slot_w.snap(side_slot_width(host, next_w));
             tx.instant();
         }
     }

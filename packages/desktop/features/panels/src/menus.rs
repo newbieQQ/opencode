@@ -149,9 +149,50 @@ pub(crate) fn pane_add_key(pane: SessionPane) -> &'static str {
     }
 }
 
-/// Launchers shown in the `+` dropdown: hides items already opened (e.g. Review), falling back to
-/// every registered launcher if all are opened.
-pub(crate) fn add_menu_entries(reg: &ResolvedRegion) -> Vec<(&'static str, PanelLauncherDesc, Launch)> {
+fn island_side_menu(host: &dyn PanelsHost, pane: SessionPane) -> bool {
+    !cfg!(target_arch = "wasm32") && host.island_layout() && pane != SessionPane::Bottom
+}
+
+fn shown_tool<'a>(host: &'a dyn PanelsHost, reg: &'a ResolvedRegion, pane: SessionPane) -> Option<(&'static str, &'a str)> {
+    if !island_side_menu(host, pane) || crate::view::pane_shows_new_tab_view(host, reg, pane) {
+        return None;
+    }
+    let entry = crate::keys::closing_side_entry(host, reg, pane).or_else(|| {
+        let key = crate::pane_shown_tab(host, pane)?;
+        reg.entry(&key)
+    })?;
+    // Instance tabs (files, terminals, browser pages and source turns) share one tool row.
+    let action = match entry.plugin {
+        "file" | "review" | "browser" => "open",
+        "terminal" => "new",
+        "sources" => "turn",
+        _ => entry.tab.id.as_str(),
+    };
+    Some((entry.plugin, action))
+}
+
+/// The Islands side menu also switches to open tools. Bottom and legacy menus keep the
+/// providers' ordering and hide opened entries unless all entries are open.
+pub(crate) fn add_menu_entries(host: &dyn PanelsHost, reg: &ResolvedRegion, pane: SessionPane) -> Vec<(&'static str, PanelLauncherDesc, Launch)> {
+    if island_side_menu(host, pane) {
+        let mut entries = reg.launchers.clone();
+        for (plugin, desc) in host.session_menu_tools(&reg.view_session) {
+            if !entries.iter().any(|(p, d, _)| *p == plugin && d.id == desc.id) {
+                entries.push((plugin, desc, Launch(plugin)));
+            }
+        }
+        entries.sort_by_key(|(plugin, desc, _)| match (*plugin, desc.id) {
+            ("file", "open") => 0,
+            ("review", "open") => 1,
+            ("terminal", "new") => 2,
+            ("browser", "open") => 3,
+            ("context", "main") => 4,
+            ("details", "toggle") => 5,
+            ("sources", "turn") => 6,
+            _ => 7,
+        });
+        return entries;
+    }
     let available: Vec<_> = reg.launchers.iter().filter(|(_, d, _)| !d.opened).cloned().collect();
     if available.is_empty() {
         reg.launchers.clone()
@@ -183,7 +224,7 @@ pub(crate) fn add_menu_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx
     let Some(reg) = resolve_side_region(host) else {
         return false;
     };
-    let entries = add_menu_entries(&reg);
+    let entries = add_menu_entries(host, &reg, pane);
     if entries.is_empty() {
         return false;
     }
@@ -205,9 +246,7 @@ pub(crate) fn add_menu_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx
         k if *k == Key::Enter || matches!(k, Key::Text(t) if t == " ") => {
             let idx = cur.unwrap_or(0);
             if let Some((_, desc, launch)) = entries.get(idx) {
-                tx.instant();
-                host.side_mut().menu = SideMenu::Closed;
-                launch.run(host, desc.id, pane, tx);
+                on_add_menu_pick(host, *launch, desc.id, pane, tx);
                 return true;
             }
             false
@@ -494,8 +533,9 @@ fn context_menus_inner(host: &dyn PanelsHost, ops: &dyn ContextMenuOps, p: &Pal)
         SideMenu::Add { pane, active } => {
             let pane = *pane;
             let Some(reg) = resolve_side_region(host) else { return Vec::new() };
-            let entries = add_menu_entries(&reg);
+            let entries = add_menu_entries(host, &reg, pane);
             if entries.is_empty() { return Vec::new(); }
+            let shown = shown_tool(host, &reg, pane);
             let active = active.filter(|&i| i < entries.len());
             let mut rows = col().key("side-add-menu-rows").w_full().padding(MENU.inset);
             let mut active_key = None;
@@ -505,6 +545,7 @@ fn context_menus_inner(host: &dyn PanelsHost, ops: &dyn ContextMenuOps, p: &Pal)
                 let lit = active == Some(idx);
                 if lit { active_key = Some(key.clone()); }
                 let mut o = Opt::new(key, desc.title.clone()).role("menuitem").active(lit)
+                    .checked(shown == Some((pl, desc.id)))
                     .lead(icon(&desc.icon, popover::SLOT).color(p.icon_muted));
                 if !caps.is_empty() {
                     let tone = if lit { opencode_ui::keycap::Tone::Selected } else { opencode_ui::keycap::Tone::Row };
@@ -667,6 +708,25 @@ fn on_tab_menu_close_list(host: &mut dyn PanelsHost, keys: &[String], tx: &mut T
 fn on_add_menu_pick(host: &mut dyn PanelsHost, launch: Launch, id: &str, pane: SessionPane, tx: &mut Tx) {
     tx.instant();
     host.side_mut().menu = SideMenu::Closed;
+    if island_side_menu(host, pane)
+        && let Some(reg) = resolve_side_region(host)
+        && let Some(entry) = reg.strip.iter().filter(|entry| {
+            !entry.tab.hidden && entry.plugin == launch.0 && match (launch.0, id) {
+                ("review", "open") => entry.tab.id == "changes",
+                ("context", "main") => entry.tab.id == "main",
+                ("file", "open") => entry.tab.id == "open",
+                ("terminal", "new") | ("browser", "open") => true,
+                _ => false,
+            }
+        }).min_by_key(|entry| (entry.pane != pane, reg.active.as_deref() != Some(entry.key.as_str())))
+    {
+        // Selecting an existing tool must not replace an unrelated preview tab.
+        if entry.pane == SessionPane::Bottom && !bottom_open(host) {
+            crate::show_side_tab(host, &reg.view_session, &entry.key, Some(entry.pane));
+        }
+        crate::select_side_tab(host, &entry.key, tx);
+        return;
+    }
     launch.run(host, id, pane, tx);
 }
 

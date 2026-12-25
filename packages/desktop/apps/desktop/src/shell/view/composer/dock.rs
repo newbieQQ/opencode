@@ -415,6 +415,7 @@ fn composer_body_hash(
         .flatten();
     let active_option = assistive.then(|| s.composer_active_option());
     let mut h = DefaultHasher::new();
+    super::super::header::plugins::composer_snapshot(s).map(|snap| snap.stamp).hash(&mut h);
     (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),

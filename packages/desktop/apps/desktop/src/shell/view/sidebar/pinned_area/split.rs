@@ -82,6 +82,9 @@ fn borrow_shortcuts<'a>(owned: &'a [String], out: &mut [&'a str; SHORTCUT_LIMIT]
 /// without cloning the full session or tab list in [`App::nav_order`].
 fn owned_shortcut_uids(s: &App) -> Vec<String> {
     let _ = s.kernel.slots.get(&crate::tabs::strip_motion::STRIP_MOTION);
+    if s.settings.new_navigation.islands() {
+        return s.nav_order().into_iter().take(SHORTCUT_LIMIT).collect();
+    }
     let mut out = Vec::new();
     match s.nav_surface() {
         crate::tabs::actions::NavSurface::Sessions => {
@@ -309,7 +312,8 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
     let d = resolve_session(s, r, nav_order, ctx.tabs, ctx.marks);
     let target = Target::on(&r.server, &r.session_id, Spot::Row);
     let marked = ctx.menu_on == Some(&target);
-    let multi_selected = with_stack_key_parts(&["pinned:", r.server.as_str(), "\0", r.session_id.as_str()], |k| {
+    let prefix = if s.settings.new_navigation.islands() { "nav:" } else { "pinned:" };
+    let multi_selected = with_stack_key_parts(&[prefix, r.server.as_str(), "\0", r.session_id.as_str()], |k| {
         super::super::selection::is_selected(s, k)
     });
     let has_draft = super::super::pins::session_has_draft(s, &r.server, &r.session_id, d.active);
@@ -340,7 +344,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
         let (pin_click, pin_ctx, pin_close) = (Rc::clone(&pin), Rc::clone(&pin), pin);
         let drag_uid = not_editing.then(|| r.uid());
         let sel_press: Rc<str> =
-            with_stack_key_parts(&["pinned:", r.server.as_str(), "\0", r.session_id.as_str()], |k| Rc::from(k));
+            with_stack_key_parts(&[prefix, r.server.as_str(), "\0", r.session_id.as_str()], |k| Rc::from(k));
         let sel_ctx = Rc::clone(&sel_press);
         let mut item = row()
             .role("tab")
@@ -364,6 +368,9 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
                     return;
                 }
                 pins::open_pin(s, &pin_click, tx);
+                if s.settings.new_navigation.islands() {
+                    crate::shell::navigation::list::locate_pin(s, &pin_click.uid(), false, tx);
+                }
             })
             // A middle click unpins it and closes its tab (`onMiddleClick`, opencode#66265).
             .closable_tab(move |s: &mut App, tx: &mut Tx| pins::close(s, &pin_close, tx))
@@ -412,7 +419,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             ctx.show_hints,
         ),
         (d.title.as_str(), project_key, drag_offset.to_bits(), drag_lifted),
-        (&details, leads, ctx.hover_none, ctx.actions),
+        (&details, leads, ctx.hover_none, ctx.actions, prefix),
     )
         .hash(&mut h);
     with_stack_key_parts(&["pin-", r.server.as_str(), "\0", r.session_id.as_str()], |k| {
@@ -649,6 +656,9 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
         crate::session_menu::Line::Extra(Item::new("rename", t!("common.rename")).enabled(!regenerating)),
     ];
     let pinned = pins::state(s).doc.is_pinned_on(&server, &id);
+    if vertical && s.settings.new_navigation.islands() {
+        lines.push(crate::session_menu::Line::Extra(Item::new("locate-project", t!("dialog.server.menu.show"))));
+    }
     lines.push(crate::session_menu::Line::Extra(Item::new(
         if pinned { "pin:unpin" } else { "pin:pin" },
         if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") },
@@ -683,6 +693,9 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
         tx.instant();
         let before = (*s.route).clone();
         match picked {
+            Some("locate-project") => {
+                return crate::shell::navigation::list::locate_pin(s, &pin.uid(), true, tx);
+            }
             Some("rename") => crate::session_menu::rename_dialog::open(s, &target),
             Some("pin-up") => pin_drag::move_in_area(s, &server, &id, -1),
             Some("pin-down") => pin_drag::move_in_area(s, &server, &id, 1),

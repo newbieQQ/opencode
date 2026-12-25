@@ -14,6 +14,9 @@ const EMPTY_TEXT: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
 
 /// Visible tab UIDs in exact rendered order (pins, then the open tabs, a folded section's hidden).
 pub fn visible_uids(s: &App) -> Vec<String> {
+    if s.settings.new_navigation.islands() {
+        return horizontal_strip_indices(s).0.into_iter().map(|i| s.tabs[i].uid()).collect();
+    }
     let mut out = pins::visible_uids(s);
     let rest = crate::tabs::sections::visible_uids(s)
         .unwrap_or_else(|| s.tabs.iter().filter(|t| s.tab_in_strip(t) && !pins::holds(s, t)).map(Tab::uid).collect());
@@ -44,6 +47,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
 
 /// Ordered horizontal tab indices for top tabs (no breaks between them).
 pub fn horizontal_strip_indices(s: &App) -> (Vec<usize>, tab_strip::Sections) {
-    let shown = s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t)).map(|(i, _)| i).collect();
+    let islands = s.settings.new_navigation.islands();
+    let shown = s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && (islands || !pins::holds(s, t))).map(|(i, _)| i).collect();
     (shown, tab_strip::Sections::default())
 }

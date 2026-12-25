@@ -28,7 +28,7 @@ const WIDTH: f32 = 224.0;
 fn command_anchor_key(s: &App) -> &'static str {
     if s.narrow() {
         "narrow-tabs-trigger"
-    } else if !s.shows_sidebar()
+    } else if !s.shows_sidebar() || s.settings.new_navigation.islands()
         || (*s.sidebar_open && s.nav_surface() != super::actions::NavSurface::Sessions)
     {
         "new"

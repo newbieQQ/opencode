@@ -76,8 +76,8 @@ impl Design {
         age.filter(|_| self == Self::Time && !has_status)
     }
 
-    pub(crate) fn height(self) -> f32 {
-        if self.two_line() { TWO_LINE_H } else { 28.0 }
+    pub(crate) fn height(self, islands: bool) -> f32 {
+        if self.two_line() { TWO_LINE_H } else { crate::view::sidebar::rows::compact_height(islands) }
     }
 
     /// Whether the project's 16 pt tile leads the row: whenever its name isn't shown.

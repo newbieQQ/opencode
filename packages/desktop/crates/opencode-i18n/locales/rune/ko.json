@@ -380,6 +380,7 @@
   "rune.navigation.hide.verb.reply": "답장할 때까지 숨기기",
   "rune.navigation.manualGroupBy.none": "그룹화 안 함",
   "rune.navigation.mode.sidebar": "사이드바",
+  "rune.navigation.mode.islands": "아일랜드",
   "rune.navigation.row.count": "세션 수",
   "rune.navigation.row.project": "프로젝트",
   "rune.navigation.row.server": "서버",

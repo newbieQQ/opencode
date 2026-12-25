@@ -212,7 +212,7 @@ fn designated_html_pose_slot(
 
     let laid_w = side.laid_w.get();
     let side_w = app.side_width(laid_w);
-    let bottom_w = (laid_w - app.sidebar_shown_w() - 16.0).max(0.0);
+    let bottom_w = crate::panels::width::bottom_width(app, laid_w, app.sidebar_shown_w());
     let side_geom =
         (app.side_open() || app.fixture_run.stage.is_some()) && side_w.is_finite() && side_w > 0.0;
     let bottom_geom = app.bottom_open() && bottom_w.is_finite() && bottom_w > 0.0;
