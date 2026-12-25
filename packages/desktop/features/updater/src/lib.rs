@@ -14,6 +14,8 @@ mod config;
 #[cfg(not(target_arch = "wasm32"))]
 mod config_os;
 #[cfg(not(target_arch = "wasm32"))]
+mod github;
+#[cfg(not(target_arch = "wasm32"))]
 mod host;
 #[cfg(not(target_arch = "wasm32"))]
 mod quit_timing;
@@ -23,8 +25,6 @@ mod requests;
 mod state;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
-#[cfg(not(target_arch = "wasm32"))]
-mod transport;
 pub mod windows;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -180,6 +180,15 @@ pub(crate) fn plain_error(e: &str) -> String {
     match CONFIG.get() {
         Some(cfg) => (cfg.plain_error)(e),
         None => default_plain_error(e),
+    }
+}
+
+/// Whether this process runs with all app folders redirected under `RUNE_DIRS_ROOT`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn rooted() -> bool {
+    match CONFIG.get() {
+        Some(cfg) => (cfg.rooted)(),
+        None => crate::config::env("RUNE_DIRS_ROOT").is_some(),
     }
 }
 

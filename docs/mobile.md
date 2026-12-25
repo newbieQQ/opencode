@@ -3,7 +3,7 @@
 ## 定位
 
 `mobile/` 是本项目的**移动端（Mobile）** Git 子模块目录，完整挂载自
-`https://github.com/newbieQQ/opencode-mobile`，默认跟踪 `islands-ui` 分支。
+`https://github.com/newbieQQ/opencode-mobile`，默认跟踪 `main` 分支。
 
 它不是主仓库源码的一部分：主仓库在 git 树中只为它记录一个 gitlink（提交指针），
 移动端的源码、提交历史和分支都保存在独立仓库中。
@@ -27,7 +27,7 @@
   因此 `mobile/` 内包含 `opencode-mobile` 的全部远程分支（如 `origin/islands-ui`、
   `origin/dev`、`origin/main`、`origin/official`）与完整提交历史。
 - 主仓库的 gitlink 锁定的是某个具体 commit SHA（当前为
-  `b6317c63ddbf2489a364c72d1cc87ecb6bd49378`，位于 `islands-ui` 分支）。
+  `766cf27701999e522c086f8a17d6618d95d8c4d9`，位于 `main` 分支）。
   普通 `git submodule update` 只会检出这个锁定的提交，不会自动漂移到远端分支的最新提交。
 - 需要更新主仓库记录的移动端版本时，在 `mobile/` 内检出目标提交（或拉取并切换分支），
   回到主仓库 `git add mobile` 并提交新的 gitlink。
@@ -50,7 +50,7 @@ git submodule update -- mobile
 
 ```sh
 cd mobile
-git checkout islands-ui
+git checkout main
 git pull
 git add -A && git commit -m "..."
 cd ..
@@ -74,3 +74,16 @@ git commit -m "chore(mobile): update mobile submodule"
   排除 `mobile/` 下的所有 `package.json`（仅匹配根级 `mobile/` 前缀，不会误伤
   `packages/mobile/package.json` 或 `mobile-other/package.json` 这类路径）；
 - 根目录 `package.json` 的 `workspaces` 不包含 `mobile/`。
+
+## MYOC 发布与签名说明
+
+- 桌面端与移动端均通过各自的受保护 GitHub Environment `myoc-release` 发布正式 GitHub Release：
+  桌面端使用主仓库的 `.github/workflows/myoc-windows.yml`，移动端使用 `mobile/` 内的
+  `.github/workflows/myoc-android.yml`。
+- Android 正式签名依赖 `myoc-release` 的 Environment Secrets（`MYOC_KEYSTORE_BASE64`、
+  `MYOC_KEYSTORE_PASSWORD`、可选 `MYOC_KEY_ALIAS` / `MYOC_KEY_PASSWORD`）以及
+  Environment Variable `MYOC_KEYSTORE_CERT_SHA256`（锁定证书指纹，发布前会校验签名证书与之一致）。
+- Android 覆盖升级要求长期保持同一签名证书、同一发布工作流，且 `versionCode`
+  （取自 `github.run_number`）严格递增；轮换证书或更换工作流会导致已安装用户无法覆盖升级。
+- Windows 打包产出的 ZIP 含时间戳、不具确定性；若发布阶段上传或发布失败，应重跑原
+  `publish` Job 复用已有 artifact，不要重新触发 `build`。

@@ -1,46 +1,710 @@
 name: MYOC Windows x64
+
 on:
-  workflow_dispatch:
   push:
-    branches: [islands-ui]
-    paths: ['.github/workflows/myoc-windows.yml']
+    tags:
+      - 'v*.*.*'
+      - 'V*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (X.Y.Z) for manual builds; empty for 0.0.1-dev.<shortsha>'
+        required: false
+        type: string
+        default: ''
+      publish_release:
+        description: 'Publish a GitHub Release (workflow_dispatch on refs/heads/main only)'
+        required: false
+        type: boolean
+        default: false
+
 permissions:
   contents: read
+
 jobs:
-  windows:
+  build:
+    if: github.event.deleted != true
     runs-on: windows-2025
     timeout-minutes: 150
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      publish: ${{ steps.meta.outputs.publish }}
+      zip_name: ${{ steps.meta.outputs.zip_name }}
+      zip_sha256: ${{ steps.package.outputs.zip_sha256 }}
+      build_sha: ${{ steps.meta.outputs.build_sha }}
     defaults:
       run:
         working-directory: packages/desktop
         shell: pwsh
     env:
-      OPENCODE_RUNE_VERSION: 0.0.1
-      OPENCODE_RUNE_WINDOW_TITLE: MYOC
-      OPENCODE_RUNE_BUILD_CHANNEL: local
+      EVENT_NAME: ${{ github.event_name }}
+      EVENT_REF: ${{ github.ref }}
+      INPUT_VERSION: ${{ inputs.version }}
+      INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '3'
+      OPENCODE_RUNE_WINDOW_TITLE: MYOC
+      OPENCODE_RUNE_BUILD_CHANNEL: local
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          sparse-checkout: packages/desktop
-      - run: rustup toolchain install
+
+      - name: Resolve build identity
+        id: meta
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $commit = @(& git rev-parse HEAD)
+          $revCode = $LASTEXITCODE
+          if ($revCode -ne 0 -or $commit.Count -ne 1) { throw "git rev-parse HEAD failed (exit $revCode)" }
+          $buildSha = $commit[0].Trim()
+          if ($buildSha -cnotmatch '^[0-9a-f]{40}$') { throw "unexpected HEAD SHA: $buildSha" }
+          $shortSha = $buildSha.Substring(0, 7)
+          $eventName = [string]$env:EVENT_NAME
+          $eventRef = [string]$env:EVENT_REF
+          $rawVersion = [string]$env:INPUT_VERSION
+          $publish = 'false'
+          if ($eventName -ceq 'push') {
+            $tagPrefix = 'refs/tags/'
+            if (-not $eventRef.StartsWith($tagPrefix, [System.StringComparison]::Ordinal)) {
+              throw "tag push event has unexpected ref: $eventRef"
+            }
+            $tag = $eventRef.Substring($tagPrefix.Length)
+            if ($tag -cnotmatch '^[vV]((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))$') {
+              throw "pushed tag $tag is not a vV-prefixed numeric version tag without leading zeros"
+            }
+            $version = $Matches[1]
+            $publish = 'true'
+          } elseif ($eventName -ceq 'workflow_dispatch') {
+            $requestedPublish = ([string]$env:INPUT_PUBLISH_RELEASE).ToLowerInvariant()
+            if ($requestedPublish -ceq 'true') {
+              if ($eventRef -cne 'refs/heads/main') {
+                throw "publish_release=true requires refs/heads/main (got $eventRef)"
+              }
+              if ($rawVersion -cnotmatch '^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$') {
+                throw "publish_release=true requires a numeric X.Y.Z version input without leading zeros (got '$rawVersion')"
+              }
+              $version = $rawVersion
+              $tag = "v$version"
+              $publish = 'true'
+            } elseif ($requestedPublish -ceq 'false' -or $requestedPublish -ceq '') {
+              if ($rawVersion -ceq '') {
+                $version = "0.0.1-dev.$shortSha"
+              } elseif ($rawVersion -cmatch '^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$') {
+                $version = $rawVersion
+              } else {
+                throw "invalid numeric X.Y.Z version input without leading zeros: '$rawVersion'"
+              }
+              $tag = "v$version"
+              $publish = 'false'
+            } else {
+              throw "unexpected publish_release input: '$($env:INPUT_PUBLISH_RELEASE)'"
+            }
+          } else {
+            throw "unsupported workflow event: $eventName"
+          }
+          $zipName = "MYOC-V$version-Windows-x64.zip"
+          Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8 -Value "build_sha=$buildSha"
+          Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8 -Value "version=$version"
+          Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8 -Value "tag=$tag"
+          Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8 -Value "publish=$publish"
+          Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8 -Value "zip_name=$zipName"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install Rust toolchain and wasm32 target
+        run: |
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup component add clippy rustfmt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup target add wasm32-unknown-unknown
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/desktop
           cache-on-failure: true
-      - run: cargo build --locked -p opencode-desktop --profile release-quick
-      - name: Package portable desktop
+
+      - name: Run repository guardrails
         run: |
-          New-Item -ItemType Directory -Path dist
-          Copy-Item target/release-quick/opencode-desktop.exe dist/
-          Copy-Item ../../LICENSE dist/
-          Compress-Archive -Path dist/* -DestinationPath MYOC-V0.0.1-Windows-x64.zip
-          Get-FileHash MYOC-V0.0.1-Windows-x64.zip
+          pwsh scripts/guardrails.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run clippy
+        shell: bash
+        run: bash scripts/clippy.sh
+
+      - name: Check wasm32 web build and clocks
+        run: |
+          pwsh scripts/web.ps1 -Check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build opencode-desktop (release-quick)
+        env:
+          OPENCODE_RUNE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          cargo build --locked -p opencode-desktop --profile release-quick
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify --version output
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $exe = 'target/release-quick/opencode-desktop.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "missing built binary: $exe" }
+          $versionOutput = (& $exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "opencode-desktop --version exited with $LASTEXITCODE" }
+          $expected = "opencode-rune $($env:VERSION) (local)"
+          if ($versionOutput -cne $expected) {
+            throw "unexpected --version output: '$versionOutput' (expected '$expected')"
+          }
+
+      # If publishing fails after this artifact is uploaded, re-run the original publish job (reusing the existing artifact)
+      # instead of rebuilding: a full rebuild can produce a non-deterministic ZIP whose SHA-256 conflicts with the draft.
+      - name: Package portable desktop zip
+        id: package
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = [string]$env:ZIP_NAME
+          if ([string]::IsNullOrWhiteSpace($zip)) { throw 'ZIP_NAME is empty' }
+          if (Test-Path -LiteralPath 'dist') { Remove-Item -LiteralPath 'dist' -Recurse -Force }
+          New-Item -ItemType Directory -Path 'dist' | Out-Null
+          Copy-Item -LiteralPath 'target/release-quick/opencode-desktop.exe' -Destination 'dist/opencode-desktop.exe'
+          Copy-Item -LiteralPath '../../LICENSE' -Destination 'dist/LICENSE'
+          if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+          Compress-Archive -Path 'dist/*' -DestinationPath $zip -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          $checksumPath = "$zip.sha256"
+          Set-Content -Path $checksumPath -Value "$hash  $zip" -Encoding ascii -NoNewline
+          Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8 -Value "zip_sha256=$hash"
+
       - uses: actions/upload-artifact@v4
         with:
           name: MYOC-Windows-x64
-          path: packages/desktop/MYOC-V0.0.1-Windows-x64.zip
+          path: |
+            packages/desktop/${{ steps.meta.outputs.zip_name }}
+            packages/desktop/${{ steps.meta.outputs.zip_name }}.sha256
           if-no-files-found: error
           retention-days: 5
+
+  # Re-run this publish job (not build) when an upload or publish step fails so the existing artifact is reused.
+  publish:
+    needs: build
+    if: needs.build.outputs.publish == 'true' && github.event.deleted != true && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')))
+    runs-on: windows-2025
+    timeout-minutes: 30
+    environment: myoc-release
+    permissions:
+      contents: write
+    concurrency:
+      group: myoc-release
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      TAG: ${{ needs.build.outputs.tag }}
+      ZIP_NAME: ${{ needs.build.outputs.zip_name }}
+      ZIP_SHA256: ${{ needs.build.outputs.zip_sha256 }}
+      BUILD_SHA: ${{ needs.build.outputs.build_sha }}
+      EVENT_NAME: ${{ github.event_name }}
+      REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify build commit is on origin/main
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:BUILD_SHA -cnotmatch '^[0-9a-f]{40}$') { throw "invalid build_sha: $($env:BUILD_SHA)" }
+          if ($env:REPO -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw "invalid repository: $($env:REPO)" }
+          if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) { throw 'GITHUB_TOKEN is empty' }
+          $basic = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$($env:GITHUB_TOKEN)"))
+          $env:GIT_CONFIG_COUNT = '1'
+          $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader'
+          $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $basic"
+          try {
+            & git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+            $fetchCode = $LASTEXITCODE
+            if ($fetchCode -ne 0) { throw "git fetch origin/main failed (exit $fetchCode)" }
+            & git merge-base --is-ancestor $env:BUILD_SHA refs/remotes/origin/main
+            $ancestorCode = $LASTEXITCODE
+            if ($ancestorCode -ne 0) {
+              throw "build commit $($env:BUILD_SHA) is not an ancestor of origin/main"
+            }
+          } finally {
+            Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0 -ErrorAction SilentlyContinue
+          }
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: MYOC-Windows-x64
+          path: artifact
+
+      - name: Verify downloaded artifact checksum
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:ZIP_SHA256 -cnotmatch '^[0-9a-f]{64}$') { throw "invalid zip_sha256 output: $($env:ZIP_SHA256)" }
+          if ([string]::IsNullOrWhiteSpace($env:ZIP_NAME)) { throw 'ZIP_NAME is empty' }
+          $zipPath = Join-Path 'artifact' $env:ZIP_NAME
+          $shaPath = "$zipPath.sha256"
+          if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) { throw "missing downloaded zip: $zipPath" }
+          if (-not (Test-Path -LiteralPath $shaPath -PathType Leaf)) { throw "missing downloaded checksum: $shaPath" }
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+          if ($actual -cne $env:ZIP_SHA256) {
+            throw "downloaded zip sha256 mismatch: $actual != $($env:ZIP_SHA256)"
+          }
+          $expectedLine = "$($env:ZIP_SHA256)  $($env:ZIP_NAME)"
+          $checksumText = [System.IO.File]::ReadAllText($shaPath, [System.Text.Encoding]::ASCII)
+          if ($checksumText -cne $expectedLine) {
+            throw "checksum file content mismatch: '$checksumText' != '$expectedLine'"
+          }
+
+      - name: Verify remote tag
+        id: tagcheck
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = [string]$env:TAG
+          if ($tag -cnotmatch '^[vV][0-9]+\.[0-9]+\.[0-9]+$') { throw "invalid tag output: $tag" }
+          if ($env:BUILD_SHA -cnotmatch '^[0-9a-f]{40}$') { throw "invalid build_sha: $($env:BUILD_SHA)" }
+          if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) { throw 'GITHUB_TOKEN is empty' }
+          $basic = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$($env:GITHUB_TOKEN)"))
+          $env:GIT_CONFIG_COUNT = '1'
+          $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader'
+          $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $basic"
+          try {
+            $lines = @(& git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
+            $lsCode = $LASTEXITCODE
+            if ($lsCode -ne 0) { throw "git ls-remote tags failed (exit $lsCode)" }
+          } finally {
+            Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0 -ErrorAction SilentlyContinue
+          }
+          $tagObject = $null
+          $tagCommit = $null
+          foreach ($line in $lines) {
+            if ($line -match '^([0-9a-f]{40})\trefs/tags/(.+)$') {
+              $sha = $Matches[1]
+              $ref = $Matches[2]
+              if ($ref -ceq $tag) { $tagObject = $sha }
+              elseif ($ref -ceq "$tag^{}") { $tagCommit = $sha }
+            }
+          }
+          $exists = ($null -ne $tagObject) -or ($null -ne $tagCommit)
+          $resolved = $null
+          if ($null -ne $tagCommit) { $resolved = $tagCommit } else { $resolved = $tagObject }
+          if ($exists) {
+            if ($resolved -cne $env:BUILD_SHA) {
+              throw "remote tag $tag resolves to $resolved, expected $($env:BUILD_SHA)"
+            }
+          } elseif ($env:EVENT_NAME -cne 'workflow_dispatch') {
+            throw "remote tag $tag does not exist for a tag push"
+          }
+          $existsValue = if ($exists) { 'true' } else { 'false' }
+          Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8 -Value "exists=$existsValue"
+
+      - name: Publish GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REMOTE_TAG_EXISTS: ${{ steps.tagcheck.outputs.exists }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $repo = [string]$env:REPO
+          $tag = [string]$env:TAG
+          $version = [string]$env:VERSION
+          $zipName = [string]$env:ZIP_NAME
+          $expectedZipSha = [string]$env:ZIP_SHA256
+          $buildSha = [string]$env:BUILD_SHA
+          $eventName = [string]$env:EVENT_NAME
+          $remoteTagExists = [string]$env:REMOTE_TAG_EXISTS
+
+          if ($tag -cnotmatch '^[vV][0-9]+\.[0-9]+\.[0-9]+$') { throw "invalid tag output: $tag" }
+          if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "invalid version output: $version" }
+          if ($expectedZipSha -cnotmatch '^[0-9a-f]{64}$') { throw "invalid zip_sha256 output: $expectedZipSha" }
+          if ($buildSha -cnotmatch '^[0-9a-f]{40}$') { throw "invalid build_sha output: $buildSha" }
+          if ($remoteTagExists -cne 'true' -and $remoteTagExists -cne 'false') { throw "invalid remote tag existence output: '$remoteTagExists'" }
+          if ([string]::IsNullOrWhiteSpace($zipName)) { throw 'ZIP_NAME is empty' }
+          if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) { throw 'GH_TOKEN is empty' }
+
+          function Invoke-Capture {
+            param(
+              [Parameter(Mandatory)][string]$Program,
+              [Parameter(Mandatory)][string[]]$Arguments
+            )
+            $outFile = [System.IO.Path]::GetTempFileName()
+            $errFile = [System.IO.Path]::GetTempFileName()
+            try {
+              $oldPreference = $ErrorActionPreference
+              $ErrorActionPreference = 'Continue'
+              try {
+                & $Program @Arguments > $outFile 2> $errFile
+                $code = $LASTEXITCODE
+              } finally {
+                $ErrorActionPreference = $oldPreference
+              }
+              $stdout = [System.IO.File]::ReadAllText($outFile, [System.Text.Encoding]::UTF8)
+              $stderr = [System.IO.File]::ReadAllText($errFile, [System.Text.Encoding]::UTF8)
+            } finally {
+              Remove-Item -LiteralPath $outFile, $errFile -Force -ErrorAction SilentlyContinue
+            }
+            return [pscustomobject]@{ ExitCode = $code; Stdout = $stdout; Stderr = $stderr }
+          }
+
+          function Invoke-Gh {
+            param(
+              [Parameter(Mandatory)][string[]]$Arguments,
+              [Parameter(Mandatory)][string]$Label
+            )
+            & gh @Arguments
+            $code = $LASTEXITCODE
+            if ($code -ne 0) { throw "$Label failed (gh exit $code)" }
+          }
+
+          function Invoke-GhApi {
+            param(
+              [Parameter(Mandatory)][string[]]$Arguments,
+              [switch]$AllowNotFound
+            )
+            $result = Invoke-Capture -Program 'gh' -Arguments (@('api', '--include') + $Arguments)
+            $text = $result.Stdout
+            $status = $null
+            $body = ''
+            $split = $text -split "\r?\n\r?\n", 2
+            if ($split.Length -ge 1 -and $split[0] -match '^HTTP/\S+\s+([0-9]{3})(?:\s|$)') {
+              $status = [int]$Matches[1]
+              if ($split.Length -ge 2) { $body = $split[1] }
+            } elseif ($result.Stderr -match 'HTTP\s+([0-9]{3})') {
+              $status = [int]$Matches[1]
+            }
+            if ($null -eq $status) {
+              throw "gh api $($Arguments -join ' ') returned no HTTP status (exit $($result.ExitCode)): $($result.Stderr.Trim())"
+            }
+            if ($status -eq 200) {
+              if ($result.ExitCode -ne 0) {
+                throw "gh api $($Arguments -join ' ') returned HTTP 200 with exit $($result.ExitCode): $($result.Stderr.Trim())"
+              }
+            } elseif ($status -eq 404 -and $AllowNotFound) {
+              if ($result.ExitCode -eq 0) {
+                throw "gh api $($Arguments -join ' ') returned HTTP 404 with exit 0"
+              }
+            } else {
+              throw "gh api $($Arguments -join ' ') failed with HTTP $status (exit $($result.ExitCode)): $($result.Stderr.Trim())"
+            }
+            return [pscustomobject]@{ Status = $status; Body = $body; ExitCode = $result.ExitCode }
+          }
+
+          function Get-RemoteTagCommit {
+            param([Parameter(Mandatory)][string]$TagName)
+            if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) { throw 'GITHUB_TOKEN is empty' }
+            $basic = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$($env:GITHUB_TOKEN)"))
+            $env:GIT_CONFIG_COUNT = '1'
+            $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader'
+            $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $basic"
+            try {
+              $lines = @(& git ls-remote --tags origin "refs/tags/$TagName" "refs/tags/$TagName^{}")
+              $code = $LASTEXITCODE
+              if ($code -ne 0) { throw "git ls-remote tags failed (exit $code)" }
+            } finally {
+              Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0 -ErrorAction SilentlyContinue
+            }
+            $tagObject = $null
+            $tagCommit = $null
+            foreach ($line in $lines) {
+              if ($line -match '^([0-9a-f]{40})\trefs/tags/(.+)$') {
+                $sha = $Matches[1]
+                $ref = $Matches[2]
+                if ($ref -ceq $TagName) { $tagObject = $sha }
+                elseif ($ref -ceq "$TagName^{}") { $tagCommit = $sha }
+              }
+            }
+            if ($null -ne $tagCommit) { return $tagCommit }
+            if ($null -ne $tagObject) { return $tagObject }
+            return $null
+          }
+
+          function Convert-Json {
+            param(
+              [Parameter(Mandatory)][string]$Text,
+              [Parameter(Mandatory)][string]$Label
+            )
+            try {
+              return ConvertFrom-Json -InputObject $Text -ErrorAction Stop
+            } catch {
+              throw "$Label is not valid JSON: $($_.Exception.Message)"
+            }
+          }
+
+          function Add-FlattenedReleases {
+            param(
+              [AllowNull()][object]$Value,
+              [Parameter(Mandatory)]
+              [AllowEmptyCollection()]
+              [System.Collections.Generic.List[object]]$Target
+            )
+            if ($null -eq $Value) { return }
+            if ($Value -is [System.Collections.IList] -and $Value -isnot [string]) {
+              foreach ($item in $Value) { Add-FlattenedReleases -Value $item -Target $Target }
+              return
+            }
+            $Target.Add($Value)
+          }
+
+          function Get-Releases {
+            $result = Invoke-Capture -Program 'gh' -Arguments @('api', '--paginate', '--slurp', "repos/$repo/releases?per_page=100")
+            if ($result.ExitCode -ne 0) {
+              throw "gh api releases list failed (exit $($result.ExitCode)): $($result.Stderr.Trim())"
+            }
+            $parsed = Convert-Json -Text $result.Stdout -Label 'releases list'
+            $flat = [System.Collections.Generic.List[object]]::new()
+            Add-FlattenedReleases -Value $parsed -Target $flat
+            return $flat.ToArray()
+          }
+
+          function Get-ReleaseById {
+            param([Parameter(Mandatory)][string]$Id)
+            $response = Invoke-GhApi -Arguments @("repos/$repo/releases/$Id")
+            return Convert-Json -Text $response.Body -Label "release $Id"
+          }
+
+          function Get-ParsedVersion {
+            param([Parameter(Mandatory)][string]$TagName)
+            if ($TagName -cmatch '^[vV]([0-9]+\.[0-9]+\.[0-9]+)$') { return $Matches[1] }
+            if ($TagName -cmatch '^([0-9]+\.[0-9]+\.[0-9]+)$') { return $Matches[1] }
+            return $null
+          }
+
+          function Compare-Versions {
+            param(
+              [Parameter(Mandatory)][string]$Left,
+              [Parameter(Mandatory)][string]$Right
+            )
+            if ($Left -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { return $null }
+            if ($Right -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { return $null }
+            $leftParts = @($Left.Split('.') | ForEach-Object { [System.Numerics.BigInteger]::Parse($_) })
+            $rightParts = @($Right.Split('.') | ForEach-Object { [System.Numerics.BigInteger]::Parse($_) })
+            for ($index = 0; $index -lt 3; $index++) {
+              if ($leftParts[$index] -lt $rightParts[$index]) { return -1 }
+              if ($leftParts[$index] -gt $rightParts[$index]) { return 1 }
+            }
+            return 0
+          }
+
+          function Assert-NoDuplicatePublishedVersion {
+            param([AllowEmptyCollection()][object[]]$Releases)
+            foreach ($release in $Releases) {
+              if ($null -eq $release) { continue }
+              if ($release.draft -ne $false) { continue }
+              $existingTag = [string]$release.tag_name
+              if ([string]::IsNullOrEmpty($existingTag)) { throw 'published release has an empty tag_name' }
+              $existingVersion = Get-ParsedVersion -TagName $existingTag
+              if ($null -eq $existingVersion) { continue }
+              if ((Compare-Versions $existingVersion $version) -eq 0 -and $existingTag -cne $tag) {
+                throw "published release $existingTag already uses parsed version $version; refusing duplicate release $tag"
+              }
+            }
+          }
+
+          function Assert-AssetDigest {
+            param(
+              [Parameter(Mandatory)][object]$Asset,
+              [Parameter(Mandatory)][string]$ExpectedDigest,
+              [Parameter(Mandatory)][string]$Label
+            )
+            $digest = [string]$Asset.digest
+            if ($digest -cmatch '^sha256:([0-9a-fA-F]{64})$') {
+              $actual = $Matches[1].ToLowerInvariant()
+            } else {
+              throw "$Label has no usable sha256 digest (got '$digest')"
+            }
+            if ($actual -cne $ExpectedDigest) {
+              throw "$Label digest mismatch: remote $actual != expected $ExpectedDigest"
+            }
+          }
+
+          $zipPath = Join-Path 'artifact' $zipName
+          $shaName = "$zipName.sha256"
+          $shaPath = Join-Path 'artifact' $shaName
+          if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) { throw "missing staged zip: $zipPath" }
+          if (-not (Test-Path -LiteralPath $shaPath -PathType Leaf)) { throw "missing staged checksum: $shaPath" }
+          $shaFileDigest = (Get-FileHash -Algorithm SHA256 -LiteralPath $shaPath).Hash.ToLowerInvariant()
+          $expectedAssets = @(
+            [pscustomobject]@{ Name = $zipName; Path = $zipPath; Digest = $expectedZipSha },
+            [pscustomobject]@{ Name = $shaName; Path = $shaPath; Digest = $shaFileDigest }
+          )
+
+          function Assert-AllAssetsPresent {
+            param([Parameter(Mandatory)][object]$Release)
+            foreach ($expected in $expectedAssets) {
+              $found = @()
+              foreach ($asset in @($Release.assets)) {
+                if ($null -ne $asset -and ([string]$asset.name) -ceq $expected.Name) { $found += $asset }
+              }
+              if ($found.Count -ne 1) {
+                throw "release $tag must carry exactly one $($expected.Name) asset (found $($found.Count))"
+              }
+              Assert-AssetDigest -Asset $found[0] -ExpectedDigest $expected.Digest -Label "release asset $($expected.Name)"
+            }
+          }
+
+          function Sync-DraftAssets {
+            param([Parameter(Mandatory)][string]$ReleaseId)
+            $release = Get-ReleaseById -Id $ReleaseId
+            $missing = [System.Collections.Generic.List[object]]::new()
+            foreach ($expected in $expectedAssets) {
+              $found = @()
+              foreach ($asset in @($release.assets)) {
+                if ($null -ne $asset -and ([string]$asset.name) -ceq $expected.Name) { $found += $asset }
+              }
+              if ($found.Count -gt 1) {
+                throw "release $ReleaseId has duplicate asset $($expected.Name)"
+              }
+              if ($found.Count -eq 1) {
+                Assert-AssetDigest -Asset $found[0] -ExpectedDigest $expected.Digest -Label "draft asset $($expected.Name)"
+              } else {
+                $missing.Add($expected)
+              }
+            }
+            foreach ($expected in $missing) {
+              Invoke-Gh -Arguments @('release', 'upload', $tag, $expected.Path, '--repo', $repo) -Label "gh release upload $($expected.Name)"
+            }
+            $verified = Get-ReleaseById -Id $ReleaseId
+            Assert-AllAssetsPresent -Release $verified
+          }
+
+          function Get-LatestExpectation {
+            $latestResponse = Invoke-GhApi -Arguments @("repos/$repo/releases/latest") -AllowNotFound
+            if ($latestResponse.Status -eq 404) {
+              return [pscustomobject]@{ MakeLatest = $true; ExpectedTag = $tag }
+            }
+            $latestRelease = Convert-Json -Text $latestResponse.Body -Label 'latest release'
+            $latestTag = [string]$latestRelease.tag_name
+            if ([string]::IsNullOrEmpty($latestTag)) { throw 'latest release has an empty tag_name' }
+            $latestVersion = Get-ParsedVersion -TagName $latestTag
+            if ($null -eq $latestVersion) {
+              Write-Host "Latest release tag $latestTag is not a numeric version; publishing $tag without replacing latest."
+              return [pscustomobject]@{ MakeLatest = $false; ExpectedTag = $latestTag }
+            }
+            $comparison = Compare-Versions -Left $version -Right $latestVersion
+            if ($null -eq $comparison) { throw "could not compare $version with latest version $latestVersion" }
+            if ($comparison -gt 0) {
+              return [pscustomobject]@{ MakeLatest = $true; ExpectedTag = $tag }
+            }
+            if ($comparison -lt 0) {
+              return [pscustomobject]@{ MakeLatest = $false; ExpectedTag = $latestTag }
+            }
+            throw "latest release $latestTag already uses parsed version $version; refusing to publish $tag"
+          }
+
+          # F1 Level 1: look up a published release by exact tag.
+          $level1 = Invoke-GhApi -Arguments @("repos/$repo/releases/tags/$tag") -AllowNotFound
+          if ($level1.Status -eq 200) {
+            $published = Convert-Json -Text $level1.Body -Label "published release $tag"
+            if ($published.draft -eq $true) { throw "releases/tags/$tag returned a draft release" }
+            if ($published.prerelease -eq $true) {
+              throw "releases/tags/$tag returned a prerelease; refusing to treat it as a formal release"
+            }
+            if (([string]$published.tag_name) -cne $tag) {
+              throw "releases/tags/$tag returned tag_name '$([string]$published.tag_name)'"
+            }
+            $existingReleases = @(Get-Releases)
+            Assert-NoDuplicatePublishedVersion -Releases $existingReleases
+            Assert-AllAssetsPresent -Release $published
+            Write-Host "Release $tag is already published with matching assets; nothing to do."
+            exit 0
+          }
+
+          # F2: no published release may reuse this parsed version under another tag name.
+          $releases = @(Get-Releases)
+          Assert-NoDuplicatePublishedVersion -Releases $releases
+
+          # F1 Level 2: reuse a matching draft or create one.
+          $drafts = @($releases | Where-Object {
+            $null -ne $_ -and $_.draft -eq $true -and ([string]$_.tag_name) -ceq $tag
+          })
+          if ($drafts.Count -gt 1) { throw "found $($drafts.Count) draft releases for $tag" }
+          if ($drafts.Count -eq 1) {
+            if ($drafts[0].prerelease -eq $true) {
+              throw "draft release $tag is marked prerelease; refusing to reuse it for a formal release"
+            }
+            if ($eventName -ceq 'workflow_dispatch' -and $remoteTagExists -cne 'true') {
+              $draftTarget = [string]$drafts[0].target_commitish
+              if ($draftTarget -cne $buildSha) {
+                throw "existing draft release $tag targets '$draftTarget', expected commit '$buildSha'"
+              }
+            }
+            $releaseId = [string]$drafts[0].id
+            if ($releaseId -cnotmatch '^[0-9]+$') { throw "draft release for $tag has invalid id: '$releaseId'" }
+          } else {
+            $createArgs = @(
+              'release', 'create', $tag,
+              '--draft',
+              '--title', "MYOC $version",
+              '--notes', "MYOC $version for Windows x64.",
+              '--latest=false',
+              '--repo', $repo
+            )
+            if ($eventName -ceq 'workflow_dispatch') {
+              $createArgs += @('--target', $buildSha)
+            } else {
+              $createArgs += '--verify-tag'
+            }
+            Invoke-Gh -Arguments $createArgs -Label "gh release create $tag"
+            $view = Invoke-Capture -Program 'gh' -Arguments @('release', 'view', $tag, '--json', 'databaseId', '--repo', $repo)
+            if ($view.ExitCode -ne 0) {
+              throw "gh release view $tag failed (exit $($view.ExitCode)): $($view.Stderr.Trim())"
+            }
+            $viewJson = Convert-Json -Text $view.Stdout -Label "draft release $tag view"
+            $releaseId = [string]$viewJson.databaseId
+            if ($releaseId -cnotmatch '^[0-9]+$') { throw "new draft release for $tag has invalid id: '$releaseId'" }
+          }
+
+          Sync-DraftAssets -ReleaseId $releaseId
+
+          $expectation = Get-LatestExpectation
+          $editArgs = @('release', 'edit', $tag, '--draft=false', '--prerelease=false', '--repo', $repo)
+          if ($expectation.MakeLatest) {
+            $editArgs += '--latest'
+          } else {
+            $editArgs += '--latest=false'
+          }
+          Invoke-Gh -Arguments $editArgs -Label "gh release edit $tag"
+
+          $afterResponse = Invoke-GhApi -Arguments @("repos/$repo/releases/latest") -AllowNotFound
+          if ($afterResponse.Status -eq 404) {
+            throw "GitHub reports no latest release after publishing $tag"
+          }
+          $latestAfter = Convert-Json -Text $afterResponse.Body -Label 'latest release after publish'
+          $actualLatestTag = [string]$latestAfter.tag_name
+          if ($actualLatestTag -cne $expectation.ExpectedTag) {
+            throw "expected latest release tag '$($expectation.ExpectedTag)', got '$actualLatestTag'"
+          }
+
+          $publishedRelease = Get-ReleaseById -Id $releaseId
+          if ($publishedRelease.draft -ne $false) { throw "release $tag is still a draft after publishing" }
+          if ($publishedRelease.prerelease -ne $false) {
+            throw "release $tag is still a prerelease after publishing"
+          }
+          if (([string]$publishedRelease.tag_name) -cne $tag) {
+            throw "published release tag_name '$([string]$publishedRelease.tag_name)' != '$tag'"
+          }
+          Assert-AllAssetsPresent -Release $publishedRelease
+          $remoteTagCommit = Get-RemoteTagCommit -TagName $tag
+          if ([string]::IsNullOrEmpty($remoteTagCommit)) { throw "remote tag $tag is missing after publishing" }
+          if ($remoteTagCommit -cne $buildSha) {
+            throw "remote tag $tag resolves to $remoteTagCommit, expected $buildSha"
+          }
+          Write-Host "Published release $tag (latest: $($expectation.MakeLatest), expected latest tag: $($expectation.ExpectedTag))."

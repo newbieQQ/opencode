@@ -1,41 +1,25 @@
-//! Per-OS `rune_update` platform and supervisor configuration builders.
+//! Per-OS `rune_update` platform decorator and Linux/macOS supervisor configuration builders.
 
 use std::sync::Arc;
 
-use rune_update::feed::allowed_update_url;
-use rune_update::hooks::UpdateHooks;
 use rune_update::machine::Target;
 use rune_update::platform::{LastApplyFailure, Platform, Report};
-use rune_update::store::UpdateStore;
-use rune_update::transport::Transport;
-
-#[cfg(any(windows, target_os = "macos"))]
-use rune_update::feed::is_loopback_http;
-
-#[cfg(target_os = "linux")]
-use rune_update::config::UpdaterConfig as RuneUpdaterConfig;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::config::PREWARM_DATA_FILES;
-#[cfg(target_os = "linux")]
-use crate::config::debug_feed;
 #[cfg(target_os = "macos")]
-use crate::config::{
-    EXCLUDED_SIBLING_BINARIES, GUI_EXE_NAMES, LEGACY_ENV_PREFIX, debug_skip_gatekeeper,
-};
-use crate::config::{
-    OpenCodeUpdateHooks, active_service_url, build_feed, build_updater_config,
-    format_raw_apply_error,
-};
-use crate::store::OpenCodeUpdateStore;
-use crate::transport::NetTrustTransport;
+use crate::config::{EXCLUDED_SIBLING_BINARIES, GUI_EXE_NAMES, LEGACY_ENV_PREFIX};
+#[cfg(target_os = "linux")]
+use crate::config::{build_updater_config, debug_feed};
+use crate::config::format_raw_apply_error;
+
+#[cfg(target_os = "linux")]
+use rune_update::config::UpdaterConfig as RuneUpdaterConfig;
 
 /// Thin `Platform` decorator preserving OpenCode's localized user-facing check/apply errors
 /// (`rune.updater.checkFailed` / `rune.updater.applyFailed`) while logging raw technical errors.
 struct LocalizedPlatform {
     inner: Arc<dyn Platform>,
-    #[cfg(windows)]
-    windows: Option<Arc<rune_update::windows::WindowsPlatform>>,
 }
 
 impl Platform for LocalizedPlatform {
@@ -76,22 +60,15 @@ impl Platform for LocalizedPlatform {
 
     fn install_on_quit(&self) {
         if crate::host::relaunch_on_quit() && !rune::session_ending() {
-            #[cfg(windows)]
-            if let Some(win) = &self.windows {
-                match win.hand_off_child(true) {
-                    Ok(Some(_child)) => crate::host::mark_quit_install_handed_off(),
-                    Ok(None) => {}
-                    Err(e) => opencode_kernel::diag_eprintln!("updater: couldn't install and relaunch on quit: {e}"),
-                }
-                return;
-            }
             match self.inner.install() {
                 Ok(()) => {
                     if !self.inner.relaunches() {
                         crate::host::mark_quit_install_handed_off();
                     }
                 }
-                Err(e) => opencode_kernel::diag_eprintln!("updater: couldn't install and relaunch on quit: {e}"),
+                Err(e) => opencode_kernel::diag_eprintln!(
+                    "updater: couldn't install and relaunch on quit: {e}"
+                ),
             }
             return;
         }
@@ -292,85 +269,14 @@ pub(crate) fn linux_apply_config() -> rune_update::linux::LinuxUpdateConfig {
 
 /// Constructs the active OS platform updater backend on the background worker thread.
 pub(crate) fn make_platform() -> Option<Arc<dyn Platform>> {
-    let (exe, updates) = (std::env::current_exe().ok()?, crate::updates_dir()?);
-    let service = active_service_url();
-    if !allowed_update_url(&service) {
-        opencode_kernel::diag_eprintln!("updater: off: refusing insecure feed URL {service}");
+    #[cfg(windows)]
+    if rune_update::windows::is_externally_managed()
+        || rune_update::win_install::updates_disabled_by_policy(
+            crate::windows::POLICY_KEY,
+        )
+    {
         return None;
     }
-    let mut cfg = build_updater_config();
-    cfg.updates_dir = Some(updates);
-    let feed = build_feed(&service, &cfg.feed_channel);
-    let transport: Arc<dyn Transport> = Arc::new(NetTrustTransport::new());
-    let store: Arc<dyn UpdateStore> = Arc::new(OpenCodeUpdateStore);
-    let hooks: Arc<dyn UpdateHooks> = Arc::new(OpenCodeUpdateHooks);
-
-    #[cfg(windows)]
-    {
-        let force_owned = cfg!(debug_assertions) && is_loopback_http(&service);
-        let windows = crate::windows::build_platform(crate::windows::WindowsBuildArgs {
-            exe: &exe,
-            config: cfg,
-            feed,
-            transport,
-            store,
-            hooks,
-            product: crate::windows_product(),
-            force_owned,
-        })?;
-        let inner: Arc<dyn Platform> = windows.clone();
-        Some(Arc::new(LocalizedPlatform {
-            inner,
-            windows: Some(windows),
-        }) as Arc<dyn Platform>)
-    }
-
-    #[cfg(not(windows))]
-    {
-        let inner: Option<Arc<dyn Platform>> = {
-            #[cfg(target_os = "macos")]
-            {
-                let engine = Arc::new(rune_update::engine::UpdateEngine::new(
-                    cfg.clone(),
-                    feed,
-                    transport,
-                    store,
-                ));
-                let skip_gk = debug_skip_gatekeeper() && is_loopback_http(&service);
-                let mac_cfg = rune_update::macos::MacUpdateConfig {
-                    warm: mac_warm_config(),
-                    legacy_stage_slug: Some("OpenCode-Rune".to_owned()),
-                    skip_gatekeeper: skip_gk,
-                    require_gatekeeper: Some(!skip_gk),
-                    auto_install_env: Some("OPENCODE_RUNE_AUTO_INSTALL_ON_READY".to_owned()),
-                    allow_any_bundle_id: false,
-                    allowed_bundle_ids: Vec::new(),
-                    preferred_targets: Vec::new(),
-                    external_target_suffix: rune_update::macos::DEFAULT_EXTERNAL_TARGET_SUFFIX
-                        .to_owned(),
-                    version_key: rune_update::macos::DEFAULT_VERSION_KEY.to_owned(),
-                };
-                rune_update::macos::MacPlatform::with_engine(&exe, cfg, mac_cfg, engine, hooks)
-                    .map(|p| Arc::new(p) as Arc<dyn Platform>)
-            }
-            #[cfg(target_os = "linux")]
-            {
-                let engine = Arc::new(rune_update::engine::UpdateEngine::new(
-                    cfg.clone(),
-                    feed,
-                    transport,
-                    store,
-                ));
-                let linux_cfg = build_linux_config(&cfg);
-                rune_update::linux::Linux::with_engine(&exe, linux_cfg, engine, hooks)
-                    .map(|p| Arc::new(p) as Arc<dyn Platform>)
-            }
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            {
-                let _ = (exe, cfg, feed, transport, store, hooks);
-                None
-            }
-        };
-        inner.map(|inner| Arc::new(LocalizedPlatform { inner }) as Arc<dyn Platform>)
-    }
+    crate::github::build_platform()
+        .map(|inner| Arc::new(LocalizedPlatform { inner }) as Arc<dyn Platform>)
 }

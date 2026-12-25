@@ -3,7 +3,7 @@ id = "updater"
 name = "Updater"
 version = "1.0.0"
 contract = "1.11"
-description = "Keeps OpenCode current: the titlebar's Update pill, Settings > Updates, Check for Updates…, and What's new after an update"
+description = "Keeps MYOC current: the titlebar's Update pill, Settings > Updates, Check for Updates…, and What's new after an update"
 app = "app.js"
 
 # Whether What's New shows after an update.
@@ -32,13 +32,13 @@ description = "Show What's New popups after updates"
 id = "settings-auto-check"
 page = "general"
 title = "Check for updates automatically"
-description = "Check when OpenCode starts and every 10 minutes while it runs"
+description = "Check when MYOC starts and every 10 minutes while it runs"
 
 [[settings_search]]
 id = "settings-install-on-quit"
 page = "general"
 title = "Install updates on quit"
-description = "Automatically install downloaded updates when you quit OpenCode"
+description = "Automatically install downloaded updates when you quit MYOC"
 
 [[settings_search]]
 id = "settings-check-updates"

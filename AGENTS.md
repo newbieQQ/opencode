@@ -237,6 +237,6 @@ const table = sqliteTable("session", {
 
 ## Mobile (移动端)
 
-- `mobile/` 是本项目的移动端 Git 子模块，来自 `newbieQQ/opencode-mobile`（默认跟踪 `islands-ui` 分支），详情见 `docs/mobile.md`。
+- `mobile/` 是本项目的移动端 Git 子模块，来自 `newbieQQ/opencode-mobile`（默认跟踪 `main` 分支），详情见 `docs/mobile.md`。
 - 主仓工具链不扫描、不改写 `mobile/`：`.oxlintrc.json`、`.prettierignore` 与 `script/pack.ts` 均已排除根级 `mobile/`，`package.json` 的 workspaces 也不包含它。
 - 修改移动端时进入 `mobile/` 按其 `AGENTS.md` 与对应目录规则操作，提交后回主仓更新子模块指针。

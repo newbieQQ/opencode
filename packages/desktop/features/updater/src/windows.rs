@@ -1,5 +1,5 @@
 //! Windows publisher constant (checked by release verification) and thin `rune_update::windows`
-//! platform / supervisor builders.
+//! supervisor configuration builder.
 
 /// Who signs every program and library of a release: the signing certificate's subject name as
 /// `CertGetNameStringW` reads it (`CERT_NAME_SIMPLE_DISPLAY_TYPE`: the CN). The release
@@ -11,46 +11,6 @@ pub use authenticode::ACCEPTED_PUBLISHERS;
 
 #[cfg(windows)]
 pub(crate) const POLICY_KEY: &str = r"SOFTWARE\Policies\Anomaly\OpenCode";
-
-#[cfg(windows)]
-pub(crate) struct WindowsBuildArgs<'a> {
-    pub exe: &'a std::path::Path,
-    pub config: rune_update::config::UpdaterConfig,
-    pub feed: std::sync::Arc<dyn rune_update::feed::Feed>,
-    pub transport: std::sync::Arc<dyn rune_update::transport::Transport>,
-    pub store: std::sync::Arc<dyn rune_update::store::UpdateStore>,
-    pub hooks: std::sync::Arc<dyn rune_update::hooks::UpdateHooks>,
-    pub product: Option<win_install::Product>,
-    pub force_owned: bool,
-}
-
-#[cfg(windows)]
-pub(crate) fn build_platform(
-    args: WindowsBuildArgs<'_>,
-) -> Option<std::sync::Arc<rune_update::windows::WindowsPlatform>> {
-    let preferred_targets = if cfg!(target_arch = "aarch64") {
-        vec!["windows-arm64-zst".to_owned(), "windows-arm64".to_owned()]
-    } else {
-        vec!["windows-x64-zst".to_owned(), "windows-x64".to_owned()]
-    };
-    let opts = rune_update::windows::WindowsOptions {
-        policy_key: Some(POLICY_KEY.to_owned()),
-        product: args.product.map(|p| p.to_spec()),
-        preferred_targets,
-        relaunch_args: None,
-        external_installer_url: None,
-        force_owned: args.force_owned,
-    };
-    rune_update::windows::WindowsPlatform::build(
-        args.exe,
-        args.config,
-        args.feed,
-        args.transport,
-        Some(args.store),
-        Some(args.hooks),
-        opts,
-    )
-}
 
 #[cfg(windows)]
 pub(crate) fn supervisor_config(

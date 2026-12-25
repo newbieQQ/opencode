@@ -713,7 +713,7 @@
   "plugin.terminal.link.confirm": "打开此终端链接？",
   "plugin.terminal.link.open": "打开链接",
   "plugin.updater.action.unavailable": "更新不可用",
-  "plugin.updater.check.unavailable": "此版本在 OpenCode 外部更新，例如通过你的包管理器。",
+  "plugin.updater.check.unavailable": "此版本在 MYOC 外部更新，例如通过你的包管理器。",
   "project.browse.back": "返回项目列表",
   "project.browse.history": "查看会话历史…",
   "project.browse.newSession": "在此新建会话",
