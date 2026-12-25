@@ -27,7 +27,7 @@
   因此 `mobile/` 内包含 `opencode-mobile` 的全部远程分支（如 `origin/islands-ui`、
   `origin/dev`、`origin/main`、`origin/official`）与完整提交历史。
 - 主仓库的 gitlink 锁定的是某个具体 commit SHA（当前为
-  `766cf27701999e522c086f8a17d6618d95d8c4d9`，位于 `main` 分支）。
+  `c902d7c0fc3c867cb85eece09e28aac9809ed67a`，位于 `main` 分支）。
   普通 `git submodule update` 只会检出这个锁定的提交，不会自动漂移到远端分支的最新提交。
 - 需要更新主仓库记录的移动端版本时，在 `mobile/` 内检出目标提交（或拉取并切换分支），
   回到主仓库 `git add mobile` 并提交新的 gitlink。
