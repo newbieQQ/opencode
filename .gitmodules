@@ -1,0 +1,5 @@
+# 移动端（Mobile）：Git Submodule -> newbieQQ/opencode-mobile @ islands-ui
+[submodule "mobile"]
+	path = mobile
+	url = https://github.com/newbieQQ/opencode-mobile.git
+	branch = islands-ui

@@ -234,3 +234,9 @@ const table = sqliteTable("session", {
 - Keep delivery vocabulary explicit. Prompts steer by default. At safe step boundaries, steered compaction takes priority up to the first steered move control; other steers retain enqueue order. At an idle boundary, steers take priority; otherwise exactly one queued item delivers before the runner reevaluates continuation. Inbox items may be cancelled or changed between queue and steer before delivery. Promoting new user input resets the selected agent's step allowance; a batch of steers resets it once.
 - One step is one logical LLM call; its durable record covers only the model-visible span. Do not write "provider turn", and do not use bare "turn" for a single call: "turn" is reserved for the future assistant-turn unit containing all steps from prompt promotion until the session would go idle.
 - Keep event replay ownership separate from clustered Session execution ownership.
+
+## Mobile (移动端)
+
+- `mobile/` 是本项目的移动端 Git 子模块，来自 `newbieQQ/opencode-mobile`（默认跟踪 `islands-ui` 分支），详情见 `docs/mobile.md`。
+- 主仓工具链不扫描、不改写 `mobile/`：`.oxlintrc.json`、`.prettierignore` 与 `script/pack.ts` 均已排除根级 `mobile/`，`package.json` 的 workspaces 也不包含它。
+- 修改移动端时进入 `mobile/` 按其 `AGENTS.md` 与对应目录规则操作，提交后回主仓更新子模块指针。
