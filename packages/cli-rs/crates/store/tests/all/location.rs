@@ -477,6 +477,7 @@ async fn a_first_connection_reads_the_catalogs_read_before_it_again() {
                 let location = public("/project");
                 match req.path.as_str() {
                     "/api/session/active" => ok(json!({})),
+                    "/api/permission/request" => ok(json!({ "location": location, "data": [] })),
                     "/api/project" => ok(json!([])),
                     "/api/location" => ok(location),
                     "/api/vcs" => ok(json!({ "location": location, "data": { "branch": {} } })),
@@ -566,6 +567,7 @@ async fn preserves_sibling_catalogs_through_location_preload_branch_shell_and_we
                 let location = public("/project");
                 match req.path.as_str() {
                     "/api/session/active" => ok(json!({})),
+                    "/api/permission/request" => ok(json!({ "location": location, "data": [] })),
                     "/api/project" => ok(json!([])),
                     "/api/location" => ok(location),
                     "/api/vcs" => ok(json!({
@@ -642,6 +644,7 @@ async fn preserves_sibling_catalogs_through_location_preload_branch_shell_and_we
     emit(&data, json!({ "id": "evt_connected", "created": 1, "type": "server.connected", "data": {} }));
     wait(|| data.read(|state| state.location(None).unwrap().info.is_some())).await;
     wait(|| requests.get().iter().any(|path| path == "/api/project")).await;
+    wait(|| requests.get().iter().any(|path| path == "/api/permission/request")).await;
     assert_eq!(references(), loaded);
     assert_eq!(data.read(|state| state.shell(&first).cloned()), Some(created));
     assert_eq!(current().as_deref(), Some("feature"));
@@ -651,6 +654,7 @@ async fn preserves_sibling_catalogs_through_location_preload_branch_shell_and_we
         paths,
         [
             "/api/location",
+            "/api/permission/request",
             "/api/project",
             "/api/reference",
             "/api/session/active",

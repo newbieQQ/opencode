@@ -574,6 +574,53 @@ fn held(path: &'static str) -> (Data, Slot<Value>) {
     (data, slot)
 }
 
+/// An interrupted tool withdraws its request without a reply event. Neither an old snapshot
+/// nor the replacement read can overwrite a request arriving after the interruption.
+#[tokio::test(flavor = "local")]
+async fn interrupted_permission_refresh_ignores_the_old_read_and_keeps_new_requests() {
+    let project = Location::new("/project");
+    let ask = |id: &str| json!({ "id": id, "sessionID": "ses_p", "action": "bash", "resources": [] });
+    for pending in [false, true] {
+        let first = Slot::<Value>::default();
+        let second = Slot::<Value>::default();
+        let replies = [first.clone(), second.clone()];
+        let paths = Log::<String>::default();
+        let log = paths.clone();
+        let path = "/api/permission/request";
+        let data = data(
+            handler(move |req: Req| {
+                log.push(req.path.clone());
+                let reply = (req.path == path).then(|| replies[reads(&log, path) - 1].clone());
+                async move {
+                    let Some(reply) = reply else { return ok(json!({ "data": session("ses_p", None, 0.0) })) };
+                    ok(json!({ "location": { "directory": "/project" }, "data": reply.wait().await }))
+                }
+            }),
+            Options::default(),
+        );
+        data.session_sync(&id("ses_p"), false).await.unwrap();
+        let before = data.permission_sync(&project);
+        wait(|| reads(&paths, path) == 1).await;
+        if pending {
+            first.resolve(json!([ask("per_old")]));
+            before.clone().await.unwrap();
+            assert_eq!(data.read(|s| s.permissions("ses_p").len()), 1);
+        }
+        emit(&data, durable("session.execution.interrupted", "evt_stop", json!({"sessionID":"ses_p","reason":"user"})));
+        wait(|| reads(&paths, path) == 2).await;
+        let after = data.permission_sync(&project);
+        emit(&data, json!({"id":"evt_ask","created":2,"type":"permission.asked","data":ask("per_new")}));
+        second.resolve(json!([]));
+        after.await.unwrap();
+        if !pending {
+            first.resolve(json!([ask("per_old")]));
+            before.await.unwrap();
+        }
+        let ids = data.read(|s| s.permissions("ses_p").iter().map(|p| p.id.0.clone()).collect::<Vec<_>>());
+        assert_eq!(ids, ["per_new"]);
+    }
+}
+
 /// An overflow costs another read, never a lost permission request or form.
 #[tokio::test(flavor = "local")]
 async fn an_overflowed_read_of_what_waits_reads_again() {
