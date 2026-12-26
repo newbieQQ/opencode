@@ -86,5 +86,10 @@ git commit -m "chore(mobile): update mobile submodule"
   Environment Variable `MYOC_KEYSTORE_CERT_SHA256`（锁定证书指纹，发布前会校验签名证书与之一致）。
 - Android 覆盖升级要求长期保持同一签名证书、同一发布工作流，且 `versionCode`
   （取自 `github.run_number`）严格递增；轮换证书或更换工作流会导致已安装用户无法覆盖升级。
+- Windows x64 试用包仅在 `main` 手动构建。示例命令为
+  `gh workflow run myoc-windows.yml --ref main -f version=0.0.2 -f preview=true -f publish_release=false`。
+  试用构建保留仓库规则检查、Windows 编译、版本核验和 SHA-256 校验文件生成，跳过全量 Clippy 和 Web 检查。
+  从 Actions 下载 `MYOC-Windows-x64-preview`（保留 5 天），校验内层 `MYOC-V0.0.2-preview.<短提交号>-Windows-x64.zip`，
+  解压到独立目录后运行 `opencode-desktop.exe`。试用包不创建标签或 Release，正式发布仍需通过全量检查。
 - Windows 打包产出的 ZIP 含时间戳、不具确定性；若发布阶段上传或发布失败，应重跑原
   `publish` Job 复用已有 artifact，不要重新触发 `build`。

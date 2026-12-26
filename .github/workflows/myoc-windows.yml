@@ -8,10 +8,14 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version (X.Y.Z) for manual builds; empty for 0.0.1-dev.<shortsha>'
+        description: 'Version (X.Y.Z), required for preview and release builds'
         required: false
         type: string
         default: ''
+      preview:
+        description: 'Windows-only preview from main, skipping Clippy and web checks. Cannot publish.'
+        type: boolean
+        default: false
       publish_release:
         description: 'Publish a GitHub Release (workflow_dispatch on refs/heads/main only)'
         required: false
@@ -43,6 +47,7 @@ jobs:
       EVENT_NAME: ${{ github.event_name }}
       EVENT_REF: ${{ github.ref }}
       INPUT_VERSION: ${{ inputs.version }}
+      INPUT_PREVIEW: ${{ inputs.preview }}
       INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '3'
@@ -106,10 +111,20 @@ jobs:
           } else {
             throw "unsupported workflow event: $eventName"
           }
+          $preview = 'false'
+          if ($env:INPUT_PREVIEW -eq 'true') {
+            if ($eventName -cne 'workflow_dispatch' -or $eventRef -cne 'refs/heads/main' -or $publish -ne 'false' -or $rawVersion -eq '') {
+              throw 'A preview requires a manual build on main with version X.Y.Z and publish_release=false'
+            }
+            $preview = 'true'
+            $version = "$rawVersion-preview.$shortSha"
+            $tag = ''
+          }
           $zipName = "MYOC-V$version-Windows-x64.zip"
           Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8 -Value "build_sha=$buildSha"
           Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8 -Value "version=$version"
           Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8 -Value "tag=$tag"
+          Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8 -Value "preview=$preview"
           Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8 -Value "publish=$publish"
           Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8 -Value "zip_name=$zipName"
 
@@ -137,10 +152,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run clippy
+        if: steps.meta.outputs.preview != 'true'
         shell: bash
         run: bash scripts/clippy.sh
 
       - name: Check wasm32 web build and clocks
+        if: steps.meta.outputs.preview != 'true'
         run: |
           pwsh scripts/web.ps1 -Check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -189,7 +206,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MYOC-Windows-x64
+          name: ${{ steps.meta.outputs.preview == 'true' && 'MYOC-Windows-x64-preview' || 'MYOC-Windows-x64' }}
           path: |
             packages/desktop/${{ steps.meta.outputs.zip_name }}
             packages/desktop/${{ steps.meta.outputs.zip_name }}.sha256
