@@ -773,6 +773,64 @@ describe("acp nested permission handoff over the wire", () => {
     }
   })
 
+  test("returns only unstarted grandchild permissions and forms to the parent when a late child root closes", async () => {
+    const first = "ses_first"
+    const second = "ses_second"
+    await using acp = await startSession({
+      capabilities: { elicitation: true, childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch"
+          ? turn(
+              sessionID,
+              id,
+              childCreated(child, sessionID, "Child"),
+              childCreated(first, child, "First"),
+              childCreated(second, child, "Second"),
+            )
+          : turn(sessionID, id),
+      permission: (request, signal) => (request.sessionId === child ? untilWithdrawn(request, signal) : allowOnce()),
+      elicitation: () => ({ action: "accept", content: { q0: "Bun" } }),
+    })
+    const root = acp.sessionId
+    await acp.prompt(root, "launch")
+    const pause = acp.pauseSubscription(acp.eventSubscriptions() - 1)
+    acp.server.send(
+      permissionAsked(first, "perm_pending"),
+      question(second, "frm_queued"),
+      permissionAsked(second, "perm_elsewhere"),
+      permissionAsked(second, "perm_queued"),
+    )
+    await pause.entered
+    await openChild(acp, child, root)
+    await acp.prompt(child, "ready")
+    pause.release()
+    await marker(acp, root, "ses_marker_queued")
+    await acp.until(() => acp.permissions.length === 1)
+    expect(acp.permissions[0]).toMatchObject({ sessionId: child, toolCall: { toolCallId: `${first}:perm_pending` } })
+    expect(acp.elicitations).toEqual([])
+    acp.server.send(
+      ephemeralEvent("permission.replied", { sessionID: second, requestID: "perm_elsewhere", reply: "once" }),
+    )
+    await marker(acp, child, "ses_marker_settled", 2)
+
+    await acp.request("session/close", { sessionId: child })
+    acp.server.send(permissionAsked(second, "perm_after"))
+    await acp.until(() => acp.server.replies.some((reply) => reply.requestID === "perm_after"))
+    expect(cancelRequests(acp)).toHaveLength(1)
+    expect(acp.server.requests.filter((request) => request.path.endsWith("/reply"))).toMatchObject([
+      { path: `/api/session/${first}/permission/perm_pending/reply`, body: { decision: "reject" } },
+      { path: `/api/session/${second}/form/frm_queued/reply`, body: { answer: { q0: "Bun" } } },
+      { path: `/api/session/${second}/permission/perm_queued/reply`, body: { decision: "once" } },
+      { path: `/api/session/${second}/permission/perm_after/reply`, body: { decision: "once" } },
+    ])
+    expect(acp.permissions.slice(1)).toMatchObject([
+      { sessionId: root, toolCall: { toolCallId: `${second}:perm_queued` } },
+      { sessionId: root, toolCall: { toolCallId: `${second}:perm_after` } },
+    ])
+    expect(acp.elicitations).toMatchObject([{ sessionId: root, message: "Second: Questions" }])
+    expect(acp.server.cancelledForms).toEqual([])
+  })
+
   test("hands child-root asks across a reused background subscription and withdraws them from another client", async () => {
     const grand = "ses_grand_reuse"
     await using acp = await startSession({

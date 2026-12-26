@@ -51,6 +51,7 @@ export const CancelDrainTimeout = Context.Reference<Duration.Input>("@opencode/c
 
 type Ask = {
   readonly sessionID: string
+  readonly request: AskRequest
   tool?: string
   promptID?: string
   readonly settled: Deferred.Deferred<void>
@@ -491,6 +492,7 @@ export const make = Effect.fnUntraced(function* (input: {
       const root = sessionID === turn.ctx.sessionID && (!source || tool !== undefined)
       const pending: Ask = {
         sessionID,
+        request: ask,
         tool,
         promptID: root ? turn.ctx.start?.id : undefined,
         settled,
@@ -565,11 +567,20 @@ export const make = Effect.fnUntraced(function* (input: {
     listeners.add(listener)
     yield* Scope.addFinalizer(
       subscriptionScope,
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        const turn = listener.activeTurn
         listener.closed = true
         listener.activeTurn = undefined
         listeners.delete(listener)
         nextPruneAt = REGISTRY_LIMIT
+        if (!turn || scope.state._tag === "Closed") return
+        // The worker finalizes first and removes its current ask. Withdrawals also remove their entries.
+        // Offer the remaining queue to the closest live listener, including more distant ancestors.
+        for (const [id, pending] of turn.subscription.asks) {
+          if (pending.sessionID === listener.id || !registry.get(pending.sessionID)?.active) continue
+          seen.delete(`${pending.sessionID}:${id}`)
+          yield* routeAsk(turn, pending.request, Infinity)
+        }
       }),
     )
     const events = yield* Queue.unbounded<Event, unknown>()
@@ -634,7 +645,7 @@ export const make = Effect.fnUntraced(function* (input: {
         const result = yield* candidate.listener.claimAsk(ask)
         if (result !== "rejected") return
       }
-      yield* source.claimAsk(ask)
+      if (!source.closed) yield* source.claimAsk(ask)
     })
 
   const interpret = (turn: Turn, output: ACPTranslate.Output) => {
