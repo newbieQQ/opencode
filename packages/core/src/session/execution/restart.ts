@@ -1072,9 +1072,8 @@ export const layer = (options?: Options) =>
         }
 
         if (yield* execution.isActive(recovery.childSessionID)) return "none" as const
-        // An unclaimed running subagent row is a held child whose turn already settled and released
-        // its execution claim. Refuse to guess when its persisted terminal cannot be attributed to
-        // this turn; otherwise re-report the observed outcome (or rehydrate a succeeded held turn).
+        // A running job can predate its first claim or outlive a settled execution. Only replay a
+        // terminal that can be attributed to this job.
         if (!suspendedClaims.has(recovery.childSessionID)) {
           const range = { sessionID: recovery.childSessionID, afterSeq: recovery.afterSeq }
           const terminal = yield* store.lastIdleAfter(range).pipe(Effect.result)
@@ -1125,6 +1124,16 @@ export const layer = (options?: Options) =>
             })
             return "unknown" as const
           }
+          // SubagentTool admits the prompt without a wake, then persists the job before Execution.Started.
+          // With no cursor or execution history, that prompt still needs its first, fresh drain.
+          if (
+            idle === undefined &&
+            child.outcome === undefined &&
+            child.time.busy === undefined &&
+            child.time.idle === undefined &&
+            (yield* SessionInbox.listPromotable(db, [child.id])).some((item) => item.type === "user")
+          )
+            return "resume" as const
           if (
             idle !== undefined &&
             child.outcome === "failed" &&
@@ -1702,7 +1711,7 @@ export const layer = (options?: Options) =>
               Effect.fnUntraced(function* ({ background, recovery }) {
                 yield* SubagentJob.start(jobs, execution, recovery, {
                   notificationID: background.notificationID,
-                  continued: true,
+                  continued: suspendedClaims.has(recovery.childSessionID),
                   stopTree,
                 })
                 unaccounted.delete(recovery.childSessionID)

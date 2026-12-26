@@ -373,6 +373,10 @@ export const attach = Effect.fnUntraced(function* (input: AttachInput) {
   if (ids.has(input.info.id)) return undefined
   ids.add(input.info.id)
   if ((yield* input.jobs.get(input.info.id)) !== undefined) return undefined
+  // The original watcher may have admitted its result and deleted the job before Tool.Success.
+  // Finish the release after the call settles, without recreating the job or sending a second notice.
+  if (input.notificationID === undefined && (yield* input.jobs.hasShellNotice(input.sessionID, input.info.id)))
+    return input.shell.release(input.info.id).pipe(Effect.ignore)
   const { job, settled } = yield* startJob(input.jobs, input.shell, { ...input, background: true }).pipe(
     Effect.tapCause(() => Effect.sync(() => ids.delete(input.info.id))),
   )

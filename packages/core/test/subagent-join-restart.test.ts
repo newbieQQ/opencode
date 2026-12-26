@@ -187,6 +187,115 @@ describe("held subagent restart recovery", () => {
       )
     })
 
+  it.effect("starts a subagent once when its first prompt and job survived a crash before the first claim", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const inbox = yield* SessionInbox.Service
+      const store = yield* SessionStore.Service
+      const parent = sessionID("ses_restart_first_parent")
+      const child = sessionID("ses_restart_first_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore" })
+      // SubagentTool admits the prompt without waking the child. Job.start persists its row before forking the run.
+      const prompt = yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID: child,
+        item: { type: "user", payload: { text: "Inspect the project" }, delivery: "steer" },
+      })
+      const job = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const jobs = yield* Job.make
+          return yield* jobs.start({
+            id: child,
+            type: "subagent",
+            background: true,
+            recovery: {
+              kind: "subagent",
+              parentSessionID: parent,
+              childSessionID: child,
+              agent: "explore",
+              description: "Inspect",
+            },
+            run: Effect.never,
+          })
+        }),
+      )
+      expect(yield* jobRows(database, child)).toMatchObject([{ notification_id: job.notificationID, status: "running" }])
+      expect(yield* SessionDoorbell.peek(database.db, child)).toBe(false)
+      expect(yield* claimValue(database, child)).toBeNull()
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const drains: SessionID[] = []
+      const context = yield* buildRestart(
+        scope,
+        (input) =>
+          Effect.gen(function* () {
+            if (input.sessionID !== child) return
+            expect(input.at?._tag).toBe("Fresh")
+            const seq = yield* Bus.latestSequence(database.db, child)
+            yield* seedAssistant(database, child, seq + 1, "Inspection complete")
+          }),
+        drains,
+      )
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* execution.awaitIdle(child)
+      yield* execution.awaitIdle(parent)
+      yield* restart.resumeSuspendedSessions
+
+      expect(drains).toEqual([child, parent])
+      expect(yield* store.messages({ sessionID: child, type: "user" })).toMatchObject([{ id: prompt.id }])
+      expect(yield* store.messages({ sessionID: child, type: "synthetic" })).toEqual([])
+      const reports = yield* store.messages({ sessionID: parent, type: "synthetic" })
+      expect(reports).toHaveLength(1)
+      expect(reports[0]).toMatchObject({
+        id: job.notificationID,
+        text: expect.stringContaining("Inspection complete"),
+        metadata: { state: "completed" },
+      })
+      expect(yield* jobRows(database, child)).toEqual([])
+      expect(yield* claimValue(database, child)).toBeNull()
+    }),
+  )
+
+  it.effect("does not treat a cursorless subagent with an unresolved terminal and pending input as new", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const inbox = yield* SessionInbox.Service
+      const parent = sessionID("ses_restart_unresolved_parent")
+      const child = sessionID("ses_restart_unresolved_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+      yield* seedIdle(database, child, 1, "failed")
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID: child,
+        item: { type: "user", payload: { text: "Later work" }, delivery: "queue" },
+      })
+      const notificationID = SessionMessage.ID.create()
+      yield* seedSubagentRow(database, {
+        parent,
+        child,
+        notificationID,
+        status: "running",
+        description: "Unresolved",
+        timeCreated: 2,
+      })
+
+      const drains: SessionID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(scope, () => Effect.void, drains)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(child)
+      expect(drains).toEqual([])
+      expect(yield* inbox.list(child)).toHaveLength(1)
+      expect(yield* jobRows(database, child)).toMatchObject([{ notification_id: notificationID, status: "running" }])
+    }),
+  )
+
   it.effect("rehydrates an unclaimed held subagent with its notificationID and reports once", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

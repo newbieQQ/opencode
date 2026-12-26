@@ -1,6 +1,6 @@
 export * as Job from "./job.js"
 
-import { asc, eq, or } from "drizzle-orm"
+import { asc, eq, or, sql } from "drizzle-orm"
 import {
   Array,
   Cause,
@@ -26,6 +26,7 @@ import { type Recovery, RecoverySchema } from "./job/recovery.js"
 import { JobTable } from "./job/sql.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
+import { SessionInboxTable, SessionMessageTable } from "./session/sql.js"
 
 export type { Recovery }
 
@@ -206,6 +207,8 @@ export interface Interface {
   /** With `quiet`, like a quiet `cancel` for each job: none of them sends a notice. */
   readonly cancelSession: (sessionID: SessionSchema.ID, options?: { readonly quiet?: boolean }) => Effect.Effect<Info[]>
   readonly pendingBackground: Effect.Effect<readonly Background[]>
+  /** Whether the session already received this command's result, even after its job was acknowledged. */
+  readonly hasShellNotice: (sessionID: SessionSchema.ID, shellID: string) => Effect.Effect<boolean>
   readonly runningBackground: Effect.Effect<readonly Recovery[]>
   /** Backgrounded jobs whose completion notification has not been acknowledged yet. */
   readonly unacknowledgedBackground: Effect.Effect<readonly UnacknowledgedBackground[]>
@@ -802,6 +805,25 @@ export const make = Effect.gen(function* () {
     )
   }).pipe(Effect.withSpan("Job.pendingBackground"))
 
+  const hasShellNotice: Interface["hasShellNotice"] = Effect.fn("Job.hasShellNotice")(function* (sessionID, shellID) {
+    // Promotion moves the notice from the inbox into history in one transaction. Read both in one snapshot.
+    const notice = yield* db
+      .get(sql`
+        SELECT 1 FROM ${SessionInboxTable}
+        WHERE session_id = ${sessionID} AND type = 'synthetic'
+          AND json_extract(payload, '$.metadata.source') = 'shell'
+          AND json_extract(payload, '$.metadata.shellID') = ${shellID}
+        UNION ALL
+        SELECT 1 FROM ${SessionMessageTable}
+        WHERE session_id = ${sessionID} AND type = 'synthetic'
+          AND json_extract(data, '$.metadata.source') = 'shell'
+          AND json_extract(data, '$.metadata.shellID') = ${shellID}
+        LIMIT 1
+      `)
+      .pipe(Effect.orDie)
+    return notice !== undefined
+  })
+
   const runningBackground: Interface["runningBackground"] = SynchronizedRef.get(state.jobs).pipe(
     Effect.map((jobs) =>
       [...jobs.values()].flatMap((job) =>
@@ -995,6 +1017,7 @@ export const make = Effect.gen(function* () {
     cancel,
     cancelSession,
     pendingBackground,
+    hasShellNotice,
     runningBackground,
     unacknowledgedBackground,
     backgroundJobs: JobList.read(db, state.jobs),
