@@ -129,7 +129,7 @@ impl App {
         }
         if let Source::Live { requests: Some(r), .. } = &*self.source {
             for id in prep.verify {
-                r.send(Request::Lookup(id)).ok();
+                r.send(Request::Lookup(id, self.deleted_sessions.generation())).ok();
             }
         }
         self.note_tab_titles();
@@ -474,7 +474,7 @@ impl App {
         if matches!(effect, Effect::Fetch)
             && let Source::Live { requests: Some(r), .. } = &*self.source
         {
-            r.send(Request::Sessions { epoch: 0 }).ok();
+            r.send(Request::Sessions { epoch: 0, del_gen: self.deleted_sessions.generation() }).ok();
         }
         if due.is_none()
             && self

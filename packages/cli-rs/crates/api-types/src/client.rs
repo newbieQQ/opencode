@@ -591,6 +591,17 @@ pub fn experimental_session_wait(input: &ExperimentalSessionWaitInput) -> Call<(
     call
 }
 
+/// `POST /api/experimental/session/:sessionID/take-back` (`takeBack`)
+pub fn experimental_session_take_back(
+    input: &ExperimentalSessionTakeBackInput,
+) -> Call<ExperimentalSessionTakeBackOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Json, 200, &[400, 401, 404]);
+    call.path = format!("/api/experimental/session/{}/take-back", call.param(&input.session_id));
+    call.object();
+    call.field("messageID", &input.message_id);
+    call
+}
+
 /// `GET /api/experimental/session/:sessionID/context/usage` (`contextUsage`)
 pub fn experimental_session_context_usage(
     input: &ExperimentalSessionContextUsageInput,
@@ -2888,6 +2899,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.session.wait" => Some((|| {
             Ok(experimental_session_wait(&ExperimentalSessionWaitInput { session_id: field(input, "sessionID")? })
                 .cast())
+        })()),
+        "experimental.session.takeBack" => Some((|| {
+            Ok(experimental_session_take_back(&ExperimentalSessionTakeBackInput {
+                session_id: field(input, "sessionID")?,
+                message_id: field(input, "messageID")?,
+            })
+            .cast())
         })()),
         "experimental.session.contextUsage" => Some((|| {
             Ok(experimental_session_context_usage(&ExperimentalSessionContextUsageInput {

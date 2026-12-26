@@ -448,6 +448,9 @@ impl RestoreHost for App {
     fn session_title(&self, id: &str) -> Option<&str> { self.sessions.iter().find(|s| s.id == id).map(|s| &*s.title) }
     fn session_updated(&self, id: &str) -> Option<i64> { self.session(id).map(|s| s.updated) }
     fn transcript_version(&self, id: &str) -> Option<u64> { self.has_transcript(id).then(|| self.own_transcript_version(id)) }
+    fn session_deleted(&self, server: &ServerKey, id: &str) -> bool {
+        self.deleted_sessions.contains(id) && crate::servers::runtime::same_peer_key(server, self.checkout.active_untracked())
+    }
     fn has_transcript_on(&self, server: &ServerKey, id: &str) -> bool {
         use crate::servers::runtime::same_peer_key;
         if same_peer_key(server, self.checkout.active_untracked()) { return self.has_transcript(id); }

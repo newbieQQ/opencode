@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use opencode_api::generated::SessionID;
+use opencode_api::memory;
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
 use opencode_tui::dialogs::settings;
 use opencode_tui::{Deps, Route};
@@ -704,108 +705,207 @@ fn history_file_is_shared_with_typescript() {
     assert_eq!(again.textarea().text(), "second \"quoted\" ünïcode");
 }
 
+const INTERRUPT: &str = "/api/session/ses_interrupt_undo/interrupt";
+const WAIT_FOR_IDLE: &str = "/api/experimental/session/ses_interrupt_undo/wait";
+const TAKE_BACK: &str = "/api/experimental/session/ses_interrupt_undo/take-back";
+
 fn interrupt_undo_harness(
     content: Value,
     pending: Value,
     interrupted: bool,
-) -> (Harness, support::Log, opencode_util::temp::TempDir) {
+    mut routes: Vec<memory::Route>,
+) -> (Harness, memory::Memory, opencode_util::temp::TempDir) {
+    use memory::Route;
+
     let dir = support::DIRECTORY;
     let id = "ses_interrupt_undo";
-    let ask = json!({ "type": "user", "id": "msg_ask", "text": "Reword this prompt", "time": { "created": 1 } });
+    let ask = support::user("msg_ask", 1, "Reword this prompt");
     let reply = json!({
         "type": "assistant", "id": "msg_reply", "agent": "build",
         "model": { "providerID": "p", "id": "m" }, "time": { "created": 2 }, "content": content,
     });
     let session = support::session(id, "Interrupt undo");
-    let fake = support::Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
-        ("GET", "/api/location") => (200, support::location(dir)),
-        ("GET", "/api/session") => (200, json!({ "data": [session], "cursor": {} })),
-        ("GET", "/api/session/active") => (200, json!({ "data": { "ses_interrupt_undo": { "type": "running" } } })),
-        ("GET", p) if p == format!("/api/session/{id}") => (200, json!({ "data": session })),
-        ("GET", p) if p == format!("/api/session/{id}/inbox") => (200, json!({ "data": pending })),
-        ("GET", p) if p == format!("/api/session/{id}/message") => (200, json!({ "data": [reply, ask], "cursor": {} })),
-        ("POST", p) if p == format!("/api/session/{id}/interrupt") => (200, json!({ "interrupted": interrupted })),
-        ("POST", p) if p == format!("/api/experimental/session/{id}/wait") => (204, Value::Null),
-        ("POST", p) if p == format!("/api/session/{id}/revert/stage") => {
-            (200, json!({ "data": { "messageID": seen.body["messageID"] } }))
-        }
-        ("POST", p) if p == format!("/api/session/{id}/revert/commit") => (204, Value::Null),
-        _ => support::base(seen, dir),
-    });
-    let log = fake.log();
+    let base = format!("/api/session/{id}");
+    routes.extend([
+        Route::json("GET", "/api/location", 200, &support::location(dir)),
+        Route::json("GET", "/api/session", 200, &json!({ "data": [session], "cursor": {} })),
+        Route::json("GET", "/api/session/active", 200, &json!({ "data": { (id): { "type": "running" } } })),
+        Route::json("GET", &base, 200, &json!({ "data": session })),
+        Route::json("GET", &format!("{base}/inbox"), 200, &json!({ "data": pending })),
+        Route::json("GET", &format!("{base}/message"), 200, &json!({ "data": [reply, ask], "cursor": {} })),
+        Route::json("POST", INTERRUPT, 200, &json!({ "interrupted": interrupted })),
+        Route::body("POST", WAIT_FOR_IDLE, 204, None, vec![]),
+        Route::json("POST", TAKE_BACK, 200, &json!({ "taken": true })),
+    ]);
+    let log = memory::Memory::new(routes);
     let home = opencode_util::temp::tempdir().unwrap();
     let deps = Deps {
         directory: dir.into(),
         roots: support::roots(support::home_paths(home.path()), "test"),
         route: support::session_route(id),
-        ..support::deps(Arc::new(fake))
+        config: support::config(support::still()),
+        ..support::deps(Arc::new(log.clone()))
     };
     let h = support::mount(100, 30, deps);
     h.tui.data.set_status(&SessionID(id.into()), opencode_store::SessionStatus::Running);
-    assert!(
-        h.app.wait_until(WAIT, || {
-            let screen = h.app.text();
-            screen.contains("Reword this prompt") && screen.contains("esc interrupt")
-        }),
-        "screen:\n{}",
-        h.app.text()
-    );
+    h.wait_for_all(&["Reword this prompt", "esc interrupt"]);
     (h, log, home)
 }
 
-fn interrupt_calls(log: &support::Log) -> Vec<(String, Value)> {
-    log.lock()
-        .unwrap()
-        .iter()
+fn interrupt_calls(log: &memory::Memory) -> Vec<(String, Value)> {
+    log.requests()
+        .into_iter()
         .filter(|seen| {
-            seen.method == "POST"
+            seen.method != "GET"
                 && (seen.path.starts_with("/api/session/") || seen.path.starts_with("/api/experimental/session/"))
         })
-        .map(|seen| (format!("{} {}", seen.method, seen.path), seen.body.clone()))
+        .map(|seen| (format!("{} {}", seen.method, seen.path), seen.body.unwrap_or_default()))
         .collect()
+}
+
+fn press_interrupt(h: &Harness) {
+    h.app.press("escape");
+    h.wait_for("again to interrupt");
+    h.app.press("escape");
+}
+
+fn settle_interrupt(h: &Harness) {
+    let tasks = h.app.runtime().metrics();
+    h.wait("interrupt and its UI callbacks", || {
+        if tasks.num_alive_tasks() != 0 {
+            return false;
+        }
+        h.app.render();
+        tasks.num_alive_tasks() == 0 && !h.app.needs_frame()
+    });
 }
 
 #[test]
 fn interrupting_before_the_model_answers_takes_the_prompt_back() {
     let (h, log, _home) =
-        interrupt_undo_harness(json!([{ "type": "reasoning", "text": "Thinking it over" }]), json!([]), true);
-    h.app.press("escape");
-    h.wait_for("again to interrupt");
-    h.app.press("escape");
-    assert!(
-        h.app.wait_until(WAIT, || interrupt_calls(&log).len() == 4
-            && h.app.text().matches("Reword this prompt").count() == 2),
-        "calls={:?}\n{}",
-        interrupt_calls(&log),
-        h.app.text()
-    );
-    let id = "ses_interrupt_undo";
+        interrupt_undo_harness(json!([{ "type": "reasoning", "text": "Thinking it over" }]), json!([]), true, vec![]);
+    press_interrupt(&h);
+    settle_interrupt(&h);
     assert_eq!(
         interrupt_calls(&log),
         vec![
-            (format!("POST /api/session/{id}/interrupt"), Value::Null),
-            (format!("POST /api/experimental/session/{id}/wait"), Value::Null),
-            (format!("POST /api/session/{id}/revert/stage"), json!({ "messageID": "msg_ask", "files": false })),
-            (format!("POST /api/session/{id}/revert/commit"), Value::Null),
+            (format!("POST {INTERRUPT}"), Value::Null),
+            (format!("POST {WAIT_FOR_IDLE}"), Value::Null),
+            (format!("POST {TAKE_BACK}"), json!({ "messageID": "msg_ask" })),
         ]
     );
+    assert_eq!(h.text(), "Reword this prompt");
+}
+
+#[test]
+fn interrupt_never_targets_a_prompt_delivered_while_the_interrupt_is_pending() {
+    let held = memory::Route::json("POST", INTERRUPT, 200, &json!({ "interrupted": true })).held();
+    let (h, log, _home) = interrupt_undo_harness(json!([]), json!([]), true, vec![held]);
+    press_interrupt(&h);
+    h.wait("interrupt request", || !interrupt_calls(&log).is_empty());
+    let id = "ses_interrupt_undo";
+    let ids = json!({ "sessionID": id, "inboxID": "msg_new" });
+    let item = json!({ "item": { "type": "user", "delivery": "steer", "payload": { "text": "New question" } } });
+    h.tui.data.apply(vec![
+        support::event(id, "session.inbox.enqueued", 1, support::merge(ids.clone(), item)),
+        support::event(id, "session.inbox.delivered", 2, ids),
+    ]);
+    h.wait_for("New question");
+    log.release(INTERRUPT);
+    settle_interrupt(&h);
+    assert_eq!(
+        interrupt_calls(&log),
+        [(format!("POST {INTERRUPT}"), Value::Null), (format!("POST {WAIT_FOR_IDLE}"), Value::Null)]
+    );
+    assert_eq!(h.text(), "");
+}
+
+#[test]
+fn interrupt_keeps_a_draft_typed_while_reading_attachments() {
+    let hash = "a".repeat(64);
+    let media = format!("/api/experimental/media/{hash}");
+    let mut ask = support::user("msg_ask", 1, "Reword this prompt");
+    ask["files"] = json!([{
+        "mime": "application/pdf", "source": { "type": "inline" }, "uri": format!("media:{hash}"), "bytes": 2,
+    }]);
+    let routes = vec![
+        memory::Route::json(
+            "GET",
+            "/api/session/ses_interrupt_undo/message",
+            200,
+            &json!({ "data": [ask], "cursor": {} }),
+        ),
+        memory::Route::body("GET", &media, 200, Some("application/pdf"), b"42".to_vec()).held(),
+    ];
+    let (h, log, _home) = interrupt_undo_harness(json!([]), json!([]), true, routes);
+    press_interrupt(&h);
+    h.wait("attachment read", || log.requests().iter().any(|request| request.path == media));
+    h.app.type_text("new draft");
+    log.release(&media);
+    settle_interrupt(&h);
+    assert_eq!(interrupt_calls(&log).len(), 2);
+    assert_eq!(h.text(), "new draft");
+}
+
+#[test]
+fn interrupt_keeps_a_new_draft_and_saves_the_taken_prompt_in_history() {
+    let held = memory::Route::json("POST", TAKE_BACK, 200, &json!({ "taken": true })).held();
+    let (h, log, _home) = interrupt_undo_harness(json!([]), json!([]), true, vec![held]);
+    press_interrupt(&h);
+    h.wait("take-back request", || interrupt_calls(&log).len() >= 3);
+    h.app.type_text("new draft");
+    log.release(TAKE_BACK);
+    settle_interrupt(&h);
+    assert_eq!(h.text(), "new draft");
+    h.app.press("up");
+    h.app.press("up");
+    assert_eq!(h.text(), "Reword this prompt");
+}
+
+#[test]
+fn interrupt_does_not_take_back_into_a_reopened_composer() {
+    let held = memory::Route::body("POST", WAIT_FOR_IDLE, 204, None, vec![]).held();
+    let (h, log, _home) = interrupt_undo_harness(json!([]), json!([]), true, vec![held]);
+    press_interrupt(&h);
+    h.wait("waiting for idle", || interrupt_calls(&log).len() == 2);
+    h.tui.navigate(Route::Home);
+    h.tui.navigate(support::session_route("ses_interrupt_undo"));
+    h.wait_for("Reword this prompt");
+    log.release(WAIT_FOR_IDLE);
+    settle_interrupt(&h);
+    assert_eq!(interrupt_calls(&log).len(), 2);
+    assert_eq!(h.text(), "");
+}
+
+#[test]
+fn interrupt_does_not_restore_or_revert_when_take_back_is_declined_or_unavailable() {
+    for (status, reply) in [(200, json!({ "taken": false })), (404, json!({ "message": "take-back failed" }))] {
+        let route = memory::Route::json("POST", TAKE_BACK, status, &reply);
+        let (h, log, _home) = interrupt_undo_harness(json!([]), json!([]), true, vec![route]);
+        press_interrupt(&h);
+        settle_interrupt(&h);
+        let calls = interrupt_calls(&log);
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!(calls[2].0, format!("POST {TAKE_BACK}"));
+        if status == 404 {
+            h.wait_for("take-back failed");
+        }
+        assert_eq!(h.text(), "");
+    }
 }
 
 #[test]
 fn interrupting_after_answer_with_draft_with_pending_or_already_stopping_only_interrupts() {
     let id = "ses_interrupt_undo";
-    let interrupt = format!("POST /api/session/{id}/interrupt");
-    let wait = format!("POST /api/experimental/session/{id}/wait");
+    let interrupt = format!("POST {INTERRUPT}");
+    let wait = format!("POST {WAIT_FOR_IDLE}");
 
     // After the model answered with text: interrupts and waits, does not revert or restore.
     {
         let (h, log, _home) =
-            interrupt_undo_harness(json!([{ "type": "text", "text": "Here you go" }]), json!([]), true);
-        h.app.press("escape");
-        h.wait_for("again to interrupt");
-        h.app.press("escape");
-        assert!(h.app.wait_until(WAIT, || interrupt_calls(&log).len() == 2));
-        h.app.wait_until(Duration::from_millis(100), || false);
+            interrupt_undo_harness(json!([{ "type": "text", "text": "Here you go" }]), json!([]), true, vec![]);
+        press_interrupt(&h);
+        settle_interrupt(&h);
         assert_eq!(
             interrupt_calls(&log).into_iter().map(|(k, _)| k).collect::<Vec<_>>(),
             vec![interrupt.clone(), wait.clone()]
@@ -815,14 +915,11 @@ fn interrupting_after_answer_with_draft_with_pending_or_already_stopping_only_in
 
     // With a draft in the composer: only interrupts.
     {
-        let (h, log, _home) = interrupt_undo_harness(json!([]), json!([]), true);
+        let (h, log, _home) = interrupt_undo_harness(json!([]), json!([]), true, vec![]);
         h.app.type_text("something else");
         h.wait_for("something else");
-        h.app.press("escape");
-        h.wait_for("again to interrupt");
-        h.app.press("escape");
-        assert!(h.app.wait_until(WAIT, || interrupt_calls(&log).len() == 1));
-        h.app.wait_until(Duration::from_millis(100), || false);
+        press_interrupt(&h);
+        settle_interrupt(&h);
         assert_eq!(interrupt_calls(&log).into_iter().map(|(k, _)| k).collect::<Vec<_>>(), vec![interrupt.clone()]);
         assert_eq!(h.app.text().matches("Reword this prompt").count(), 1);
     }
@@ -833,24 +930,19 @@ fn interrupting_after_answer_with_draft_with_pending_or_already_stopping_only_in
             "id": "msg_next", "sessionID": id, "time": { "created": 3 }, "type": "user",
             "delivery": "queue", "payload": { "text": "follow up" },
         }]);
-        let (h, log, _home) = interrupt_undo_harness(json!([]), pending, true);
-        h.app.press("escape");
-        h.wait_for("again to interrupt");
-        h.app.press("escape");
-        assert!(h.app.wait_until(WAIT, || interrupt_calls(&log).len() == 1));
-        h.app.wait_until(Duration::from_millis(100), || false);
+        let (h, log, _home) = interrupt_undo_harness(json!([]), pending, true, vec![]);
+        h.wait("pending prompt", || h.tui.data.read(|state| !state.pending(id).is_empty()));
+        press_interrupt(&h);
+        settle_interrupt(&h);
         assert_eq!(interrupt_calls(&log).into_iter().map(|(k, _)| k).collect::<Vec<_>>(), vec![interrupt.clone()]);
         assert_eq!(h.app.text().matches("Reword this prompt").count(), 1);
     }
 
     // Repeated press when execution is already stopping (`interrupted: false`): only interrupts.
     {
-        let (h, log, _home) = interrupt_undo_harness(json!([]), json!([]), false);
-        h.app.press("escape");
-        h.wait_for("again to interrupt");
-        h.app.press("escape");
-        assert!(h.app.wait_until(WAIT, || interrupt_calls(&log).len() == 1));
-        h.app.wait_until(Duration::from_millis(100), || false);
+        let (h, log, _home) = interrupt_undo_harness(json!([]), json!([]), false, vec![]);
+        press_interrupt(&h);
+        settle_interrupt(&h);
         assert_eq!(interrupt_calls(&log).into_iter().map(|(k, _)| k).collect::<Vec<_>>(), vec![interrupt]);
         assert_eq!(h.app.text().matches("Reword this prompt").count(), 1);
     }

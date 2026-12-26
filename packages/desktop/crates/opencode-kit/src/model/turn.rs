@@ -710,7 +710,9 @@ impl TranscriptIndex {
 
 impl super::Transcript {
     /// Owned heap bytes held by this transcript's incremental sidecar index.
-    pub fn index_bytes(&self) -> usize { self.index.heap_bytes() }
+    pub fn index_bytes(&self) -> usize {
+        self.index.heap_bytes().saturating_add(self.deliveries.as_ref().map_or(0, |d| d.heap_bytes()))
+    }
     /// Total estimated heap bytes retained by this transcript (hot messages, sidecar indices,
     /// streaming append proofs, and cold chunks).
     pub fn heap_bytes(&self) -> usize {

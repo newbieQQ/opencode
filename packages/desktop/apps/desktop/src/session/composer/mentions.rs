@@ -79,7 +79,7 @@ pub mod refs {
                 same,
             );
             if asked && let Source::Live { requests: Some(r), .. } = &*app.source {
-                r.send(Request::Lookup(id.to_owned())).ok();
+                r.send(Request::Lookup(id.to_owned(), app.deleted_sessions.generation())).ok();
             }
             return None;
         };
@@ -514,6 +514,7 @@ impl MentionsHost for App {
     }
 
     fn push_session_info(&mut self, info: SessionInfo) { self.sessions.push(info); }
+    fn deletion_generation(&self) -> u64 { self.deleted_sessions.generation() }
     fn fetch_session_info(&self, id: &str) { self.fetch_info(id); }
     fn open_session(&mut self, id: &str, tx: &mut Tx) { self.open(id, tx); }
 

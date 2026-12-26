@@ -360,14 +360,32 @@ const READ_OUTBOX_ROW_SQL: &str = concat!(
 const READ_OUTBOX_SERVER_SQL: &str = concat!(
     "SELECT ",
     outbox_columns!(),
-    " FROM outbox WHERE server = ?1 ORDER BY seq"
+    " FROM outbox WHERE server = ?1 ORDER BY seq, id"
 );
 
 const READ_OUTBOX_ALL_SQL: &str = concat!(
     "SELECT ",
     outbox_columns!(),
-    " FROM outbox ORDER BY server, seq"
+    " FROM outbox ORDER BY server, seq, id"
 );
+
+/// Called under BEGIN IMMEDIATE. Concurrent writers can propose the same millisecond or
+/// queue-first midpoint. Use the next free slot, excluding the row being repositioned, and
+/// keep the in-memory write identical to the committed row. Imports retain their original keys.
+pub(crate) fn allocate_outbox_seq(conn: &Connection, row: &mut OutboxRow) -> rusqlite::Result<()> {
+    let mut slots = conn.prepare_cached(
+        "SELECT seq FROM outbox WHERE server = ?1 AND id <> ?2 AND seq >= ?3 ORDER BY seq",
+    )?;
+    let mut occupied = slots.query(params![row.server, row.id, row.seq])?;
+    while let Some(next) = occupied.next()? {
+        let seq: i64 = next.get(0)?;
+        if seq > row.seq { break; }
+        if seq == row.seq {
+            row.seq = seq.checked_add(1).ok_or(rusqlite::Error::IntegralValueOutOfRange(0, seq))?;
+        }
+    }
+    Ok(())
+}
 
 /// `upsert`: replace an existing row (a state change); otherwise keep it (the importer).
 pub fn put_outbox(conn: &Connection, row: &OutboxRow, now_ms: i64, upsert: bool) -> rusqlite::Result<bool> {

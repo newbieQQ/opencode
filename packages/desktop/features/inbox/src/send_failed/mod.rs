@@ -99,6 +99,8 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     fn is_session_here(&self, session: &str) -> bool;
     /// Whether this window holds an active pending start for `session` (`Starts::has`).
     fn is_session_starting(&self, _session: &str) -> bool { false }
+    /// Whether `session` was deleted on its server (tombstoned until recreated).
+    fn is_session_deleted(&self, _session: &str) -> bool { false }
 
     /// Active composer text editor.
     fn composer(&self) -> &TextEdit;
@@ -139,9 +141,9 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     /// Whether `session`'s queue state machine has a rewrite/mutation in flight; while true,
     /// [`pump_outbox`] waits so new admissions cannot race with an active `rewrite_queue`.
     fn is_queue_busy(&self, _session: &str) -> bool { false }
-    /// Notified when a queue-first prompt (`Alt+Enter`, `#63109`) is admitted after `after`
-    /// anchors; `force` is true when `session`'s inbox has not yet been synced from the server.
-    fn on_admitted_first(&mut self, _session: &str, _id: &str, _after: Vec<String>, _force: bool) {}
+    /// Move an admitted queue-first prompt after its anchors. Force a fresh server
+    /// listing when the local inbox may be missing another writer's admissions.
+    fn on_admitted_first(&mut self, _session: &str, _first: crate::queue::machine::First, _force: bool) {}
 }
 
 /// A prompt's phase without its data, as the timeline asks about it.
@@ -239,7 +241,7 @@ pub struct Log {
 impl Log {
     /// A journaled prompt is still on its way: the outbox keeps pumping.
     pub fn waiting_for_link(&self) -> bool {
-        self.sent.iter().any(|s| s.journaled && matches!(s.phase, Phase::Sending { .. } | Phase::Waiting { .. } | Phase::Unconfirmed { .. }))
+        self.store.retry_server().is_some() || self.sent.iter().any(|s| s.journaled && matches!(s.phase, Phase::Sending { .. } | Phase::Waiting { .. } | Phase::Unconfirmed { .. }))
     }
 
     /// Non-mutating O(1) tri-state readiness probe for parked server halves (`inbox.sends` +
@@ -253,7 +255,7 @@ impl Log {
         {
             return OutboxReadiness::ReadyNow;
         }
-        if self.sent.is_empty() {
+        if self.sent.is_empty() && self.store.retry_server().is_none() {
             return OutboxReadiness::Idle;
         }
         if self.slow_writes(now) {
@@ -300,7 +302,7 @@ impl Log {
     pub fn note(&mut self, s: Sent) {
         self.sent.retain(|x| x.id != s.id);
         self.sent.push(s);
-        self.sent.sort_by_key(|x| x.seq);
+        self.sent.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
         if self.sent.len() > KEEP {
             // Never discard words the user still needs to recover.
             if let Some(i) = self.sent.iter().position(|x| x.phase == Phase::Accepted) {
@@ -718,16 +720,17 @@ pub fn admitted_send(host: &mut dyn SendFailedHost, id: &str) -> bool {
         // but cannot put it back in the inbox or start a queue-first reorder.
         return accept_send(host, id);
     }
-    let first_op = durable
-        .and_then(|s| s.operation.first_after().map(|after| (s.session.clone(), after.to_vec())));
-    let synced = first_op.as_ref().is_some_and(|(session, _)| host.inboxes().get(session).is_some_and(|i| i.synced));
-    if let Some(s) = host.unsent().durable(id).filter(|s| s.inbox).cloned() {
+    let first_op = durable.and_then(|s| s.operation.first_after().map(|after| (s.session.clone(), after.to_vec())));
+    if let Some(s) = host.unsent().durable(id).filter(|s| s.inbox && !host.is_session_deleted(&s.session)).cloned() {
         move_to_inbox(host, &s, true);
     }
+    let Some((session, after)) = first_op else { return accept_send(host, id) };
+    let first = crate::queue::machine::First::new(id.to_owned(), after);
+    #[cfg(target_arch = "wasm32")]
+    let first = store::hold_first(host, first);
     let changed = accept_send(host, id);
-    if let Some((session, after)) = first_op {
-        host.on_admitted_first(&session, id, after, !synced);
-    }
+    let force = cfg!(target_arch = "wasm32") || !host.inboxes().get(&session).is_some_and(|i| i.synced);
+    host.on_admitted_first(&session, first, force);
     changed
 }
 

@@ -95,6 +95,8 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionTakeBackInput,
+  ExperimentalSessionTakeBackOutput,
   ExperimentalSessionContextUsageInput,
   ExperimentalSessionContextUsageOutput,
   ExperimentalSessionContextRawInput,
@@ -1202,6 +1204,18 @@ export function make(options: ClientOptions) {
               successStatus: 204,
               declaredStatuses: [400, 401, 404, 503],
               empty: true,
+            },
+            requestOptions,
+          ),
+        takeBack: (input: ExperimentalSessionTakeBackInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionTakeBackOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/take-back`,
+              body: { messageID: input["messageID"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
             },
             requestOptions,
           ),

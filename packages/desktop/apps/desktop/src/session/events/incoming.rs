@@ -11,7 +11,7 @@ use rune::{Tracked, Tx};
 use crate::{App, Route, attachments, fork, permission, reconnect, status_toast, stop};
 
 mod batch;
-mod deleted;
+pub(crate) mod deleted;
 mod resync;
 
 #[cfg(feature = "perf-monitor")]
@@ -21,6 +21,7 @@ pub(crate) use batch::{
     stream_slice_exhausted,
 };
 pub(crate) use resync::{alerts_held, flush_resync_sound, on_focus, on_hidden, on_minimized, on_power, on_visibility};
+pub(super) use resync::forget_pending;
 
 fn has_session_tab(s: &App, server: &opencode_kit::servers::ServerKey, id: &str) -> bool {
     Tracked::untracked(&s.tabs).iter().any(|t| !t.is_draft() && t.server == *server && t.id == id)
@@ -64,7 +65,7 @@ fn is_non_heard(m: &Incoming) -> bool {
     ) || matches!(m, Incoming::DefaultDirectory(_, d) if d.is_empty())
 }
 
-fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_heard_check: &mut bool, tx: &mut Tx) -> bool {
+pub(super) fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_heard_check: &mut bool, tx: &mut Tx) -> bool {
     let mut changed = false;
     let is_status = matches!(h, crate::events::Heard::Message(m) if is_non_heard(m));
     if is_status {
@@ -74,6 +75,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
         *need_heard_check = false;
     }
     changed |= match h {
+        crate::events::Heard::Ignored => false,
         crate::events::Heard::Event(e) => {
             if motion_wanted { s.diag.motion_events.note(&e.ty); }
             let deleted = (e.ty == "session.deleted")
@@ -88,6 +90,12 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
             let reacted = s.react_live(e, tx);
             let (mut moved, mut pruned, mut marked_missing) = (false, false, false);
             if let Some((id, server, ids, _)) = deleted {
+                // A window can know additional descendants through its saved navigation state.
+                let shared = e.done.deleted.len().max(1);
+                if ids.len() > shared {
+                    let (_, work) = s.drop_deleted_data(&ids[shared..]);
+                    for rid in &work.requests { forget_pending(s, rid); }
+                }
                 let id_set: Option<HashSet<&str>> = (ids.len() > 16
                     || (ids.len() > 2 && s.sidebar_inbox.state_untracked().archives.get(&server).is_some_and(|a| a.list.len() > 16)))
                     .then(|| ids.iter().map(String::as_str).collect());
@@ -294,7 +302,8 @@ fn settled(s: &mut App, ticket: Ticket, result: Result<Option<SessionInfo>, open
 pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
     let link_changed = !is_non_heard(&m) && reconnect::heard(s);
     match m {
-        Incoming::Sessions { sessions: list, epoch } => {
+        Incoming::Sessions { sessions: mut list, epoch, del_gen } => {
+            list.retain(|info| s.deleted_sessions.accepts_read(info.id.as_str(), del_gen));
             s.stops.active_sync.sessions_landed();
             reconnect::sync_current_retry_wakes(s, tx);
             let pre_list = resync::snapshot_resident_meta(s);
@@ -313,7 +322,8 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             resync::on_sessions_landed(s, &pre_list, epoch, tx);
             s.reconcile_child_tabs(Some(tx));
         }
-        Incoming::Info(mut info) => {
+        Incoming::Info(mut info, del_gen) => {
+            if !s.deleted_sessions.accepts_read(info.id.as_str(), del_gen) { return link_changed; }
             let sid = info.id.clone();
             let promoted = Tracked::untracked(&s.queue.starts).has(&sid) && s.promote_start(&sid, Some(info.clone()), tx);
             if !promoted && info.busy.is_some() && Tracked::untracked(&s.queue.starts).has_promoted_rollback(&sid) { s.confirm_start_turn(&sid); }
@@ -449,7 +459,9 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 || shown_here
                 || (cost_changed && s.shows_session_usage(&sid));
         }
-        Incoming::Children { parent, sessions } => {
+        Incoming::Children { parent, mut sessions } => {
+            if s.deleted_sessions.contains(&parent) { return link_changed; }
+            sessions.retain(|info| !s.deleted_sessions.contains(info.id.as_str()));
             let changed = crate::shell::navigation::subagents::note(s, &parent, !sessions.is_empty());
             let listed = s.children_listed(sessions);
             if listed {
@@ -458,6 +470,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             return listed || changed || link_changed;
         }
         Incoming::Messages { session, messages } => {
+            if s.deleted_sessions.contains(&session) { return link_changed; }
             s.pages.sync.server_read(&session);
             if s.queue.starts.has(&session) {
                 s.promote_start(&session, None, tx);
@@ -576,6 +589,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         Incoming::WorktreeCreated { project } => s.worktree_updated(&project),
         Incoming::RequestReplied(id) => s.reply_answered(&id, Ok(())),
         Incoming::PromptAccepted { session, id } => {
+            if s.deleted_sessions.contains(&session) { return link_changed; }
             let promoted = Tracked::untracked(&s.queue.starts).has(&session) && s.promote_start(&session, None, tx);
             if Tracked::untracked(&s.queue.starts).has_promoted_rollback(&session) { s.confirm_start_turn(&session); }
             let admitted = promoted | s.prompt_accepted(&session, &id) | s.admitted_send(&id);
@@ -634,6 +648,11 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if s.request_reads.is_stale(&session, directory.as_deref(), epoch) {
                 return false;
             }
+            if s.deleted_sessions.contains(&session) {
+                s.settle_pending(&session, directory.as_deref(), epoch, false, tx);
+                resync::on_pending_landed(s, epoch, tx);
+                return link_changed;
+            }
             let is_not_found = |e: &opencode_kit::wire_error::WireError| {
                 matches!(e.kind, opencode_kit::wire_error::WireKind::Status { status: 404, .. })
             };
@@ -679,6 +698,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                     merged.remove(&sid);
                 }
             }
+            merged.retain(|id| !s.deleted_sessions.contains(id));
             let reconciled: Vec<String> = merged.iter().cloned().collect();
             if Tracked::untracked(&s.queue.starts).has_any_rollback() {
                 for id in &reconciled {
@@ -739,6 +759,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Created(mut info, req_id) => {
             if let Some(changed) = s.created_ack(&mut info, tx) { return changed; }
+            if s.deleted_sessions.contains(info.id.as_str()) { return false; }
             let id = info.id.clone();
             // A command sent from a draft started it: promote its originating draft by `req_id`.
             let open_now = s.promote_created(req_id.as_deref(), &id, &info.directory, tx);

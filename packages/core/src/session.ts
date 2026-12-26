@@ -50,6 +50,7 @@ import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { CodeModeRepl } from "./codemode/repl.js"
 import { SessionEvent } from "./session/event.js"
+import { SessionRevert } from "./session/revert.js"
 import { SessionInbox } from "./session/inbox.js"
 import { InstructionState } from "./session/instruction-state.js"
 import { SessionGenerate } from "./session/generate.js"
@@ -265,6 +266,10 @@ export interface Interface {
     sessionID: SessionSchema.ID,
   ) => Effect.Effect<void, NotFoundError | ClosedError | SessionRunner.RunError>
   readonly interrupt: (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) => Effect.Effect<boolean>
+  readonly takeBack: (
+    sessionID: SessionSchema.ID,
+    messageID: SessionMessage.ID,
+  ) => Effect.Effect<boolean, NotFoundError>
   readonly synthetic: (
     input: Parameters<Session.Handle["synthetic"]>[0] & { sessionID: SessionSchema.ID },
   ) => ReturnType<Session.Handle["synthetic"]>
@@ -596,6 +601,23 @@ const layer = Layer.effect(
       resume: sessions.operations.resume,
       synthetic: (input) => sessions.operations.synthetic(input.sessionID, input),
       interrupt: sessions.operations.interrupt,
+      takeBack: Effect.fn("Session.takeBack")(function* (sessionID, messageID) {
+        // Never expose a staged revert to a concurrent prompt, which would auto-commit it.
+        const guard = Effect.gen(function* () {
+          const session = yield* sessions.operations.get(sessionID)
+          if (
+            session.revert ||
+            (yield* execution.isActive(sessionID)) ||
+            !(yield* SessionRevert.canTakeBack(db, sessionID, messageID))
+          )
+            return yield* new BusyError({ sessionID })
+        })
+        return yield* bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: messageID }, { guard }).pipe(
+          Effect.tap(() => Effect.sync(() => repl.forget(sessionID))),
+          Effect.as(true),
+          Effect.catchTag("Session.BusyError", () => Effect.succeed(false)),
+        )
+      }),
       revert: {
         stage: (input) =>
           sessions.operations.revert.stage(input.sessionID, {

@@ -257,6 +257,84 @@ test("a transcript read clears a prompt whose delivery event was missed", async 
   }
 })
 
+test("a delivered event without a local row re-reads an idle loaded transcript", async () => {
+  let requests = 0
+  const setup = fixture((request) => {
+    const url = new URL(request.url)
+    if (!url.pathname.endsWith("/message")) return Promise.resolve(Response.json({ data: [] }))
+    requests++
+    return Promise.resolve(
+      Response.json({
+        data:
+          requests === 1
+            ? [{ id: "msg_initial", type: "user", text: "Initial", time: { created: 1 } }]
+            : [
+                { id: "msg_initial", type: "user", text: "Initial", time: { created: 1 } },
+                { id: "msg_remote", type: "user", text: "Delivered", time: { created: 3 } },
+              ],
+        cursor: {},
+      }),
+    )
+  })
+  try {
+    await setup.data.session.message.sync(item.sessionID)
+    expect(requests).toBe(1)
+    expect(setup.data.session.message.get(item.sessionID, "msg_remote")).toBeUndefined()
+    setup.emit({
+      id: "evt_delivered_missing",
+      type: "session.inbox.delivered",
+      created: 3,
+      durable: { aggregateID: item.sessionID, seq: 3, version: 1 },
+      data: { sessionID: item.sessionID, inboxID: "msg_remote" },
+    })
+    for (const _ of Array.from({ length: 20 })) await turn()
+    expect(requests).toBe(2)
+    expect(setup.data.session.message.get(item.sessionID, "msg_remote")?.time.created).toBe(3)
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("a delivered event without a local row schedules a re-read after the active transcript read", async () => {
+  let requests = 0
+  const release = Promise.withResolvers<void>()
+  const setup = fixture(async (request) => {
+    const url = new URL(request.url)
+    if (!url.pathname.endsWith("/message")) return Response.json({ data: [] })
+    requests++
+    if (requests === 1) await release.promise
+    return Response.json({
+      data:
+        requests === 1
+          ? [{ id: "msg_initial", type: "user", text: "Initial", time: { created: 1 } }]
+          : [
+              { id: "msg_initial", type: "user", text: "Initial", time: { created: 1 } },
+              { id: "msg_remote", type: "user", text: "Delivered", time: { created: 3 } },
+            ],
+      cursor: {},
+    })
+  })
+  try {
+    const reading = setup.data.session.message.sync(item.sessionID)
+    await turn()
+    setup.emit({
+      id: "evt_delivered_reading",
+      type: "session.inbox.delivered",
+      created: 3,
+      durable: { aggregateID: item.sessionID, seq: 3, version: 1 },
+      data: { sessionID: item.sessionID, inboxID: "msg_remote" },
+    })
+    release.resolve()
+    await reading
+    for (const _ of Array.from({ length: 20 })) await turn()
+    expect(requests).toBe(2)
+    expect(setup.data.session.message.get(item.sessionID, "msg_remote")?.time.created).toBe(3)
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
 test("a transcript read clears an accepted prompt whose events were all missed", async () => {
   const setup = fixture(async (request) => {
     if (request.method === "POST") return Response.json({ data: { id: item.id } })

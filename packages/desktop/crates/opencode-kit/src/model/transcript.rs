@@ -48,6 +48,7 @@ pub struct Transcript {
     pub(super) structural_rev: u64,
     /// Incremental `O(1)` / `O(log T)` index sidecar (auto-resyncs on external direct `messages` edits).
     pub(super) index: super::turn::IndexCell,
+    pub(super) deliveries: Option<Box<order::LiveOrder>>,
 }
 
 static NEXT_TRANSCRIPT_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -305,7 +306,8 @@ impl Transcript {
             return 0;
         }
         self.index.get_mut().ensure_synced(&self.messages, self.structural_rev);
-        let mut changed = if unpacked { 0 } else { usize::MAX };
+        let aligned = self.align_page(&fresh);
+        let mut changed = if unpacked { 0 } else { aligned };
         let (mut cursor, mut pos, mut batch) = (None::<usize>, 0usize, DeferredMerge::default());
         let mut iter = fresh.into_iter();
         while let Some(mut m) = iter.next() {
@@ -416,6 +418,11 @@ impl Transcript {
         let unpacked = self.has_cold() && !mid.is_empty() && self.unpack_to_id(mid) > 0;
         let ordinal = d["ordinal"].as_u64().map(|o| o as usize);
         let hit = self.apply_from_hot(ty, d, now, mid, ordinal);
+        let hit = match ty {
+            "session.step.started" => hit.into_iter().chain(self.order_delivery(mid, d)).min(),
+            "session.prompted" | "session.user.message" => hit.into_iter().chain(self.order_delivery(d["messageID"].as_str().unwrap_or(""), d)).min(),
+            _ => hit,
+        };
         if unpacked { Some(0) } else { hit }
     }
 
@@ -577,7 +584,7 @@ impl Transcript {
                 self.advance_structural_rev();
                 self.index.get_mut().on_meta_only(was_synced, &self.messages, self.structural_rev);
                 let ending = !(ty == "session.execution.interrupted" && d["reason"] == "shutdown");
-                if ending { self.append_proofs.step(AppendEvent::Finish(&self.messages)); }
+                if ending { self.append_proofs.step(AppendEvent::Finish(&self.messages)); self.deliveries = None; }
                 let pushed_idle = ending && self.apply_idle(d, ty == "session.execution.failed");
                 let mut low = pushed_idle.then_some(before);
                 if let Some((idx, a)) = self.last_assistant_mut() {
@@ -663,6 +670,7 @@ impl Transcript {
             }
             "session.revert.committed" => {
                 let to = d["to"].as_str()?;
+                self.deliveries = None;
                 let unpacked = self.has_cold() && self.unpack_to_id_for_revert(to) > 0;
                 // Message IDs do not sort in transcript order, so cut only at the boundary itself;
                 // an unloaded boundary is replaced on the next head read (`opencode#68219`).

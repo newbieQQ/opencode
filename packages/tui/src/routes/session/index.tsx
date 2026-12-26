@@ -512,12 +512,12 @@ export function Session(props: {
       const beforePublish = () => {
         if (route.sessionID === id) pinAbove()
       }
-      await data.session.message.loadMore(id, { beforePublish })
+      await data.session.message.loadMore(id, { beforePublish, retryOnCursorChange: true })
       await completeGroupBoundary({
         rows,
         messages: () => data.session.message.list(id).length,
         more: () => data.session.message.more(id),
-        loadMore: () => data.session.message.loadMore(id, { beforePublish }),
+        loadMore: () => data.session.message.loadMore(id, { beforePublish, retryOnCursorChange: true }),
         active: () => route.sessionID === id,
       })
     },

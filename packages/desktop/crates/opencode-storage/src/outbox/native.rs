@@ -54,7 +54,7 @@ pub(crate) struct WriteCounts {
 
 /// Commits a write inside the caller's transaction. A blob already stored (a draft held the
 /// same image) isn't written again; an update of a row that isn't there is an error.
-pub(crate) fn write(c: &Connection, w: &Written, blobs: &[(String, Arc<[u8]>)], clear: &[(String, u64)], now_ms: i64) -> rusqlite::Result<WriteCounts> {
+pub(crate) fn write(c: &Connection, w: &mut Written, blobs: &[(String, Arc<[u8]>)], clear: &[(String, u64)], now_ms: i64) -> rusqlite::Result<WriteCounts> {
     let mut counts = WriteCounts::default();
     match w {
         Written::Put(row) => {
@@ -74,6 +74,7 @@ pub(crate) fn write(c: &Connection, w: &Written, blobs: &[(String, Arc<[u8]>)], 
                     counts.blob_bytes += data.len();
                 }
             }
+            sql::allocate_outbox_seq(c, row)?;
             if sql::put_outbox(c, row, now_ms, true)? {
                 counts.outbox_bytes = Some(
                     row.server.len()
@@ -93,6 +94,7 @@ pub(crate) fn write(c: &Connection, w: &Written, blobs: &[(String, Arc<[u8]>)], 
             Ok(counts)
         }
         Written::Update { server, id, update } => {
+            let (server, id) = (server.as_str(), id.as_str());
             let n = c
                 .prepare_cached(
                     "UPDATE outbox SET state = ?3, why = ?4, after_check = ?5, restored = ?6, operation_json = ?7, updated_at = ?8 \
@@ -146,6 +148,7 @@ pub(crate) fn adopt(c: &Connection, server: &str, adopt: &[String], now_ms: i64)
         let rows = sql::read_outbox_server(c, name)?;
         for mut row in rows {
             server.clone_into(&mut row.server);
+            sql::allocate_outbox_seq(c, &mut row)?;
             sql::put_outbox(c, &row, now_ms, false)?;
         }
         c.prepare_cached("DELETE FROM outbox WHERE server = ?1")?.execute([name])?;

@@ -63,12 +63,15 @@ impl App {
     /// Reconciles one live `session.*` SSE event against [`Starts`]: rolls back on pre-turn
     /// `session.deleted`, promotes pending starts on first server event, and confirms pre-ack
     /// promoted starts once a server turn or reply arrives.
-    pub(crate) fn note_start_event(&mut self, ty: &str, id: &str, tx: &mut Tx) -> bool {
+    pub(crate) fn note_start_event(&mut self, event: &crate::events::StreamEvent, tx: &mut Tx) -> bool {
+        let id = event.session_id.as_ref();
         if !Tracked::untracked(&self.queue.starts).belongs_to(crate::servers::runtime::active(self), id) {
             return false;
         }
-        if ty == "session.deleted" {
-            return self.start_deleted(id, tx);
+        if event.ty == "session.deleted" {
+            let Some(Effect::Rollback { directory, draft, held, worktree, why }) = self.queue.starts.step(id, Event::Failed).into_iter().next() else { return false };
+            self.roll_back_start(id, directory, draft, held, worktree, why, event.done.deleted_work.as_deref(), tx);
+            return true;
         }
         let mut promoted = false;
         if Tracked::untracked(&self.queue.starts).has(id) {
@@ -304,7 +307,7 @@ impl App {
                 }
                 Action::Failed(message) => {
                     if let Some(Effect::Rollback { directory, draft, held, worktree, .. }) = self.queue.starts.step(&id, Event::Failed).into_iter().next() {
-                        self.roll_back_start(&id, directory, draft, held, worktree, Why::Failed { title: FAILED, message }, tx);
+                        self.roll_back_start(&id, directory, draft, held, worktree, Why::Failed { title: FAILED, message }, None, tx);
                         changed = true;
                     }
                 }
@@ -367,16 +370,6 @@ impl App {
         true
     }
 
-    /// Server emitted `session.deleted`: rolls back any pending or pre-ack promoted start whose
-    /// first turn has not been confirmed yet, and drops any stale awaiting-ack entry.
-    pub(crate) fn start_deleted(&mut self, sid: &str, tx: &mut Tx) -> bool {
-        if !Tracked::untracked(&self.queue.starts).belongs_to(crate::servers::runtime::active(self), sid) {
-            return false;
-        }
-        if !Tracked::untracked(&self.queue.starts).has_pending_or_awaiting(sid) { return false; }
-        self.step_start(sid, Event::Failed, tx)
-    }
-
     /// Handles `Incoming::Created` against [`Starts`]:
     /// - Promotes a still-pending `Start::Creating`.
     /// - Absorbs a trailing create ack for a start already promoted earlier by SSE/snapshot/outbox
@@ -389,12 +382,15 @@ impl App {
         let owner = Tracked::untracked(&self.queue.starts).server_of(&info.id);
         if owner != Some(crate::servers::runtime::active(self)) { return owner.map(|_| false); }
         let id = info.id.to_string();
+        let deleted = self.deleted_sessions.contains(info.id.as_str());
         match self.queue.starts.step(&id, Event::CreateAck).into_iter().next() {
             Some(Effect::Promote) => {
+                if deleted { return Some(false); }
                 self.finish_promote_start(&id, Some(std::mem::take(info)), tx);
                 Some(true)
             }
             Some(Effect::AbsorbCreated) => {
+                if deleted { return Some(false); }
                 let mut info = std::mem::take(info);
                 if let Some(old) = self.session_untracked(&id) {
                     info.updated = info.updated.max(old.updated);
@@ -418,10 +414,10 @@ impl App {
                         info.model.clone_from(&old.model);
                     }
                 }
-                Some(crate::incoming::reply(self, Incoming::Info(info), tx))
+                Some(crate::incoming::reply(self, Incoming::Info(info, 0), tx))
             }
             Some(Effect::CancelCreated) => {
-                if self.session(&id).is_none() {
+                if !deleted && self.session(&id).is_none() {
                     self.sessions.insert(0, std::mem::take(info));
                 }
                 self.write_quiet(Write::Interrupt(id)).ok();
@@ -485,10 +481,10 @@ impl App {
                     self.release_prepared(&held.id, Some(directory));
                 }
                 Effect::Lookup => {
-                    if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Lookup(id.to_owned())).ok(); }
+                    if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Lookup(id.to_owned(), self.deleted_sessions.generation())).ok(); }
                 }
                 Effect::Promote | Effect::AbsorbCreated | Effect::CancelCreated => {}
-                Effect::Rollback { directory, draft, held, worktree, why } => self.roll_back_start(id, directory, draft, held, worktree, why, tx),
+                Effect::Rollback { directory, draft, held, worktree, why } => self.roll_back_start(id, directory, draft, held, worktree, why, None, tx),
             }
         }
     }
@@ -556,7 +552,7 @@ impl App {
         crate::session_state::known(self, id, tx);
         if matches!(&*self.source, Source::Live { requests: Some(_), .. }) {
             if let Source::Live { requests: Some(r), .. } = &*self.source {
-                if !had_info { r.send(Request::Info(id.to_owned())).ok(); }
+                if !had_info { r.send(Request::Info(id.to_owned(), self.deleted_sessions.generation())).ok(); }
                 if !self.pages.has_pool() { r.send(Request::Session(id.to_owned())).ok(); }
             }
             self.send_inbox_request(id);
@@ -589,8 +585,9 @@ impl App {
         match effects.into_iter().next() {
             Some(Effect::Rollback { directory, draft, held, worktree, .. }) => {
                 let held = held.or_else(|| (!prompt.is_empty()).then(|| Held { id: prompt.to_owned() }));
-                let why = Why::Failed { title: FAILED, message: crate::errors::said(self, "", error) };
-                self.roll_back_start(session, directory, draft, held, worktree, why, tx);
+                self.roll_back_start(session, directory, draft, held, worktree, Why::Quiet, None, tx);
+                // Re-parsing a server refusal as a transport error can report a refused connection.
+                crate::status_toast::failed_wire(self, FAILED, error);
                 true
             }
             _ => false,
@@ -600,8 +597,22 @@ impl App {
     /// `tab.rollback`: the session goes and the draft tab comes back, with its words in the
     /// composer. A worktree this start made becomes the draft's folder.
     #[allow(clippy::too_many_arguments)]
-    fn roll_back_start(&mut self, session: &str, directory: String, draft: Option<String>, held: Option<Held>, worktree: bool, why: Why, tx: &mut Tx) {
+    fn roll_back_start(&mut self, session: &str, directory: String, draft: Option<String>, held: Option<Held>, worktree: bool, why: Why, deleted: Option<&crate::incoming::deleted::DeletedWork>, tx: &mut Tx) {
         self.queue.starts.forget_launch(session);
+        // The peer can receive the deletion before the writer reports failure. Whichever
+        // arrives first takes the entire provisional queue out of circulation.
+        let mut rows = if let (Some(work), Some(h)) = (deleted, &held) {
+            work.take_start(session, &h.id)
+        } else {
+            crate::queue::split::take_session_sends(self, session)
+        };
+        if let Some(h) = held {
+            if let Some(at) = rows.iter().position(|s| s.id == h.id) {
+                rows[..=at].rotate_right(1);
+            } else if let Some(sent) = self.unsent.take(&h.id) {
+                rows.insert(0, sent);
+            }
+        }
         let directory = if worktree { directory } else { self.session(session).map(|i| i.directory.clone()).unwrap_or(directory) };
         let fallback_text = self.transcripts.get(session).and_then(|t| {
             t.messages.iter().find_map(|m| match m { Message::User { text, .. } if !text.is_empty() => Some(text.as_cow().into_owned()), _ => None })
@@ -635,39 +646,27 @@ impl App {
             if crate::auto_focus_composer(tx) { self.composer.focused = true; }
             tx.settle();
         }
-        if let Some(sent) = held.and_then(|h| self.unsent.take(&h.id)) {
+        if !rows.is_empty() {
             let existing = self.capture_draft(&draft);
-            if on_session && existing.is_empty() {
-                self.restore_draft(sent);
-                if let Some(next) = follow_up {
-                    let mut combined = self.capture_draft(&draft);
-                    merge_saved_drafts(&mut combined, next);
-                    self.apply_draft(&draft, combined);
-                }
+            if on_session && existing.is_empty() && rows.len() == 1 && follow_up.is_none() {
+                self.restore_draft(rows.remove(0));
             } else {
-                self.composer_ext.attach.echoes.retain(|e| e.1 != sent.id);
-                self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&sent.draft, false);
-                let quotes = sent.prompt.map(|p| p.comments).unwrap_or_default();
-                let caret = sent.draft.text.len();
-                let original = crate::rewind::SavedDraft {
-                    entry: sent.draft,
-                    caret,
-                    files: sent.files,
-                    dehydrated: Vec::new(),
-                    paths: sent.paths,
-                    context: Vec::new(),
-                    quotes,
-                };
-                let mut combined = if existing.is_empty() || existing.same_words(&original) {
-                    original
-                } else {
-                    let mut out = existing;
-                    merge_saved_drafts(&mut out, original);
-                    out
-                };
-                if let Some(next) = follow_up {
-                    merge_saved_drafts(&mut combined, next);
+                let mut combined = existing;
+                let mut follow_up = follow_up;
+                for sent in rows {
+                    self.composer_ext.attach.echoes.retain(|e| e.1 != sent.id);
+                    self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&sent.draft, false);
+                    let original = crate::rewind::SavedDraft {
+                        caret: sent.draft.text.len(), entry: sent.draft, files: sent.files, paths: sent.paths,
+                        quotes: sent.prompt.map(|p| p.comments).unwrap_or_default(), ..Default::default()
+                    };
+                    // A rejection can already have restored this prompt to an empty composer.
+                    if matches!(sent.phase, Phase::Failed { .. }) && follow_up.as_ref().is_some_and(|d| d.same_words(&original)) {
+                        follow_up = None;
+                    }
+                    if combined.is_empty() { combined = original; } else { merge_saved_drafts(&mut combined, original); }
                 }
+                if let Some(next) = follow_up { merge_saved_drafts(&mut combined, next); }
                 self.apply_draft(&draft, combined);
             }
         } else if let Some(next) = follow_up {

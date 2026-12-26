@@ -436,7 +436,10 @@ export function Prompt(props: PromptProps) {
   // likeliest reason to stop that early is to reword what was just sent. A draft or a pending prompt means the user
   // has moved on to something else, so those keep the plain interrupt.
   async function interrupt(sessionID: string) {
-    const takeBack = !store.prompt.text.trim() && data.session.pending.list(sessionID).length === 0
+    const takeBack =
+      !store.prompt.text.trim() && data.session.pending.list(sessionID).length === 0
+        ? data.session.message.list(sessionID).findLast((item) => item.type === "user")?.id
+        : undefined
     const result = await client.api.session.interrupt({ sessionID, resume: true })
     // A repeated press finds the execution already stopping and reports nothing interrupted.
     if (!takeBack || !result.interrupted) return
@@ -444,7 +447,7 @@ export function Prompt(props: PromptProps) {
     const messages = data.session.message.list(sessionID)
     const index = messages.findLastIndex((message) => message.type === "user")
     const message = messages[index]
-    if (message?.type !== "user") return
+    if (message?.type !== "user" || message.id !== takeBack) return
     // A shell command, a compaction and a synthetic prompt each start a run of their own, so the one just stopped
     // wasn't this prompt's.
     const answered = messages.slice(index + 1).some((item) => {
@@ -456,11 +459,20 @@ export function Prompt(props: PromptProps) {
     })
     if (answered) return
     const restored = await restorePrompt(message)
-    // The model called no tool, so any file that changed meanwhile is the user's own edit.
-    await client.api.session.revert.stage({ sessionID, messageID: message.id, files: false })
-    // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead of leaving a
-    // "reverted" notice to redo from.
-    await client.api.session.revert.commit({ sessionID })
+    if (
+      disposed ||
+      props.sessionID !== sessionID ||
+      store.prompt.text.trim() ||
+      data.session.pending.list(sessionID).length > 0
+    )
+      return
+    const undo = await client.api.experimental.session.takeBack({ sessionID, messageID: message.id })
+    if (!undo.taken) return
+    // Input typed while the request was in flight keeps the composer. The previous prompt stays in history.
+    if (disposed || props.sessionID !== sessionID || store.prompt.text.trim()) {
+      await history.append(restored)
+      return
+    }
     appendToSessionPrompt(sessionID, restored, renderer.widthMethod, { redoable: false })
   }
 

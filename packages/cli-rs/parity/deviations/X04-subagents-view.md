@@ -11,8 +11,8 @@
 - A subagent's session shows the drawer in place of a prompt; `esc` goes to the parent.
 - The prompt footer lists every kind of live work after its key:
   `↓ 2 scripts · 1 image · 2 videos · 1 subagent · 1 shell`.
-- A subagent's permission prompt offers `Allow once`, `Always allow` and `Reject`, and a parent shows only its own and
-  its direct children's requests.
+- A subagent's permission prompt offers `Allow once`, `Always allow` and `Reject`. A parent shows its own requests and
+  those of its known descendants.
 - A finished subagent's notice reads `↳ Explore finished · title`, and the last reply's footer shows once the reply
   ends.
 
@@ -80,9 +80,11 @@
   `→ Launched 3 agents` or `→ Script: 50 agents, 40 llm` line (`grouping.rs`).
 
 The P-APP recordings of the composer and a subagent allow this deviation's cells: `E.13b/*`, `P.1/composer-top` and
-`E.7b/notices`. With the popup open, every cell can differ, since it dims the screen. `E.13b/composer` and
-`E.13b/scripts` also allow their requests to differ: the first `ctrl+d` arms rather than stops, and the popup lists the
-children of working sessions (their metadata only). `E.13b/shell-cut` and `E.13b/shell-pages` open the picker with a
+`E.7b/notices`. The native popup dims the screen. In `E.13b/composer` the Shell and Terminals checkpoints count
+style-only differences separately. The recording returns to the first child before filtering because the drawer
+resets selection and the popup keeps it. After closing the output it reopens Shell in both clients so the shell
+deletion and child navigation are checked without a request exception. `E.13b/scripts` allows its requests to differ
+because the first `ctrl+d` arms the stop. `E.13b/shell-cut` and `E.13b/shell-pages` open the picker with a
 click on the footer's `1 shell`, which opens Shell in both clients, so the shell output dialog still compares. The
 popup's keys are tested in `crates/tui/tests/all/composer.rs`.
 

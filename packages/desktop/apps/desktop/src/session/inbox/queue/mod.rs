@@ -461,7 +461,7 @@ impl App {
 
     pub fn admit(&mut self, session: &str, prompt: Prompt, delivery: Delivery) { self.admit_with(session, prompt, delivery, false); }
     pub fn admit_with(&mut self, session: &str, prompt: Prompt, delivery: Delivery, first: bool) -> bool { split::admit_with(self, session, prompt, delivery, first) }
-    pub fn first_queued(&mut self, session: &str, id: &str, after: Vec<String>, force: bool) { split::first_queued(self, session, id, after, force); }
+    pub fn first_queued(&mut self, session: &str, first: machine::First, force: bool) { split::first_queued(self, session, first, force); }
     pub fn steer_first_queued(&mut self, session: &str) { split::steer_first(self, session); }
     pub fn steer_queued(&mut self, session: &str, id: &str) { split::steer_queued(self, session, id); }
     pub fn queue_pending(&mut self, session: &str, id: &str, tx: &mut Tx) { split::queue_pending(self, session, id, tx); }
@@ -547,6 +547,7 @@ impl App {
     }
 
     pub fn apply_inbox(&mut self, ty: &str, data: &serde_json::Value, sid: &str) -> bool {
+        if crate::session::events::incoming::deleted::session_is_deleted(self, sid) { return false; }
         let changed = split::apply_inbox(self, ty, data, sid);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         rewrite_split::on_inbox_event(self, sid, ty, data);
@@ -554,6 +555,7 @@ impl App {
     }
     pub fn inbox_landed(&mut self, ty: &str, data: &serde_json::Value, sid: &str) -> bool { split::inbox_landed(self, ty, data, sid) }
     pub fn inbox_listed(&mut self, sid: &str, rows: &[serde_json::Value], since: u64) {
+        if crate::session::events::incoming::deleted::session_is_deleted(self, sid) { return; }
         split::inbox_listed(self, sid, rows, since);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         rewrite_split::prune_first_for_session(self, sid);

@@ -395,7 +395,7 @@ impl Writer {
                 answer(done, r);
             }
             Cmd::Outbox { op, done } => match outbox::native::prepare(op) {
-                outbox::native::Prepared::Write(w, blobs, clear) => {
+                outbox::native::Prepared::Write(mut w, blobs, clear) => {
                     // Post-ACK / `Sending` / `Unconfirmed` / `Failed` deletes cannot cause a blind
                     // auto-resend after a power cut (`Event::Reopened` verifies `Sending` receipts
                     // against the server transcript), so skip `synchronous = FULL` for them.
@@ -407,9 +407,9 @@ impl Writer {
                             if outbox::native::delete_can_be_unsynced(&self.conn, server, id)
                     );
                     let r = if unsynced_delete {
-                        self.unsynced_write(|c, now| outbox::native::write(c, &w, &blobs, &clear, now))
+                        self.unsynced_write(|c, now| outbox::native::write(c, &mut w, &blobs, &clear, now))
                     } else {
-                        self.durable(false, |c, now| outbox::native::write(c, &w, &blobs, &clear, now))
+                        self.durable(false, |c, now| outbox::native::write(c, &mut w, &blobs, &clear, now))
                     };
                     if let Ok(counts) = &r {
                         if let Some(bytes) = counts.outbox_bytes {

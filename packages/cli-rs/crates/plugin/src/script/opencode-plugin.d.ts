@@ -5476,6 +5476,12 @@ declare module "opencode:plugin" {
           timezone?: string
           tools?: "none" | "summary" | "detail"
         }) => Promise<SessionStatsInfo>
+        takeBack: (input: {
+          sessionID: string
+          messageID: SessionMessageID
+        }) => Promise<{
+          taken: boolean
+        }>
         wait: (input: {
           sessionID: string
         }) => Promise<void>

@@ -53,7 +53,7 @@ impl App {
         // (or roll it back quietly if the server deleted it).
         let mut promoted = false;
         if ty.starts_with("session.") && !id.is_empty() {
-            promoted = self.note_start_event(ty, id, tx);
+            promoted = self.note_start_event(e, tx);
         }
         if tx.window_visible()
             && !crate::incoming::alerts_held(self)
@@ -451,6 +451,9 @@ impl App {
                     reloads.insert(sid.to_owned());
                 }
                 "session.deleted" => {
+                    if let Some(work) = &done.deleted_work {
+                        for id in &work.requests { super::incoming::forget_pending(self, id); }
+                    }
                     self.transcript_edits
                         .retain_gaps(|id| id != sid && !done.deleted.iter().any(|d| d == id));
                 }

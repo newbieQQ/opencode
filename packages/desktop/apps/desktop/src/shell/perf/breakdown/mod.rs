@@ -91,6 +91,7 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
     push("app.transcripts", srv.transcripts);
     push("app.pages", srv.pages);
     push("app.sessions", srv.sessions);
+    push("app.deleted_sessions", srv.deleted_sessions);
     push("app.projects", srv.projects);
     let inbox_bytes = app
         .sidebar_inbox
@@ -208,6 +209,7 @@ struct ServerBreakdown {
     stream_backlog: usize,
     recent_page: usize,
     runtime_state: usize,
+    deleted_sessions: usize,
     diagnostics: ExportDiagnostics,
 }
 
@@ -254,7 +256,7 @@ fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> 
         Tracked::untracked(&app.unsent),
         seen_bytes,
     );
-
+    let mut deleted_sessions = crate::session::events::incoming::deleted::tombstone_bytes(app);
     app.checkout.for_each_parked(|link, parked_pages, parked_pickers, branches| {
         pickers = pickers.saturating_add(parked_pickers.estimated_bytes(&mut seen_pickers));
         parked_branches = parked_branches.saturating_add(branches.estimated_bytes(seen_bytes));
@@ -273,10 +275,11 @@ fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> 
                     search = search.saturating_add(parked_search.estimated_bytes());
                 },
             );
-            let _ = link.with_breakdown_extra(|p_recent, p_edits, p_run, p_stops, p_req, p_pend, p_unsent| {
+            let _ = link.with_breakdown_extra(|p_recent, p_edits, p_run, p_stops, p_req, p_pend, p_unsent, p_tomb| {
                 transcript_acc.add_overhead(p_edits.estimated_bytes());
                 recent_page = recent_page.saturating_add(p_recent.estimated_bytes(seen_bytes));
                 runtime_state = runtime_state.saturating_add(caches::server_runtime_state_bytes(p_run, p_stops, p_req, p_pend, p_unsent, seen_bytes));
+                deleted_sessions = deleted_sessions.saturating_add(p_tomb.estimated_bytes());
             });
         }
         pages = pages.saturating_add(pages_bytes(parked_pages, &mut transcript_acc, seen_bytes));
@@ -285,7 +288,7 @@ fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> 
     let (transcripts, diagnostics) = transcript_acc.finish(timing);
     ServerBreakdown {
         transcripts, pages, sessions, projects, parked_branches, pickers, search, inboxes,
-        stream_backlog, recent_page, runtime_state, diagnostics,
+        stream_backlog, recent_page, runtime_state, deleted_sessions, diagnostics,
     }
 }
 

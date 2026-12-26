@@ -435,10 +435,10 @@ impl App {
         };
         if self.session_untracked(id).is_none() {
             if !crate::session_state::is_missing(self, id) {
-                r.send(Request::Lookup(id.to_owned())).ok();
+                r.send(Request::Lookup(id.to_owned(), self.deleted_sessions.generation())).ok();
             }
         } else if let Some(missing) = self.missing_ancestor(id) {
-            r.send(Request::Info(missing)).ok();
+            r.send(Request::Info(missing, self.deleted_sessions.generation())).ok();
         }
     }
 

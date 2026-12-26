@@ -152,6 +152,137 @@ fn lock_name(server: &str) -> String {
     )
 }
 
+// The browser releases the document's marker even on a crash. Without Web Locks an
+// open connection to an empty, writer-specific database serves the same purpose.
+// A delete request waits for that connection to close, even while the page is frozen.
+#[wasm_bindgen(inline_js = r#"
+const marker = 'opencode-outbox-writer:';
+const watching = new Map();
+let presence, notify;
+export function onWriterExit(callback) { notify = callback; }
+export function announceWriter(id) {
+  const name = marker + id;
+  const fallback = () => {
+    try {
+      const open = indexedDB.open(name);
+      open.onsuccess = () => {
+        presence = open.result;
+        presence.onversionchange = () => {}; // Only closing the page may release this marker.
+        // Queue cleanup behind our own connection. No outbox data lives here.
+        indexedDB.deleteDatabase(name);
+      };
+    } catch {}
+  };
+  try {
+    if (navigator.locks?.request) {
+      navigator.locks.request(name, () => new Promise(() => {})).catch(fallback);
+      return;
+    }
+  } catch {}
+  fallback();
+}
+function observe(id) {
+  if (watching.has(id)) return watching.get(id);
+  const name = marker + id;
+  const servers = new Set();
+  const closed = async () => {
+    if (navigator.locks?.request) await navigator.locks.request(name, { mode: 'shared' }, () => {});
+    await new Promise((resolve, reject) => {
+      const req = indexedDB.deleteDatabase(name);
+      req.onsuccess = resolve;
+      req.onerror = reject;
+    });
+  };
+  const owner = { servers, gone: false };
+  watching.set(id, owner);
+  owner.closed = closed().then(() => {
+    owner.gone = true;
+    // A slow observation finishes after checkWriters returned. The notified read
+    // must see this result even if every fresh probe would time out again.
+    if (!servers.size) watching.delete(id);
+    for (const server of servers) notify?.(server);
+  }, () => {
+    // An unavailable API isn't evidence of an exit. Retry only while a row waits.
+    setTimeout(() => {
+      watching.delete(id);
+      for (const server of servers) notify?.(server);
+    }, 5000);
+  });
+  return owner;
+}
+export function watchWriter(server, id) { observe(id).servers.add(server); }
+export function consumeExits(server) {
+  for (const [id, owner] of watching) {
+    if (owner.gone && owner.servers.delete(server) && !owner.servers.size) watching.delete(id);
+  }
+}
+export async function checkWriters(server, ids, done) {
+  const pending = ids.map(id => [id, observe(id)]);
+  // Give already-closed markers a chance to settle. An inconclusive probe always
+  // defers to the writer. Its eventual exit wakes the existing outbox listener.
+  await Promise.race([Promise.all(pending.map(([, owner]) => owner.closed)), new Promise(resolve => setTimeout(resolve, 100))]);
+  const missing = [];
+  for (const [id, owner] of pending) {
+    if (owner.gone) missing.push(id);
+    else owner.servers.add(server);
+  }
+  consumeExits(server);
+  done(missing);
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(js_name = onWriterExit)]
+    fn on_writer_exit(callback: &js_sys::Function);
+    #[wasm_bindgen(js_name = announceWriter)]
+    fn announce_writer(id: &str);
+    #[wasm_bindgen(js_name = watchWriter)]
+    fn watch_writer(server: &str, id: &str);
+    #[wasm_bindgen(js_name = consumeExits)]
+    pub(super) fn consume_exits(server: &str);
+    #[wasm_bindgen(js_name = checkWriters)]
+    fn check_writers(server: &str, ids: &js_sys::Array, done: &js_sys::Function);
+}
+
+static RELOAD: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+impl crate::OutboxStore<'_> {
+    /// Notify the outbox mailbox when skipped rows may be recovered.
+    pub fn on_recovery_needed(&self, callback: fn(&str)) {
+        RELOAD.get_or_init(|| {
+            let listener = Closure::<dyn Fn(String)>::new(move |server: String| callback(&server));
+            on_writer_exit(listener.into_js_value().unchecked_ref());
+            callback
+        });
+    }
+}
+
+/// A legacy tab can leave a row after the initial read, without an exit marker.
+pub(super) fn recover_legacy(server: &str) {
+    if let Some(reload) = RELOAD.get() { reload(server); }
+}
+
+pub(super) fn watch(server: &str, writer: i64) {
+    watch_writer(server, &writer.to_string());
+}
+
+pub(super) fn tab_writer() -> i64 {
+    thread_local! { static WRITER: i64 = {
+        let id = js_sys::Math::random().to_bits() as i64;
+        announce_writer(&id.to_string());
+        id
+    }; }
+    WRITER.with(|id| *id)
+}
+
+pub(super) fn abandoned(server: &str, writers: HashSet<i64>, done: Box<dyn FnOnce(HashSet<i64>)>) {
+    let ids = js_sys::Array::new();
+    for writer in writers { ids.push(&JsValue::from_str(&writer.to_string())); }
+    let cb = Closure::once_into_js(move |missing: js_sys::Array| {
+        done(missing.iter().filter_map(|id| id.as_string()?.parse().ok()).collect());
+    });
+    check_writers(server, &ids, cb.unchecked_ref());
+}
+
 fn idb_lease_key(server: &str) -> JsValue {
     JsValue::from_str(&[OUTBOX_LEASE_PREFIX, server.trim_end_matches('/')].concat())
 }

@@ -542,6 +542,756 @@ describe("acp permissions over the wire", () => {
   })
 })
 
+describe("acp nested permission handoff over the wire", () => {
+  const child = "ses_child"
+
+  test("parent root handles a child ask before that child root is opened", async () => {
+    await using acp = await startSession({
+      capabilities: { elicitation: true, childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+      permission: allowOnce,
+    })
+    await acp.prompt(acp.sessionId, "launch")
+    acp.server.send(permissionAsked(child, "perm_early"))
+    await within(acp.until(() => acp.permissions.length === 1, "parent popup"))
+    expect(acp.permissions).toHaveLength(1)
+    expect(acp.permissions[0]).toMatchObject({
+      sessionId: acp.sessionId,
+      toolCall: {
+        toolCallId: `${child}:perm_early`,
+        _meta: {
+          "opencode/child-session": { id: child, parentID: acp.sessionId, depth: 1, title: "Child" },
+        },
+      },
+    })
+    await acp.until(() => acp.server.replies.length === 1)
+    expect(decisions(acp)).toEqual([["perm_early", "once"]])
+  })
+
+  test("hands a parent-received ask to a late child root that becomes ready before the parent interprets it", async () => {
+    await using acp = await startSession({
+      capabilities: { elicitation: true, childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+      permission: allowOnce,
+    })
+    const root = acp.sessionId
+    await acp.prompt(root, "launch")
+    const rootPause = acp.pauseSubscription(acp.eventSubscriptions() - 1)
+    acp.server.send(permissionAsked(child, "perm_handoff"))
+    await rootPause.entered
+    await openChild(acp, child, root)
+    await acp.prompt(child, "ready")
+    rootPause.release()
+    await marker(acp, root, "ses_marker_handoff")
+    expect(acp.permissions).toHaveLength(1)
+    expect(acp.permissions[0]?.sessionId).toBe(child)
+    await acp.until(() => acp.server.replies.length === 1)
+    expect(decisions(acp)).toEqual([["perm_handoff", "once"]])
+  })
+
+  test("dedupes a child ask that enters from both the target broadcast and the parent relay before it is answered", async () => {
+    const answered = Promise.withResolvers<RequestPermissionResponse>()
+    const answeredForm = Promise.withResolvers<CreateElicitationResponse>()
+    const calls = { permission: 0, elicitation: 0 }
+    await using acp = await startSession({
+      capabilities: { elicitation: true, childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+      permission: () => {
+        calls.permission++
+        return answered.promise
+      },
+      elicitation: () => {
+        calls.elicitation++
+        return answeredForm.promise
+      },
+    })
+    const root = acp.sessionId
+    await acp.prompt(root, "launch")
+    const rootGate = acp.eventSubscriptions() - 1
+    await openChild(acp, child, root)
+    await acp.prompt(child, "ready")
+    acp.server.send(executionStarted(child))
+    await within(
+      acp.until(
+        () =>
+          acp.childUpdates.some(
+            (update) => update.childSessionId === child && update.type === "status" && update.status === "running",
+          ),
+        "child open in parent state",
+      ),
+    )
+
+    // The ask worker handles one ask at a time, so permission and form competition are verified in separate phases.
+    const rootPause = acp.pauseSubscription(rootGate)
+    acp.server.send(permissionAsked(child, "perm_dup"))
+    await rootPause.entered
+    await within(acp.until(() => acp.permissions.length === 1, "child permission shown"))
+    expect(calls.permission).toBe(1)
+    expect(acp.server.replies).toEqual([])
+    rootPause.release()
+    await marker(acp, root, "ses_marker_dup_permission")
+    expect(acp.permissions).toHaveLength(1)
+    expect(calls.permission).toBe(1)
+    expect(acp.server.replies).toEqual([])
+    answered.resolve(allowOnce())
+    await acp.until(() => acp.server.replies.length === 1)
+    expect(decisions(acp)).toEqual([["perm_dup", "once"]])
+
+    const rootPauseForm = acp.pauseSubscription(rootGate)
+    acp.server.send(question(child, "frm_dup"))
+    await rootPauseForm.entered
+    await within(acp.until(() => acp.elicitations.length === 1, "child form shown"))
+    expect(calls.elicitation).toBe(1)
+    expect(acp.server.repliedForms).toEqual([])
+    rootPauseForm.release()
+    await marker(acp, root, "ses_marker_dup_form")
+    expect(acp.elicitations).toHaveLength(1)
+    expect(calls.elicitation).toBe(1)
+    expect(acp.server.repliedForms).toEqual([])
+    answeredForm.resolve({ action: "accept", content: { q0: "Bun" } })
+    await acp.until(() => acp.server.repliedForms.length === 1)
+    expect(acp.server.repliedForms.map((form) => form.formID)).toEqual(["frm_dup"])
+  })
+
+  const settledCases = [
+    {
+      name: "permission.replied",
+      ask: (id: string) => permissionAsked(child, id),
+      settle: (id: string) =>
+        ephemeralEvent("permission.replied", { sessionID: child, requestID: id, reply: "once" as const }),
+      shown: (wire: Wire) => wire.permissions.length,
+      settled: (wire: Wire) => wire.server.replies.length,
+    },
+    {
+      name: "form.replied",
+      ask: (id: string) => question(child, id),
+      settle: (id: string) => ephemeralEvent("form.replied", { sessionID: child, id, answer: {} }),
+      shown: (wire: Wire) => wire.elicitations.length,
+      settled: (wire: Wire) => wire.server.repliedForms.length,
+    },
+    {
+      name: "form.cancelled",
+      ask: (id: string) => question(child, id),
+      settle: (id: string) => ephemeralEvent("form.cancelled", { sessionID: child, id }),
+      shown: (wire: Wire) => wire.elicitations.length,
+      settled: (wire: Wire) => wire.server.repliedForms.length + wire.server.cancelledForms.length,
+    },
+  ] satisfies ReadonlyArray<{
+    readonly name: string
+    readonly ask: (id: string) => OpenCodeEventEncoded
+    readonly settle: (id: string) => OpenCodeEventEncoded
+    readonly shown: (wire: Wire) => number
+    readonly settled: (wire: Wire) => number
+  }>
+
+  for (const item of settledCases) {
+    test(`does not show a stale ask settled by a late child root (${item.name})`, async () => {
+      await using acp = await startSession({
+        capabilities: { elicitation: true, childSessionUpdates: true },
+        onPrompt: ({ sessionID, id, text }) =>
+          text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+        permission: allowOnce,
+        elicitation: () => ({ action: "accept", content: { q0: "Bun" } }),
+      })
+      const root = acp.sessionId
+      const askID = item.name.startsWith("permission") ? "perm_stale" : "frm_stale"
+      await acp.prompt(root, "launch")
+      const rootPause = acp.pauseSubscription(acp.eventSubscriptions() - 1)
+      acp.server.send(item.ask(askID))
+      await rootPause.entered
+      await openChild(acp, child, root)
+      await acp.prompt(child, "ready")
+      acp.server.send(item.settle(askID))
+      await marker(acp, child, "ses_marker_settle_seen")
+      rootPause.release()
+      await marker(acp, root, "ses_marker_stale")
+      expect(item.shown(acp)).toBe(0)
+      expect(item.settled(acp)).toBe(0)
+    })
+  }
+
+  test("keeps parent handling when the handoff target closes before claiming the ask", async () => {
+    await using acp = await startSession({
+      capabilities: { elicitation: true, childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+      permission: allowOnce,
+    })
+    const root = acp.sessionId
+    await acp.prompt(root, "launch")
+    const rootPause = acp.pauseSubscription(acp.eventSubscriptions() - 1)
+    acp.server.send(permissionAsked(child, "perm_close"))
+    await rootPause.entered
+    await openChild(acp, child, root)
+    const childPause = acp.pauseNextSubscription()
+    const pending = acp.prompt(child, "ready").catch(() => undefined)
+    await childPause.entered
+    // catalog, sessions, the root's live background subscription, and the child's paused subscription.
+    expect(acp.eventSubscriptions()).toBe(4)
+    await acp.request("session/close", { sessionId: child })
+    childPause.release()
+    await pending
+    rootPause.release()
+    await marker(acp, root, "ses_marker_close")
+    expect(acp.permissions).toHaveLength(1)
+    expect(acp.permissions[0]?.sessionId).toBe(root)
+    await acp.until(() => acp.server.replies.length === 1)
+    expect(decisions(acp)).toEqual([["perm_close", "once"]])
+  })
+
+  test("rejects a closing child root that is still ready and falls back to the parent", async () => {
+    await using acp = await startSession({
+      capabilities: { elicitation: true, childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+      permission: allowOnce,
+    })
+    const root = acp.sessionId
+    await acp.prompt(root, "launch")
+    await openChild(acp, child, root)
+    const closeEntered = Promise.withResolvers<void>()
+    const releaseClose = Promise.withResolvers<void>()
+    acp.holdNextSubscriptionClose(async () => {
+      closeEntered.resolve()
+      await releaseClose.promise
+    })
+    await acp.prompt(child, "ready")
+    const closing = acp.request("session/close", { sessionId: child })
+    try {
+      await closeEntered.promise
+      acp.server.send(executionStarted(child), permissionAsked(child, "perm_closing"))
+      await within(acp.until(() => acp.permissions.length === 1, "parent fallback permission"))
+      expect(acp.permissions[0]?.sessionId).toBe(root)
+      await acp.until(() => acp.server.replies.length === 1)
+      expect(decisions(acp)).toEqual([["perm_closing", "once"]])
+    } finally {
+      releaseClose.resolve()
+      await closing
+    }
+  })
+
+  test("returns only unstarted grandchild permissions and forms to the parent when a late child root closes", async () => {
+    const first = "ses_first"
+    const second = "ses_second"
+    await using acp = await startSession({
+      capabilities: { elicitation: true, childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch"
+          ? turn(
+              sessionID,
+              id,
+              childCreated(child, sessionID, "Child"),
+              childCreated(first, child, "First"),
+              childCreated(second, child, "Second"),
+            )
+          : turn(sessionID, id),
+      permission: (request, signal) => (request.sessionId === child ? untilWithdrawn(request, signal) : allowOnce()),
+      elicitation: () => ({ action: "accept", content: { q0: "Bun" } }),
+    })
+    const root = acp.sessionId
+    await acp.prompt(root, "launch")
+    const pause = acp.pauseSubscription(acp.eventSubscriptions() - 1)
+    acp.server.send(
+      permissionAsked(first, "perm_pending"),
+      question(second, "frm_queued"),
+      permissionAsked(second, "perm_elsewhere"),
+      permissionAsked(second, "perm_queued"),
+    )
+    await pause.entered
+    await openChild(acp, child, root)
+    await acp.prompt(child, "ready")
+    pause.release()
+    await marker(acp, root, "ses_marker_queued")
+    await acp.until(() => acp.permissions.length === 1)
+    expect(acp.permissions[0]).toMatchObject({ sessionId: child, toolCall: { toolCallId: `${first}:perm_pending` } })
+    expect(acp.elicitations).toEqual([])
+    acp.server.send(
+      ephemeralEvent("permission.replied", { sessionID: second, requestID: "perm_elsewhere", reply: "once" }),
+    )
+    await marker(acp, child, "ses_marker_settled", 2)
+
+    await acp.request("session/close", { sessionId: child })
+    acp.server.send(permissionAsked(second, "perm_after"))
+    await acp.until(() => acp.server.replies.some((reply) => reply.requestID === "perm_after"))
+    expect(cancelRequests(acp)).toHaveLength(1)
+    expect(acp.server.requests.filter((request) => request.path.endsWith("/reply"))).toMatchObject([
+      { path: `/api/session/${first}/permission/perm_pending/reply`, body: { decision: "reject" } },
+      { path: `/api/session/${second}/form/frm_queued/reply`, body: { answer: { q0: "Bun" } } },
+      { path: `/api/session/${second}/permission/perm_queued/reply`, body: { decision: "once" } },
+      { path: `/api/session/${second}/permission/perm_after/reply`, body: { decision: "once" } },
+    ])
+    expect(acp.permissions.slice(1)).toMatchObject([
+      { sessionId: root, toolCall: { toolCallId: `${second}:perm_queued` } },
+      { sessionId: root, toolCall: { toolCallId: `${second}:perm_after` } },
+    ])
+    expect(acp.elicitations).toMatchObject([{ sessionId: root, message: "Second: Questions" }])
+    expect(acp.server.cancelledForms).toEqual([])
+  })
+
+  test("hands child-root asks across a reused background subscription and withdraws them from another client", async () => {
+    const grand = "ses_grand_reuse"
+    await using acp = await startSession({
+      capabilities: { elicitation: true, childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) => {
+        if (text === "launch") return turn(sessionID, id, childCreated(child, sessionID, "Child"))
+        if (sessionID === child && text === "first") return turn(sessionID, id, childCreated(grand, sessionID, "Grand"))
+        if (sessionID === child && text === "handoff")
+          return turn(
+            sessionID,
+            id,
+            executionStarted(grand),
+            toolStarted(grand, "call_g", "read"),
+            toolCalled(grand, "call_g", { path: "/workspace/file.ts" }),
+            permissionAsked(grand, "perm_g", {
+              action: "read",
+              source: { type: "tool", messageID: "msg_tools", id: "call_g" },
+            }),
+            question(grand, "frm_g", {
+              title: "Grand questions",
+              metadata: { kind: "question", tool: { id: "call_g" } },
+            }),
+            permissionAsked(sessionID, "perm_self", { action: "shell" }),
+          )
+        return turn(sessionID, id)
+      },
+      permission: (request, signal) =>
+        request.toolCall.toolCallId === `${grand}:call_g` ? untilWithdrawn(request, signal) : allowOnce(),
+      elicitation: (_request, signal) =>
+        new Promise<CreateElicitationResponse>((resolve) =>
+          signal.addEventListener("abort", () => resolve({ action: "cancel" }), { once: true }),
+        ),
+    })
+    const root = acp.sessionId
+    await acp.prompt(root, "launch")
+    await openChild(acp, child, root)
+    await acp.prompt(child, "first")
+    expect(acp.eventSubscriptions()).toBe(4)
+    const prompt = acp.prompt(child, "handoff")
+    await within(acp.until(() => acp.permissions.length === 1, "grandchild permission ask"))
+    const grandAsk = acp.permissions[0]
+    expect(grandAsk).toMatchObject({
+      sessionId: child,
+      toolCall: {
+        toolCallId: `${grand}:call_g`,
+        status: "pending",
+        _meta: { "opencode/child-session": { id: grand, parentID: child, depth: 1, title: "Grand" } },
+      },
+    })
+    acp.server.send(ephemeralEvent("permission.replied", { sessionID: grand, requestID: "perm_g", reply: "once" }))
+    await within(acp.until(() => cancelRequests(acp).length === 1, "withdrawn permission"))
+    await within(acp.until(() => acp.elicitations.length === 1, "grandchild form ask"))
+    expect(acp.elicitations[0]).toMatchObject({
+      sessionId: child,
+      message: "Grand: Grand questions",
+    })
+    expect(acp.elicitations[0]).not.toHaveProperty("toolCallId")
+    acp.server.send(ephemeralEvent("form.cancelled", { sessionID: grand, id: "frm_g" }))
+    await within(acp.until(() => cancelRequests(acp).length === 2, "withdrawn form"))
+    await prompt
+    await acp.until(() => acp.server.replies.length === 1)
+    expect(acp.permissions).toHaveLength(2)
+    const selfAsk = acp.permissions.find((request) => request.toolCall.toolCallId === "perm_self")
+    expect(selfAsk).toMatchObject({ sessionId: child, toolCall: { toolCallId: "perm_self", status: "pending" } })
+    expect(selfAsk?.toolCall).not.toHaveProperty("_meta")
+    expect(acp.eventSubscriptions()).toBe(4)
+    expect(decisions(acp)).toEqual([["perm_self", "once"]])
+    expect(acp.server.repliedForms).toEqual([])
+    expect(acp.server.cancelledForms).toEqual([])
+  })
+
+  test("does not revive a grandchild that ended before its child root opened", async () => {
+    const grand = "ses_grand_ended"
+    await using acp = await startSession({
+      capabilities: { elicitation: true, childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+      permission: allowOnce,
+    })
+    const root = acp.sessionId
+    await acp.prompt(root, "launch")
+    acp.server.send(childCreated(grand, child, "Grand"), executionStarted(grand), succeeded(grand))
+    await openChild(acp, child, root)
+    await acp.prompt(child, "ready")
+    await marker(acp, root, "ses_marker_before_opened")
+    acp.server.send(permissionAsked(grand, "perm_ended"))
+    await marker(acp, child, "ses_marker_ended", 2)
+    expect(acp.permissions).toHaveLength(0)
+    acp.server.send(executionStarted(grand), permissionAsked(grand, "perm_revived"))
+    await within(acp.until(() => acp.permissions.length === 1, "revived grandchild ask"))
+    expect(acp.permissions[0]).toMatchObject({
+      sessionId: child,
+      toolCall: { toolCallId: `${grand}:perm_revived` },
+    })
+    await acp.until(() => acp.server.replies.length === 1)
+    expect(decisions(acp)).toEqual([["perm_revived", "once"]])
+  })
+
+  test("does not revive a grandchild that ends after its child root opened but before it connected", async () => {
+    const grand = "ses_grand_connecting"
+    await using acp = await startSession({
+      capabilities: { elicitation: true, childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+      permission: allowOnce,
+    })
+    const root = acp.sessionId
+    await acp.prompt(root, "launch")
+    await openChild(acp, child, root)
+    const childPause = acp.pauseNextSubscription()
+    const pending = acp.prompt(child, "ready")
+    await childPause.entered
+    // catalog, sessions, the root's live background subscription, and the child's paused subscription.
+    expect(acp.eventSubscriptions()).toBe(4)
+    acp.server.send(childCreated(grand, child, "Grand"), executionStarted(grand), succeeded(grand))
+    childPause.release()
+    await pending
+    acp.server.send(permissionAsked(grand, "perm_gone"))
+    await marker(acp, child, "ses_marker_connecting", 2)
+    expect(acp.permissions).toHaveLength(0)
+    acp.server.send(executionStarted(grand), permissionAsked(grand, "perm_back"))
+    await within(acp.until(() => acp.permissions.length === 1, "recovered grandchild ask"))
+    expect(acp.permissions[0]).toMatchObject({ sessionId: child, toolCall: { toolCallId: `${grand}:perm_back` } })
+    await acp.until(() => acp.server.replies.length === 1)
+    expect(decisions(acp)).toEqual([["perm_back", "once"]])
+  })
+
+  test("records a grandchild terminal observed before its creation", async () => {
+    const grand = "ses_grand_terminal_first"
+    await using acp = await startSession({
+      capabilities: { elicitation: true, childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+      permission: allowOnce,
+    })
+    const root = acp.sessionId
+    await acp.prompt(root, "launch")
+    await openChild(acp, child, root)
+    await acp.prompt(child, "ready")
+    const ended = succeeded(grand)
+    const created = childCreated(grand, child, "Grand")
+    acp.server.send(
+      { ...ended, durable: { ...ended.durable, seq: 50 } },
+      { ...created, durable: { ...created.durable, seq: 10 } },
+    )
+    acp.server.send(permissionAsked(grand, "perm_no_revive"))
+    await marker(acp, child, "ses_marker_terminal_first", 2)
+    expect(acp.permissions).toHaveLength(0)
+    const restarted = executionStarted(grand)
+    acp.server.send(
+      { ...restarted, durable: { ...restarted.durable, seq: 60 } },
+      permissionAsked(grand, "perm_after_restart"),
+    )
+    await within(acp.until(() => acp.permissions.length === 1, "grandchild after explicit restart"))
+    expect(acp.permissions[0]).toMatchObject({ sessionId: child })
+    await acp.until(() => acp.server.replies.length === 1)
+    expect(decisions(acp)).toEqual([["perm_after_restart", "once"]])
+  })
+
+  for (const kind of ["permission", "form"] as const) {
+    test(`does not revive a late grandchild ${kind} ask when the parent consumed its terminal before the child root opened`, async () => {
+      const grand = `ses_grand_consumed_${kind}`
+      const askID = kind === "permission" ? "perm_consumed" : "frm_consumed"
+      const revivedID = kind === "permission" ? "perm_revived_late" : "frm_revived_late"
+      await using acp = await startSession({
+        capabilities: { elicitation: true, childSessionUpdates: true },
+        onPrompt: ({ sessionID, id, text }) =>
+          text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+        permission: allowOnce,
+        elicitation: () => ({ action: "accept", content: { q0: "Bun" } }),
+      })
+      const root = acp.sessionId
+      await acp.prompt(root, "launch")
+      const ended = succeeded(grand)
+      acp.server.send({ ...ended, durable: { ...ended.durable, seq: 50 } })
+      await marker(acp, root, "ses_marker_parent_consumed")
+      await openChild(acp, child, root)
+      await acp.prompt(child, "ready")
+      const late = childCreated(grand, child, "Grand")
+      const ask =
+        kind === "permission"
+          ? permissionAsked(grand, askID)
+          : question(grand, askID, { metadata: { kind: "question", tool: { id: "call_g" } } })
+      acp.server.send({ ...late, durable: { ...late.durable, seq: 10 } }, ask)
+      await marker(acp, child, "ses_marker_late_created", 2)
+      expect(kind === "permission" ? acp.permissions : acp.elicitations).toHaveLength(0)
+      const restarted = executionStarted(grand)
+      const revived =
+        kind === "permission"
+          ? permissionAsked(grand, revivedID)
+          : question(grand, revivedID, { metadata: { kind: "question", tool: { id: "call_g" } } })
+      acp.server.send({ ...restarted, durable: { ...restarted.durable, seq: 60 } }, revived)
+      await within(
+        acp.until(
+          () => (kind === "permission" ? acp.permissions.length : acp.elicitations.length) === 1,
+          "revived grandchild ask",
+        ),
+      )
+      if (kind === "permission") {
+        expect(acp.permissions[0]).toMatchObject({
+          sessionId: child,
+          toolCall: { toolCallId: `${grand}:${revivedID}` },
+        })
+        await acp.until(() => acp.server.replies.length === 1)
+        expect(decisions(acp)).toEqual([[revivedID, "once"]])
+      }
+      if (kind === "form") {
+        expect(acp.elicitations[0]).toMatchObject({ sessionId: child, message: "Grand: Questions" })
+        await acp.until(() => acp.server.repliedForms.length === 1)
+        expect(acp.server.repliedForms.map((reply) => reply.formID)).toEqual([revivedID])
+      }
+    })
+  }
+
+  for (const kind of ["permission", "form"] as const) {
+    test(`does not revive a late grandchild ${kind} ask when the child root opened before the parent consumed the terminal`, async () => {
+      const grand = `ses_grand_child_opened_${kind}`
+      const askID = kind === "permission" ? "perm_probe_consumed" : "frm_probe_consumed"
+      const revivedID = kind === "permission" ? "perm_revived_after_restart" : "frm_revived_after_restart"
+      await using acp = await startSession({
+        capabilities: { elicitation: true, childSessionUpdates: true },
+        onPrompt: ({ sessionID, id, text }) =>
+          text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+        permission: allowOnce,
+        elicitation: () => ({ action: "accept", content: { q0: "Bun" } }),
+      })
+      const root = acp.sessionId
+      await acp.prompt(root, "launch")
+      const rootPause = acp.pauseSubscription(acp.eventSubscriptions() - 1)
+      const ended = succeeded(grand)
+      acp.server.send({ ...ended, durable: { ...ended.durable, seq: 50 } })
+      await rootPause.entered
+      await openChild(acp, child, root)
+      await acp.prompt(child, "ready")
+      rootPause.release()
+      await marker(acp, root, "ses_marker_parent_consumed_after_child")
+      const late = childCreated(grand, child, "Grand")
+      const probe =
+        kind === "permission"
+          ? permissionAsked(grand, askID)
+          : question(grand, askID, { metadata: { kind: "question", tool: { id: "call_g" } } })
+      acp.server.send({ ...late, durable: { ...late.durable, seq: 10 } }, probe)
+      await marker(acp, child, "ses_marker_late_created_after_child", 2)
+      expect(kind === "permission" ? acp.permissions : acp.elicitations).toHaveLength(0)
+      expect(kind === "permission" ? acp.server.replies : acp.server.repliedForms).toHaveLength(0)
+      const restarted = executionStarted(grand)
+      const revived =
+        kind === "permission"
+          ? permissionAsked(grand, revivedID)
+          : question(grand, revivedID, { metadata: { kind: "question", tool: { id: "call_g" } } })
+      acp.server.send({ ...restarted, durable: { ...restarted.durable, seq: 60 } }, revived)
+      await within(
+        acp.until(
+          () => (kind === "permission" ? acp.permissions.length : acp.elicitations.length) === 1,
+          "revived grandchild ask",
+        ),
+      )
+      if (kind === "permission") {
+        expect(acp.permissions[0]).toMatchObject({
+          sessionId: child,
+          toolCall: { toolCallId: `${grand}:${revivedID}` },
+        })
+        await acp.until(() => acp.server.replies.length === 1)
+        expect(decisions(acp)).toEqual([[revivedID, "once"]])
+      }
+      if (kind === "form") {
+        expect(acp.elicitations[0]).toMatchObject({ sessionId: child, message: "Grand: Questions" })
+        await acp.until(() => acp.server.repliedForms.length === 1)
+        expect(acp.server.repliedForms.map((reply) => reply.formID)).toEqual([revivedID])
+      }
+    })
+  }
+
+  test("keeps a grandchild active across a shutdown interruption consumed before the child root opened", async () => {
+    const grand = "ses_grand_shutdown"
+    await using acp = await startSession({
+      capabilities: { elicitation: true, childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+      permission: allowOnce,
+    })
+    const root = acp.sessionId
+    await acp.prompt(root, "launch")
+    const created = childCreated(grand, child, "Grand")
+    const started = executionStarted(grand)
+    const shutdown = durableEvent("session.execution.interrupted", { sessionID: grand, reason: "shutdown" })
+    acp.server.send(
+      { ...created, durable: { ...created.durable, seq: 10 } },
+      { ...started, durable: { ...started.durable, seq: 20 } },
+      { ...shutdown, durable: { ...shutdown.durable, seq: 30 } },
+    )
+    await marker(acp, root, "ses_marker_shutdown_seen")
+    await openChild(acp, child, root)
+    await acp.prompt(child, "ready")
+    acp.server.send(permissionAsked(grand, "perm_shutdown"))
+    await within(acp.until(() => acp.permissions.length === 1, "grandchild kept active across shutdown"))
+    expect(acp.permissions[0]).toMatchObject({
+      sessionId: child,
+      toolCall: { toolCallId: `${grand}:perm_shutdown` },
+    })
+    await acp.until(() => acp.server.replies.length === 1)
+    expect(decisions(acp)).toEqual([["perm_shutdown", "once"]])
+  })
+
+  for (const kind of ["permission", "form"] as const) {
+    test(`hands off a late grandchild ${kind} ask to the child root across the parent close`, async () => {
+      const grand = `ses_grand_handoff_${kind}`
+      const askID = kind === "permission" ? "perm_grand_handoff" : "frm_grand_handoff"
+      await using acp = await startSession({
+        capabilities: { elicitation: true, childSessionUpdates: true },
+        onPrompt: ({ sessionID, id, text }) =>
+          text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+        permission: allowOnce,
+        elicitation: () => ({ action: "accept", content: { q0: "Bun" } }),
+      })
+      const root = acp.sessionId
+      await acp.prompt(root, "launch")
+      const rootPause = acp.pauseSubscription(acp.eventSubscriptions() - 1)
+      acp.server.send(childCreated(grand, child, "Grand"), executionStarted(grand))
+      await rootPause.entered
+      await openChild(acp, child, root)
+      await acp.prompt(child, "ready")
+      rootPause.release()
+      await marker(acp, root, "ses_marker_parent_tap")
+      acp.server.send(
+        kind === "permission"
+          ? permissionAsked(grand, askID)
+          : question(grand, askID, { title: "Grand", metadata: { kind: "question", tool: { id: "call_g" } } }),
+      )
+      await within(
+        acp.until(
+          () => (kind === "permission" ? acp.permissions.length : acp.elicitations.length) === 1,
+          "handoff grandchild ask",
+        ),
+      )
+      if (kind === "permission") {
+        expect(acp.permissions[0]?.sessionId).toBe(child)
+        await acp.until(() => acp.server.replies.length === 1)
+        expect(acp.server.replies[0]).toMatchObject({ sessionID: grand, requestID: askID })
+        expect(decisions(acp)).toEqual([[askID, "once"]])
+      }
+      if (kind === "form") {
+        await acp.until(() => acp.server.repliedForms.length === 1)
+        expect(acp.server.repliedForms[0]).toMatchObject({ sessionID: grand, formID: askID })
+      }
+      await acp.request("session/close", { sessionId: root })
+      await marker(acp, child, "ses_marker_after_parent_close")
+      expect(kind === "permission" ? acp.permissions : acp.elicitations).toHaveLength(1)
+      expect(kind === "permission" ? acp.server.replies : acp.server.repliedForms).toHaveLength(1)
+      const secondID = `${askID}_next`
+      acp.server.send(
+        kind === "permission"
+          ? permissionAsked(grand, secondID)
+          : question(grand, secondID, { title: "Grand", metadata: { kind: "question", tool: { id: "call_g" } } }),
+      )
+      await within(
+        acp.until(
+          () => (kind === "permission" ? acp.permissions.length : acp.elicitations.length) === 2,
+          "second handoff grandchild ask after parent close",
+        ),
+      )
+      if (kind === "permission") {
+        expect(acp.permissions[1]?.sessionId).toBe(child)
+        await acp.until(() => acp.server.replies.length === 2)
+        expect(acp.server.replies[1]).toMatchObject({ sessionID: grand, requestID: secondID })
+        expect(decisions(acp)).toEqual([
+          [askID, "once"],
+          [secondID, "once"],
+        ])
+      }
+      if (kind === "form") {
+        await acp.until(() => acp.server.repliedForms.length === 2)
+        expect(acp.server.repliedForms[1]).toMatchObject({ sessionID: grand, formID: secondID })
+        expect(acp.server.repliedForms.map((reply) => reply.formID)).toEqual([askID, secondID])
+      }
+    })
+  }
+
+  test("keeps ask and terminal order when a child consumer is paused", async () => {
+    const grand = "ses_grand_order"
+    await using acp = await startSession({
+      capabilities: { elicitation: true, childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id, childCreated(child, sessionID, "Child")) : turn(sessionID, id),
+      permission: allowOnce,
+    })
+    const root = acp.sessionId
+    await acp.prompt(root, "launch")
+    await openChild(acp, child, root)
+    await acp.prompt(child, "ready")
+    await acp.request("session/close", { sessionId: root })
+    await marker(acp, child, "ses_marker_order_pre")
+    const childPause = acp.pauseSubscription(acp.eventSubscriptions() - 1)
+    acp.server.send(
+      childCreated(grand, child, "Grand"),
+      executionStarted(grand),
+      permissionAsked(grand, "perm_order"),
+      succeeded(grand),
+    )
+    await childPause.entered
+    childPause.release()
+    await within(acp.until(() => acp.permissions.length === 1, "ordered ask"))
+    await within(
+      acp.until(
+        () =>
+          acp.childUpdates.some(
+            (update) => update.childSessionId === grand && update.type === "status" && update.status === "completed",
+          ),
+        "completed grandchild",
+      ),
+    )
+    expect(
+      acp.childUpdates
+        .filter((update) => update.childSessionId === grand)
+        .map((update) => (update.type === "status" ? update.status : update.update.sessionUpdate)),
+    ).toEqual(["created", "running", "completed"])
+    await acp.until(() => acp.server.replies.length === 1)
+    expect(decisions(acp)).toEqual([["perm_order", "once"]])
+  })
+
+  test("keeps toolCallSent semantics for pre-existing and current-turn grandchildren", async () => {
+    const previous = "ses_grand_previous"
+    const fresh = "ses_grand_fresh"
+    await using acp = await startSession({
+      capabilities: { elicitation: true },
+      onPrompt: ({ sessionID, id, text }) => {
+        if (text === "launch") return turn(sessionID, id, childCreated(child, sessionID, "Child"))
+        if (sessionID === child && text === "first")
+          return turn(sessionID, id, childCreated(previous, sessionID, "PreviousGrand"))
+        if (sessionID === child && text === "ask")
+          return turn(
+            sessionID,
+            id,
+            childCreated(fresh, sessionID, "FreshGrand"),
+            question(previous, "frm_previous", {
+              metadata: { kind: "question", tool: { id: "call_previous" } },
+            }),
+            question(fresh, "frm_fresh", {
+              metadata: { kind: "question", tool: { id: "call_fresh" } },
+            }),
+          )
+        return turn(sessionID, id)
+      },
+      elicitation: () => ({ action: "accept", content: { q0: "Bun" } }),
+    })
+    const root = acp.sessionId
+    await acp.prompt(root, "launch")
+    await openChild(acp, child, root)
+    await acp.prompt(child, "first")
+    await acp.request("session/close", { sessionId: root })
+    await acp.prompt(child, "ask")
+    await within(acp.until(() => acp.elicitations.length === 2, "grandchild forms"))
+    const previousForm = acp.elicitations.find((request) => request.message === "PreviousGrand: Questions")
+    const freshForm = acp.elicitations.find((request) => request.message === "FreshGrand: Questions")
+    expect(previousForm).toBeDefined()
+    expect(freshForm).toBeDefined()
+    expect(previousForm).not.toHaveProperty("toolCallId")
+    expect(freshForm).toMatchObject({ toolCallId: `${fresh}:call_fresh` })
+  })
+})
+
 describe("acp edit previews over the wire", () => {
   test("previews added files as new and deleted files as empty", async () => {
     await using dir = await tmpdir()
@@ -658,13 +1408,17 @@ function untilWithdrawn(_request: unknown, signal: AbortSignal) {
   })
 }
 
-function question(sessionID: string, id: string) {
+function question(
+  sessionID: string,
+  id: string,
+  input: { readonly title?: string; readonly metadata?: Record<string, unknown> } = {},
+) {
   return ephemeralEvent("form.created", {
     form: {
       id,
       sessionID,
-      title: "Questions",
-      metadata: { kind: "question" },
+      title: input.title ?? "Questions",
+      metadata: input.metadata ?? { kind: "question" },
       fields: [{ key: "q0", title: "Runtime", type: "string", options: [{ value: "Bun", label: "Bun" }] }],
     },
   })
@@ -672,4 +1426,39 @@ function question(sessionID: string, id: string) {
 
 function decisions(acp: Wire) {
   return acp.server.replies.map((reply) => [reply.requestID, reply.decision])
+}
+
+function executionStarted(sessionID: string) {
+  return durableEvent("session.execution.started", { sessionID })
+}
+
+async function openChild(acp: Wire, child: string, parentID: string) {
+  acp.server.sessions.set(child, makeSession(child, { parentID }))
+  await acp.request("session/resume", { sessionId: child, cwd: "/workspace", mcpServers: [] })
+}
+
+async function drain() {
+  for (let index = 0; index < 10; index++) await Bun.sleep(0)
+}
+
+async function marker(acp: Wire, parentID: string, id: string, count = 1) {
+  acp.server.send(childCreated(id, parentID, "Marker"))
+  await acp.until(() => acp.childUpdates.filter((update) => update.childSessionId === id).length >= count)
+  await drain()
+}
+
+function cancelRequests(acp: Wire) {
+  return acp.received.filter((message) => "method" in message && message.method === "$/cancel_request")
+}
+
+function within<T>(promise: Promise<T>, ms = 3000) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`condition not met within ${ms}ms`)), ms)
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
 }
