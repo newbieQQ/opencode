@@ -585,8 +585,9 @@ impl App {
         match effects.into_iter().next() {
             Some(Effect::Rollback { directory, draft, held, worktree, .. }) => {
                 let held = held.or_else(|| (!prompt.is_empty()).then(|| Held { id: prompt.to_owned() }));
-                let why = Why::Failed { title: FAILED, message: crate::errors::said(self, "", error) };
-                self.roll_back_start(session, directory, draft, held, worktree, why, None, tx);
+                self.roll_back_start(session, directory, draft, held, worktree, Why::Quiet, None, tx);
+                // Re-parsing a server refusal as a transport error can report a refused connection.
+                crate::status_toast::failed_wire(self, FAILED, error);
                 true
             }
             _ => false,
