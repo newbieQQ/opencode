@@ -13,7 +13,7 @@ use opencode_storage::chunk::blob_id;
 use opencode_storage::{OutboxAttachment, OutboxEntry, OutboxPut, OutboxRow, OutboxUpdate};
 use serde_json::Value;
 
-use super::machine::Phase;
+use super::machine::{Operation, Phase};
 use super::{AfterCheck, Sent, State};
 
 fn push_key(out: &mut Vec<u8>, first: &mut bool, key: &str) {
@@ -174,6 +174,15 @@ pub fn build(server: String, s: Sent) -> OutboxPut {
 /// The columns a later step changes: where it is, why, and what waits on it.
 pub fn update(s: &Sent) -> OutboxUpdate {
     let state = match s.state() {
+        // The originating tab runs create_worktree outside the pump. Only its Prepared
+        // event can replace the operation with Start in the directory it actually made.
+        #[cfg(target_arch = "wasm32")]
+        State::Waiting if matches!(s.operation, Operation::Worktree { .. }) => match s.phase {
+            Phase::Preparing => "Preparing",
+            // A retry or a refused handoff is eligible even after a reload. Older
+            // rows used Waiting for both preparation and dispatchable work.
+            _ => "WorktreeReady",
+        },
         State::Sending => "Sending",
         State::Unconfirmed => "Unconfirmed",
         State::Failed => "Failed",
@@ -251,12 +260,19 @@ pub fn sent(entry: OutboxEntry) -> Sent {
             _ => None,
         }),
     );
+    let operation = serde_json::from_str::<Operation>(&row.operation_json).unwrap_or_default();
     let phase = match row.state.as_str() {
         _ if missing => Phase::Failed { why: super::reason::ATTACHMENT_UNREADABLE.into(), restored: false },
-        "Waiting" => Phase::Waiting { why },
-        "Sending" => Phase::Sending { by: 0, then, handoff: 0, slow: super::SlowSend::Unstamped },
-        "Unconfirmed" => Phase::Unconfirmed { why, then },
-        "Accepted" => Phase::Accepted,
+        // Older web rows also used an empty Waiting for this non-idempotent request.
+        // Keep the draft and operation for explicit retry without racing the original tab.
+        #[cfg(target_arch = "wasm32")]
+        "Preparing" | "Waiting" | "waiting" if why.is_empty() && matches!(operation, Operation::Worktree { .. }) => {
+            Phase::Failed { why: super::reason::COULD_NOT_CONFIRM_WORKTREE.into(), restored: false }
+        }
+        "Waiting" | "waiting" | "WorktreeReady" => Phase::Waiting { why },
+        "Sending" | "sending" => Phase::Sending { by: 0, then, handoff: 0, slow: super::SlowSend::Unstamped },
+        "Unconfirmed" | "unconfirmed" => Phase::Unconfirmed { why, then },
+        "Accepted" | "accepted" => Phase::Accepted,
         _ => Phase::Failed { why, restored: row.restored },
     };
     Sent {
@@ -269,7 +285,7 @@ pub fn sent(entry: OutboxEntry) -> Sent {
         prompt,
         phase,
         journaled: row.durable,
-        operation: serde_json::from_str(&row.operation_json).unwrap_or_default(),
+        operation,
         seq: row.seq,
         row: super::store::Row::Written,
         handoffs: 0,

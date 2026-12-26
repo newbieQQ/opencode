@@ -288,6 +288,8 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn transcript_version(&self, _id: &str) -> Option<u64> { None }
     /// Whether session `id`'s transcript is already in memory.
     fn has_transcript(&self, id: &str) -> bool { self.transcript(id).is_some() }
+    /// A stale preview or offline copy cannot supersede a live deletion on this server.
+    fn session_deleted(&self, _server: &ServerKey, _id: &str) -> bool { false }
     /// Whether session `id`'s transcript is already in memory on `server`.
     fn has_transcript_on(&self, server: &ServerKey, id: &str) -> bool {
         self.same_peer_key(server, &self.active_server()) && self.has_transcript(id)

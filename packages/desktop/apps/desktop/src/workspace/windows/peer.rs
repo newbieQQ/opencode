@@ -566,7 +566,7 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             if !gone.is_empty() {
                 gone.sort_unstable();
                 gone.dedup();
-                crate::queue::split::drop_deleted_sessions(s, &gone);
+                for id in gone { crate::queue::split::take_session_sends(s, &id); }
             }
             peer
         }
@@ -637,23 +637,28 @@ pub fn reading(s: &App) -> Reading {
 
 /// Puts `reading` into a fresh half's empty fields, arming stream-gap anchors and restoring
 /// unexhausted history provenance so retained transcripts reconcile cleanly after server replacement.
-pub fn keep_reading(s: &mut App, reading: Reading) {
+pub fn keep_reading(s: &mut App, mut reading: Reading) {
     if s.projects.is_empty() { *s.projects = reading.projects; }
-    if s.sessions.is_empty() { *s.recent_page = reading.recent_page; *s.sessions = reading.sessions; }
-    let had_any = !reading.transcripts.is_empty();
+    if s.sessions.is_empty() {
+        reading.sessions.retain(|info| !s.deleted_sessions.contains(info.id.as_str()));
+        *s.recent_page = reading.recent_page;
+        *s.sessions = reading.sessions;
+    }
+    let mut restored = false;
     for (id, t) in reading.transcripts {
-        if !Tracked::untracked(&s.transcripts).contains_key(&id) {
+        if !s.deleted_sessions.contains(&id) && !Tracked::untracked(&s.transcripts).contains_key(&id) {
+            restored = true;
             s.transcript_edits.edit_or_insert(&mut s.transcripts, &id, |dst, _| {
                 *dst = t;
                 (Some(0), ())
             });
         }
     }
-    if had_any {
+    if restored {
         crate::reconnect::arm_stream_gaps(s);
     }
     for (id, has_older) in reading.cold_transcripts {
-        if Tracked::untracked(&s.transcripts).contains_key(&id) {
+        if !s.deleted_sessions.contains(&id) && Tracked::untracked(&s.transcripts).contains_key(&id) {
             s.launch
                 .cold_transcripts
                 .entry(id)

@@ -73,7 +73,7 @@ pub(crate) struct InboxModule {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(crate) drop_cancelled: fn(&mut App, &str, &str) -> bool,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    pub(crate) drop_session: fn(&mut App, &str) -> bool,
+    pub(crate) drop_session: fn(&mut App, &str) -> Vec<Sent>,
     open_outbox: fn(&mut App),
     listen_outbox: fn(&App),
     show_outbox: fn(&mut App),
@@ -236,12 +236,11 @@ pub(super) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String
     { crate::send_failed::ledger::cancel_for_sessions(s, server, ids); ui_split::cancel_for_sessions(s, server, ids); }
 }
 
-/// Drops each deleted session's shared outbox entries in the shared event-apply phase.
-pub(crate) fn drop_deleted_sessions(s: &mut App, ids: &[String]) {
+pub(crate) fn take_session_sends(s: &mut App, id: &str) -> Vec<Sent> {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { for sid in ids { opencode_feature_inbox::send_failed::outbox::drop_session(s, sid); } }
+    { opencode_feature_inbox::send_failed::outbox::drop_session(s, id) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { for sid in ids { let _ = (m.drop_session)(s, sid); } }
+    { ready_module(s).map_or_else(Vec::new, |m| (m.drop_session)(s, id)) }
 }
 
 /// Captures the post-restore composer fingerprint for a deferred `Draft` start once `send.rs` has

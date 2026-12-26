@@ -84,7 +84,12 @@ impl Log {
     /// Another window's outbox of the same server, joining this one (`windows::peer`): prompts
     /// this copy doesn't hold yet come in, keeping `Open` whenever either side already loaded
     /// this server's rows and merging any in-flight reads so nothing stays stuck in `Reading`.
-    pub fn absorb(&mut self, from: Log) {
+    pub fn absorb(&mut self, mut from: Log) {
+        if self.is_reading() && matches!(from.store, Store::Open { .. }) {
+            self.rebase_against(&from);
+        } else if from.is_reading() && matches!(self.store, Store::Open { .. }) {
+            from.rebase_against(self);
+        }
         self.restores.extend(from.restores);
         for s in from.sent {
             if !self.store.cancelled(&s.id) && !self.store.cancelled_session(&s.session) && !self.index.contains_key(&s.id) {
@@ -175,10 +180,15 @@ pub(super) fn take_mail(host: &mut dyn SendFailedHost) -> bool {
         changed |= !mail.is_empty();
         for m in mail {
             match m {
+                #[cfg(target_arch = "wasm32")]
+                Mail::Superseded { id, handoff } => {
+                    let Some(s) = host.unsent_mut().get_mut(&id) else { continue };
+                    if s.phase == Phase::Accepted || s.handoffs != handoff { continue; }
+                    s.row = store::Row::None; // Remove only our echo, leaving the shared row alone.
+                    remove_from_outbox(host, &id, AfterCheck::Delete);
+                }
                 Mail::NotSaved { id, handoff } => {
-                    if let Some(s) = host.unsent_mut().get_mut(&id) {
-                        s.row = store::Row::None;
-                    }
+                    if let Some(s) = host.unsent_mut().get_mut(&id) { s.row = store::Row::None; }
                     super::step_send(host, &id, Event::NotSaved { handoff });
                 }
                 Mail::NotSent { id, handoff } => {
@@ -222,9 +232,6 @@ fn stored_prompts(host: &mut dyn SendFailedHost, server: &str, rows: Result<Vec<
         let unsent = host.unsent_mut();
         unsent.store = Store::Open { server: server.to_owned() };
         for mut s in rows {
-            if unsent.get(&s.id).is_some() {
-                continue;
-            }
             machine::step(&mut s, Event::Reopened);
             unsent.note(s);
         }
@@ -714,12 +721,8 @@ impl OutboxAction {
 
 /// The bubble's or its menu's Retry now, Edit in composer or Delete.
 pub fn outbox_action(host: &mut dyn SendFailedHost, id: &str, action: &str) {
-    let Some(kind) = OutboxAction::parse(action) else {
-        return;
-    };
-    let Some(s) = host.unsent().get(id).filter(|s| s.journaled).cloned() else {
-        return;
-    };
+    let Some(kind) = OutboxAction::parse(action) else { return };
+    let Some(s) = host.unsent().get(id).filter(|s| s.journaled).cloned() else { return };
     match kind {
         OutboxAction::Retry => {
             if s.state() == State::Failed {
@@ -785,14 +788,13 @@ fn hand_over(writer: &opencode_kit::async_task::AsyncQueue<Write>, write: Write,
     Some(Forward::After { writer: writer.clone(), write: Box::new(write), handoff })
 }
 
-/// Drops and deletes every durable non-accepted outbox entry for `session` (fencing `Store::Reading`).
-pub fn drop_session(host: &mut dyn SendFailedHost, session: &str) -> bool {
+/// Retire the journal and echoes immediately. A rejected start still needs the editable
+/// contents, in outbox order, even when another window handles the deletion first.
+pub fn drop_session(host: &mut dyn SendFailedHost, session: &str) -> Vec<Sent> {
     let ids: Vec<String> = host.unsent_untracked().sent.iter()
         .filter(|s| s.session == session && s.journaled && s.phase != Phase::Accepted)
         .map(|s| s.id.clone())
         .collect();
-    let mut dropped = false;
-    for id in ids { dropped |= super::drop_cancelled(host, session, &id); }
     store::cancel_loading_session(host, session);
-    dropped
+    ids.iter().filter_map(|id| take_from_outbox(host, id)).collect()
 }

@@ -246,6 +246,9 @@ pub(crate) enum Row {
 
 /// What the storage thread reports back to the UI thread.
 pub(super) enum Mail {
+    /// Another tab owns the write or has already retired this row.
+    #[cfg(target_arch = "wasm32")]
+    Superseded { id: String, handoff: u32 },
     /// A row couldn't be committed (`handoff`: the write that waited on it never went).
     NotSaved { id: String, handoff: Option<u32> },
     /// Hand-off `handoff`'s row is durable, but the window's writer was gone.
@@ -452,22 +455,55 @@ pub(crate) fn key_after(seq: i64, id: &str, cur_seq: i64, cur_id: &str) -> bool 
     (seq, id) > (cur_seq, cur_id)
 }
 
-/// Drops restored rows whose sessions are gone (deleting their stored rows) and keeps the rest
-/// above the advanced sequence floor.
-pub(crate) fn prepare_restored_rows(host: &dyn super::SendFailedHost, server: &str, rows: Vec<Sent>) -> Vec<Sent> {
+/// The wall clock may have moved backwards since the previous launch. Rows already enqueued
+/// while Reading must follow the snapshot too, before any of them can be handed to a writer.
+pub(crate) fn prepare_restored_rows(host: &mut dyn super::SendFailedHost, server: &str, rows: Vec<Sent>) -> Vec<Sent> {
     let mut kept = Vec::with_capacity(rows.len());
     for s in rows {
         if host.is_session_deleted(&s.session) {
             host.with_storage(delete_op(server.to_owned(), s.id.clone()));
             continue;
         }
-        advance_seq_floor(s.seq);
-        kept.push(s);
+        if host.unsent_untracked().get(&s.id).is_none() { kept.push(s); }
+    }
+    if let Some(last) = kept.iter().map(|s| s.seq).max() {
+        advance_seq_floor(last);
+        if host.unsent_untracked().is_reading() {
+            let changed = host.unsent_mut().rebase_waiting(last);
+            for id in changed.into_iter().rev() {
+                if let Some(op) = host.unsent_mut().persist_op(&id, None) { host.with_storage(op); }
+            }
+        }
     }
     kept
 }
 
 impl Log {
+    /// Joining an already open peer supersedes this window's pending snapshot.
+    pub(super) fn rebase_against(&mut self, open: &Log) {
+        if let Some(last) = open.sent.iter().filter(|s| self.get(&s.id).is_none()).map(|s| s.seq).max() {
+            advance_seq_floor(last);
+            for id in self.rebase_waiting(last).into_iter().rev() { self.persist(&id, None); }
+        }
+    }
+
+    /// Queue-first rows have an explicit position and `after` anchors. Preserve them and
+    /// move only ordinary new submissions, in their original order. Updates omit `seq`.
+    pub(super) fn rebase_waiting(&mut self, mut last: i64) -> Vec<String> {
+        let mut changed = Vec::new();
+        for s in &mut self.sent {
+            if !s.journaled || s.operation.first_after().is_some()
+                || !matches!(s.phase, super::Phase::Waiting { .. } | super::Phase::Preparing) { continue; }
+            if s.seq <= last {
+                s.seq = next_seq();
+                s.row = Row::None;
+                changed.push(s.id.clone());
+            }
+            last = s.seq;
+        }
+        changed
+    }
+
     /// Builds the storage operation to land prompt `id` as it is now: its first row (with its
     /// bytes), the columns a step changed, or its removal once the server has it. `forward` goes
     /// to its writer once the row is durable. In memory, returns `None`.
@@ -486,6 +522,8 @@ impl Log {
         let first = s.row == Row::None;
         s.row = Row::Written;
         let handoff = forward.as_ref().map(Forward::handoff);
+        #[cfg(target_arch = "wasm32")]
+        let generation = s.handoffs;
         let (to, row_id) = (server.clone(), id.to_owned());
         let done: opencode_storage::Done = Box::new(move |result| match (result, forward) {
             (Ok(()), Some(f)) => {
@@ -493,6 +531,10 @@ impl Log {
                 f.settle(true, &to, row_id);
             }
             (Ok(()), None) => {}
+            // Discard the gated write. Reporting NotSaved would restore the other tab's
+            // prompt and try to recreate its journal row as Failed.
+            #[cfg(target_arch = "wasm32")]
+            (Err(e), _) if e.is_outbox_conflict() => post(&to, Mail::Superseded { id: row_id, handoff: generation }),
             (Err(e), forward) => {
                 opencode_kernel::diag_eprintln!("opencode-rune: outbox row {row_id} not saved: {e}");
                 if let Some(f) = forward {

@@ -1,5 +1,5 @@
 //! The outbox in IndexedDB (`outbox`, `blobs`) and per-server cross-tab pump lease coordination
-//! (`navigator.locks` with an atomic IndexedDB fencing-token lease fallback). Every `"sending"`
+//! (`navigator.locks` with an atomic IndexedDB fencing-token lease fallback). Every `Sending`
 //! claim revalidates durable row eligibility inside the IndexedDB `Readwrite` transaction so
 //! duplicate tabs can never double-send, and leases release immediately once claim transactions
 //! settle (never held across slow network I/O, disconnects, or unconfirmed rows).
@@ -28,6 +28,56 @@ use crate::web::idb::{
 use crate::web::{Web, lock_cache, now_ms};
 use crate::{Done, Loaded, OutboxAttachment, OutboxRow, StorageError};
 
+const CLAIMED: &str = "outbox row already claimed by another tab";
+const MISSING: &str = "outbox row missing";
+
+impl StorageError {
+    /// A stale local snapshot must be retired without putting it back as a failed row.
+    pub fn is_outbox_conflict(&self) -> bool {
+        matches!(self.0.as_str(), CLAIMED | MISSING)
+    }
+}
+
+fn tab_writer() -> i64 {
+    thread_local! { static WRITER: i64 = js_sys::Math::random().to_bits() as i64; }
+    WRITER.with(|id| *id)
+}
+
+fn sending(state: &str) -> bool {
+    matches!(state, "Sending" | "sending")
+}
+
+struct StoredRow {
+    row: OutboxRow,
+    writer: Option<i64>,
+}
+
+impl StoredRow {
+    fn can_update(&self, state: &str, operation: &str) -> bool {
+        let current = self.row.state.as_str();
+        // Only inspect the compact operation emitted by row::update. Legacy sends
+        // (MovingHome, SendFirst) can change representation when read back.
+        let creates = operation.starts_with(r#"{"Worktree":"#) || operation.starts_with(r#"{"Start":"#);
+        if creates && self.row.operation_json != operation {
+            // Prepared replaces the worktree request with its actual directory. A
+            // stale claim must never switch that Start (or a receipt's Send) back.
+            return current == "Preparing" && state == "Waiting";
+        }
+        let retry = creates && matches!(state, "Waiting" | "waiting" | "WorktreeReady");
+        if !sending(state) && !retry {
+            return true;
+        }
+        match current {
+            "Waiting" | "waiting" | "WorktreeReady" => true,
+            // Only the writer may re-save Sending (Edit/Delete or queue ordering)
+            // or report NotSent. A stale Retry in another tab cannot undo its claim.
+            "Sending" | "sending" => self.writer == Some(tab_writer()),
+            "Preparing" | "Failed" | "failed" => retry,
+            _ => false,
+        }
+    }
+}
+
 fn finish_load_outbox(
     cache: &Arc<std::sync::Mutex<crate::cache::Cache>>,
     done: Option<Loaded>,
@@ -39,7 +89,7 @@ fn finish_load_outbox(
             .iter()
             .filter_map(|v| v.as_string())
         {
-            if let Some(row) = outbox_from(&v) {
+            if let Some(StoredRow { row, .. }) = outbox_from(&v) {
                 rows.entry(row.server.clone()).or_default().push(row);
             }
         }
@@ -104,14 +154,17 @@ macro_rules! strict_seq {
 #[derive(Serialize)]
 struct OutboxRowRef<'a> {
     server: &'a str, id: &'a str, seq: i64, session: &'a str, state: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    writer: Option<i64>,
     operation_json: &'a str, draft_json: &'a str, prompt_json: Option<&'a str>,
     attachments: &'a [OutboxAttachment], paths_json: &'a str, inbox: bool, why: &'a str,
     after_check: Option<&'a str>, restored: bool, durable: bool, legacy_json: Option<&'a str>,
 }
 
-fn outbox_json(row: &OutboxRow) -> String {
+fn outbox_json(row: &OutboxRow, writer: Option<i64>) -> String {
     serde_json::to_string(&OutboxRowRef {
         server: &row.server, id: &row.id, seq: row.seq, session: &row.session, state: &row.state,
+        writer,
         operation_json: &row.operation_json, draft_json: &row.draft_json, prompt_json: row.prompt_json.as_deref(),
         attachments: &row.attachments, paths_json: &row.paths_json, inbox: row.inbox, why: &row.why,
         after_check: row.after_check.as_deref(), restored: row.restored, durable: row.durable, legacy_json: row.legacy_json.as_deref(),
@@ -120,7 +173,7 @@ fn outbox_json(row: &OutboxRow) -> String {
 
 /// Streams a stored outbox row without a `serde_json::Value` DOM, keeping lenient defaults,
 /// last-write-wins duplicate keys, and strict validation (`1e999` / `\uD800`) on skipped fields.
-fn outbox_from(text: &str) -> Option<OutboxRow> {
+fn outbox_from(text: &str) -> Option<StoredRow> {
     struct AttachmentItem(Option<OutboxAttachment>);
     impl<'de> serde::de::Deserialize<'de> for AttachmentItem {
         fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -171,9 +224,10 @@ fn outbox_from(text: &str) -> Option<OutboxRow> {
         }
         Ok(LenientAttachments(list))
     });
-    struct OutboxRowWire(Option<OutboxRow>);
+    struct OutboxRowWire(Option<StoredRow>);
     strict_map!('de, OutboxRowWire, OutboxRowWire(None), |map| {
         let mut row = OutboxRow { durable: true, ..OutboxRow::default() };
+        let mut writer = None;
         while let Some(KeyStr(k)) = map.next_key::<KeyStr<'de>>()? {
             match &*k {
                 "server" => row.server = map.next_value::<StrictVal<'de>>()?.into_string().unwrap_or_default(),
@@ -181,6 +235,7 @@ fn outbox_from(text: &str) -> Option<OutboxRow> {
                 "seq" => row.seq = map.next_value::<StrictVal<'de>>()?.as_i64().unwrap_or(0),
                 "session" => row.session = map.next_value::<StrictVal<'de>>()?.into_string().unwrap_or_default(),
                 "state" => row.state = map.next_value::<StrictVal<'de>>()?.into_string().unwrap_or_default(),
+                "writer" => writer = map.next_value::<StrictVal<'de>>()?.as_i64(),
                 "operation_json" => row.operation_json = map.next_value::<StrictVal<'de>>()?.into_string().unwrap_or_default(),
                 "draft_json" => row.draft_json = map.next_value::<StrictVal<'de>>()?.into_string().unwrap_or_default(),
                 "prompt_json" => row.prompt_json = map.next_value::<StrictVal<'de>>()?.into_string(),
@@ -195,7 +250,7 @@ fn outbox_from(text: &str) -> Option<OutboxRow> {
                 _ => { map.next_value::<StrictSkip>()?; }
             }
         }
-        Ok(OutboxRowWire((!row.server.is_empty() && !row.id.is_empty()).then_some(row)))
+        Ok(OutboxRowWire((!row.server.is_empty() && !row.id.is_empty()).then_some(StoredRow { row, writer })))
     });
     serde_json::from_str::<OutboxRowWire>(text).ok()?.0
 }
@@ -295,50 +350,39 @@ pub(crate) fn handle_put(web: &Rc<RefCell<Web>>, put: OutboxPut, done: Option<Do
         web.borrow_mut().touched.insert(id.clone(), now);
     }
     let row_key = key(&put.row.server, &put.row.id);
-    let is_claim = put.row.state == "sending";
-    let claim_server = is_claim.then(|| put.row.server.clone());
-    if is_claim {
-        let Ok(check_req) = rows.get(&row_key) else {
-            detach_watched(watched);
-            let _ = tx.abort();
-            return fail_done(done, "IndexedDB outbox claim read failed");
-        };
-        let payload = outbox_json(&put.row);
-        let (t, err_ok, err_read) = (tx.clone(), track.clone(), track.clone());
-        wire_req(
-            &check_req,
-            move |existing| {
-                let already_claimed = existing
-                    .as_string()
-                    .as_deref()
-                    .and_then(outbox_from)
-                    .is_some_and(|r| {
-                        matches!(r.state.as_str(), "sending" | "unconfirmed" | "accepted")
-                    });
-                if already_claimed {
-                    err_ok
-                        .set_if_empty(("outbox row already claimed by another tab".into(), false));
-                    let _ = t.abort();
-                    return;
-                }
-                watch_req_or_abort(
-                    rows.put_with_key(&JsValue::from_str(&payload), &row_key),
-                    &t,
-                    &err_ok,
-                    "IndexedDB outbox put failed",
-                );
-            },
-            move |err| err_read.set_if_empty(err),
-        );
-    } else {
-        match rows.put_with_key(&JsValue::from_str(&outbox_json(&put.row)), &row_key) {
-            Ok(req) => {
-                track.watch_req(&req, "IndexedDB outbox put failed");
-                watched.push(req);
+    let writer = sending(&put.row.state).then(tab_writer);
+    let claim_server = writer.map(|_| put.row.server.clone());
+    let Ok(check_req) = rows.get(&row_key) else {
+        detach_watched(watched);
+        let _ = tx.abort();
+        return fail_done(done, "IndexedDB outbox claim read failed");
+    };
+    let payload = outbox_json(&put.row, writer);
+    let state = put.row.state.clone();
+    let operation = put.row.operation_json.clone();
+    let (t, err_ok, err_read) = (tx.clone(), track.clone(), track.clone());
+    wire_req(
+        &check_req,
+        move |existing| {
+            // A full put can also be a queue reorder. Don't let a stale copy put an
+            // already claimed row back into Waiting, even before its own claim runs.
+            let eligible = existing.is_undefined() || existing.as_string().as_deref().and_then(outbox_from).is_some_and(|stored| {
+                (writer.is_some() || stored.row.state.eq_ignore_ascii_case(&state)) && stored.can_update(&state, &operation)
+            });
+            if !eligible {
+                err_ok.set_if_empty((CLAIMED.into(), false));
+                let _ = t.abort();
+                return;
             }
-            Err(e) => return fail_write(&tx, watched, &e, done),
-        }
-    }
+            watch_req_or_abort(
+                rows.put_with_key(&JsValue::from_str(&payload), &row_key),
+                &t,
+                &err_ok,
+                "IndexedDB outbox put failed",
+            );
+        },
+        move |err| err_read.set_if_empty(err),
+    );
     settle(web, &tx, track, Written::Put(put.row), claim_server, done);
 }
 
@@ -358,8 +402,8 @@ pub(crate) fn handle(web: &Rc<RefCell<Web>>, op: OutboxOp, done: Option<Done>) {
                 return fail_done(done, "IndexedDB outbox read failed");
             };
             let track = TxErrTrack::new();
-            let is_claim = update.state == "sending";
-            let claim_server = is_claim.then(|| server.clone());
+            let writer = sending(&update.state).then(tab_writer);
+            let claim_server = writer.map(|_| server.clone());
             let (u, k, t, err_ok, err_read) = (
                 update.clone(),
                 key(&server, &id),
@@ -370,31 +414,27 @@ pub(crate) fn handle(web: &Rc<RefCell<Web>>, op: OutboxOp, done: Option<Done>) {
             wire_req(
                 &req,
                 move |v| match v.as_string().as_deref().and_then(outbox_from) {
-                    Some(mut row) => {
-                        if is_claim
-                            && matches!(row.state.as_str(), "sending" | "unconfirmed" | "accepted")
-                        {
-                            err_ok.set_if_empty((
-                                "outbox row already claimed by another tab".into(),
-                                false,
-                            ));
+                    Some(stored) => {
+                        if !stored.can_update(&u.state, &u.operation_json) {
+                            err_ok.set_if_empty((CLAIMED.into(), false));
                             let _ = t.abort();
                             return;
                         }
+                        let mut row = stored.row;
                         row.state = u.state;
                         row.why = u.why;
                         row.after_check = u.after_check;
                         row.restored = u.restored;
                         row.operation_json = u.operation_json;
                         watch_req_or_abort(
-                            rows.put_with_key(&JsValue::from_str(&outbox_json(&row)), &k),
+                            rows.put_with_key(&JsValue::from_str(&outbox_json(&row, writer)), &k),
                             &t,
                             &err_ok,
                             "IndexedDB outbox update failed",
                         );
                     }
                     None => {
-                        err_ok.set_if_empty(("outbox row missing".into(), false));
+                        err_ok.set_if_empty((MISSING.into(), false));
                         let _ = t.abort();
                     }
                 },
@@ -493,23 +533,23 @@ fn read(web: &Rc<RefCell<Web>>, server: String, adopt: Vec<String>, done: super:
     wire_req(
         &req,
         move |all| {
-            let rows: Vec<OutboxRow> = js_sys::Array::from(&all)
+            let rows: Vec<StoredRow> = js_sys::Array::from(&all)
                 .iter()
                 .filter_map(|v| v.as_string())
                 .filter_map(|t| outbox_from(&t))
                 .collect();
             let mut mine: HashSet<String> = rows
                 .iter()
-                .filter(|r| r.server == target)
-                .map(|r| r.id.clone())
+                .filter(|r| r.row.server == target)
+                .map(|r| r.row.id.clone())
                 .collect();
-            for mut row in rows {
+            for StoredRow { mut row, writer } in rows {
                 if row.server != target && adopt.contains(&row.server) {
                     let old_key = key(&row.server, &row.id);
                     if mine.insert(row.id.clone()) {
                         row.server.clone_from(&target);
                         let res = store.put_with_key(
-                            &JsValue::from_str(&outbox_json(&row)),
+                            &JsValue::from_str(&outbox_json(&row, writer)),
                             &key(&target, &row.id),
                         );
                         if !watch_req_or_abort(

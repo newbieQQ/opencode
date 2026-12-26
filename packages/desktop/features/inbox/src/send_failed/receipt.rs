@@ -115,7 +115,16 @@ impl super::Log {
         for k in self.checks.keys() {
             total = total.saturating_add(k.capacity());
         }
-        for s in &self.sent {
+        total.saturating_add(super::Sent::heap_bytes(&self.sent, seen_bytes))
+    }
+}
+
+impl super::Sent {
+    /// Payloads may also be owned by a pending session-deletion event.
+    pub fn heap_bytes(rows: &[Self], seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
+        use std::sync::Arc;
+        let mut total = 0usize;
+        for s in rows {
             total = total
                 .saturating_add(s.session.capacity())
                 .saturating_add(s.id.capacity())

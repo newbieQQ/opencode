@@ -150,8 +150,8 @@ pub struct Done {
     pub deleted: Box<[String]>,
     /// First surviving ancestor of a deleted session, snapshotted before `apply_deleted` prunes `sessions`.
     pub(crate) deleted_parent: Option<Box<str>>,
-    /// Shared requests disappear once, but each window owns its form drafts and reply state.
-    pub(crate) deleted_requests: Box<[String]>,
+    /// Window-local cleanup and a provisional start's draft survive the shared removal.
+    pub(crate) deleted_work: Option<Box<deleted::DeletedWork>>,
 }
 
 /// A session-scoped live event that changes what the open timeline shows, its tail included: a
@@ -277,6 +277,13 @@ impl App {
 
     /// Only live deliveries opt in, never a history page, replay on open, or reconnect read.
     pub(crate) fn live_event(&mut self, ty: String, data: Value, tx: &mut Tx) -> bool {
+        if ty == "session.deleted" {
+            // Direct replies and fixture playback bypass the peer queue. Run its per-window
+            // cleanup here too, without counting the same reply as a second connection signal.
+            let heard = self.apply_shared(Incoming::Event { ty, data });
+            let mut need_heard_check = false;
+            return incoming::react_heard(self, &heard, false, &mut need_heard_check, tx);
+        }
         let Heard::Event(e) = self.apply_shared(Incoming::Event { ty, data }) else { return false };
         self.react_live(&e, tx)
     }

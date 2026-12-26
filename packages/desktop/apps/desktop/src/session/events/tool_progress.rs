@@ -729,8 +729,8 @@ impl Heard {
                         std::mem::size_of::<StreamUsageUpdated>().saturating_add(u.heap_bytes())
                     }))
                     .saturating_add(std::mem::size_of_val(&*e.done.deleted))
-                    .saturating_add(std::mem::size_of_val(&*e.done.deleted_requests))
-                    .saturating_add(e.done.deleted.iter().chain(&e.done.deleted_requests)
+                    .saturating_add(e.done.deleted_work.as_deref().map_or(0, |w| w.heap_bytes(seen)))
+                    .saturating_add(e.done.deleted.iter()
                         .fold(0usize, |a, s| a.saturating_add(s.capacity())))
                     .saturating_add(e.done.deleted_parent.as_deref().map_or(0, str::len))
                     .saturating_add(

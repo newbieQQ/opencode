@@ -703,11 +703,13 @@ impl App {
             *self.projects = projects;
         }
         if let Some(mut active) = f.active.filter(|_| !joined) {
-            active.retain(|id| !self.stops.pending(id));
+            active.retain(|id| !self.stops.pending(id) && !self.deleted_sessions.contains(id));
             *self.running = active;
             self.stops.active_sync.mark_boot_synced();
         }
-        if let Some(sessions) = f.sessions {
+        if let Some(mut sessions) = f.sessions.filter(|_| !joined || self.sessions.is_empty()) {
+            // Boot reads can predate a deletion in the window that owns the live copy.
+            sessions.retain(|info| !self.deleted_sessions.contains(info.id.as_str()));
             // The saved list stood in for this one: a session the server no longer lists goes.
             let key = crate::servers::runtime::active(self).as_str().to_owned();
             if let Some(saved) = self.launch.saved_lists.remove(&key) { saved.retire(&mut self.sessions); }

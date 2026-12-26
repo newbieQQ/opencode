@@ -213,6 +213,7 @@ fn remove_boot_preview(host: &mut dyn RestoreHost, server: &ServerKey, id: &str)
 /// The boot packet's preview of `id`, decoded into its transcript so Frame 0 draws immediately.
 /// Returns the normalized server key whose preview was loaded so callers query [`older_on`] directly.
 pub(crate) fn take_boot_preview(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) -> Option<ServerKey> {
+    if host.session_deleted(server, id) { return None; }
     let norm = host.normalize_peer_key(server);
     let (stored_server, bytes) = remove_boot_preview(host, &norm, id)
         .or_else(|| host.storage_boot_preview(server.as_str(), id).map(|(_, b)| (norm.clone(), b)))

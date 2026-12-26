@@ -65,7 +65,7 @@ fn is_non_heard(m: &Incoming) -> bool {
     ) || matches!(m, Incoming::DefaultDirectory(_, d) if d.is_empty())
 }
 
-fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_heard_check: &mut bool, tx: &mut Tx) -> bool {
+pub(super) fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_heard_check: &mut bool, tx: &mut Tx) -> bool {
     let mut changed = false;
     let is_status = matches!(h, crate::events::Heard::Message(m) if is_non_heard(m));
     if is_status {
@@ -93,8 +93,8 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                 // A window can know additional descendants through its saved navigation state.
                 let shared = e.done.deleted.len().max(1);
                 if ids.len() > shared {
-                    let (_, requests) = s.drop_deleted_data(&ids[shared..]);
-                    for rid in &requests { forget_pending(s, rid); }
+                    let (_, work) = s.drop_deleted_data(&ids[shared..]);
+                    for rid in &work.requests { forget_pending(s, rid); }
                 }
                 let id_set: Option<HashSet<&str>> = (ids.len() > 16
                     || (ids.len() > 2 && s.sidebar_inbox.state_untracked().archives.get(&server).is_some_and(|a| a.list.len() > 16)))

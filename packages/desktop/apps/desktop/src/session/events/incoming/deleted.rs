@@ -16,6 +16,31 @@ const TOMBSTONE_MAX_BYTES: usize = 64 * 1024;
 const TOMBSTONE_REST_MAX_ENTRIES: usize = 256;
 const TOMBSTONE_REST_MAX_BYTES: usize = 16 * 1024;
 
+/// Queued only on a deletion. Every window forgets its own replies, but only the
+/// window holding the matching start can move its unsent prompts back to the draft.
+pub(crate) struct DeletedWork {
+    pub requests: Box<[String]>,
+    starts: std::cell::RefCell<Vec<crate::send_failed::Sent>>,
+}
+
+impl DeletedWork {
+    pub(crate) fn take_start(&self, session: &str, held: &str) -> Vec<crate::send_failed::Sent> {
+        let mut rows = self.starts.borrow_mut();
+        if !rows.iter().any(|s| s.session == session && s.id == held) { return Vec::new(); }
+        rows.extract_if(.., |s| s.session == session).collect()
+    }
+
+    #[cfg(feature = "perf-monitor")]
+    pub(crate) fn heap_bytes(&self, seen: &mut HashSet<usize>) -> usize {
+        let rows = self.starts.borrow();
+        size_of::<Self>()
+            .saturating_add(std::mem::size_of_val(&*self.requests))
+            .saturating_add(self.requests.iter().map(String::capacity).sum::<usize>())
+            .saturating_add(rows.capacity().saturating_mul(size_of::<crate::send_failed::Sent>()))
+            .saturating_add(crate::send_failed::Sent::heap_bytes(&rows, seen))
+    }
+}
+
 /// Sessions deleted on one server (`session.deleted`) until created again. Lives in that server's
 /// shared `ServerData` beside `inboxes`, so every window of the server reads the same tombstones.
 #[derive(Default)]
@@ -356,19 +381,25 @@ impl App {
             };
             (surviving_parent, removed)
         };
-        let (changed, requests) = self.drop_deleted_data(&gone);
+        let (changed, work) = self.drop_deleted_data(&gone);
         done.info |= removed || changed;
         done.deleted = gone.into_boxed_slice();
         done.deleted_parent = surviving_parent;
-        done.deleted_requests = requests;
+        if !work.requests.is_empty() || !work.starts.borrow().is_empty() {
+            done.deleted_work = Some(Box::new(work));
+        }
     }
 
-    pub(super) fn drop_deleted_data(&mut self, gone: &[String]) -> (bool, Box<[String]>) {
+    pub(super) fn drop_deleted_data(&mut self, gone: &[String]) -> (bool, DeletedWork) {
         let mut removed = false;
+        let mut starts = Vec::new();
         for id in gone {
             self.deleted_sessions.insert(id);
             if Tracked::untracked(&self.running).contains(id) { removed |= self.running.remove(id); }
             if Tracked::untracked(&self.inboxes).contains_key(id) { removed |= self.inboxes.remove(id).is_some(); }
+            let rows = crate::queue::split::take_session_sends(self, id);
+            removed |= !rows.is_empty();
+            if rows.iter().any(crate::send_failed::Sent::creates) { starts.extend(rows); }
         }
         let keys = (gone.len() > INDEX_THRESHOLD).then(|| gone.iter().map(String::as_str).collect::<HashSet<_>>());
         let deleted = |sid: &str| keys.as_ref().map_or_else(|| gone.iter().any(|id| id == sid), |k| k.contains(sid));
@@ -381,7 +412,6 @@ impl App {
             self.requests.retain(|(sid, _)| !deleted(sid));
             removed = true;
         }
-        crate::queue::split::drop_deleted_sessions(self, gone);
-        (removed, requests.into_iter().collect())
+        (removed, DeletedWork { requests: requests.into_iter().collect(), starts: starts.into() })
     }
 }
