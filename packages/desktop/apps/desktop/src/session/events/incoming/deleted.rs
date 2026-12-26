@@ -2,14 +2,162 @@
 //! descendant sessions in BFS order without per-node allocations, and maintains `session_states`
 //! parent-count snapshots across `missing_on_server` updates.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
-use opencode_kit::servers::ServerKey;
+use opencode_kit::{client::Incoming, servers::ServerKey};
 use rune::Tracked;
 
 use crate::{App, Route};
 
 const INDEX_THRESHOLD: usize = 8;
+
+const TOMBSTONE_MAX_ENTRIES: usize = 1024;
+const TOMBSTONE_MAX_BYTES: usize = 64 * 1024;
+const TOMBSTONE_REST_MAX_ENTRIES: usize = 256;
+const TOMBSTONE_REST_MAX_BYTES: usize = 16 * 1024;
+
+/// Sessions deleted on one server (`session.deleted`) until created again. Lives in that server's
+/// shared `ServerData` beside `inboxes`, so every window of the server reads the same tombstones.
+#[derive(Default)]
+pub(crate) struct DeletedTombstones {
+    ids: HashMap<Box<str>, u64>,
+    order: VecDeque<Box<str>>,
+    del_gen: u64,
+    /// Logical bytes of live entries (`ids` + the FIFO copy), maintained in O(1).
+    live_bytes: usize,
+}
+
+impl DeletedTombstones {
+    /// Logical bytes one tombstone retains: the ID boxed once in the map and once in the FIFO.
+    fn entry_bytes(sid: &str) -> usize {
+        sid.len().saturating_mul(2).saturating_add(std::mem::size_of::<Box<str>>().saturating_mul(2)).saturating_add(std::mem::size_of::<u64>())
+    }
+
+    pub(crate) fn contains(&self, sid: &str) -> bool {
+        self.ids.contains_key(sid)
+    }
+
+    pub(in super::super) fn ignores(&self, message: &Incoming) -> bool {
+        if self.ids.is_empty() { return false; }
+        let sid = match message {
+            Incoming::Event { ty, data } if ty == "form.created" && data["form"].is_object() => {
+                data["form"]["sessionID"].as_str().unwrap_or_default()
+            }
+            Incoming::Event { ty, data } if !matches!(ty.as_str(), "session.created" | "session.deleted") => {
+                data["sessionID"].as_str().unwrap_or_default()
+            }
+            Incoming::Delta(d) => &d.session_id,
+            Incoming::StepStreamed(step) => &step.session_id,
+            Incoming::PartLifecycle(part) => &part.session_id,
+            Incoming::UsageUpdated(usage) => &usage.session_id,
+            Incoming::ToolEvent(tool) => &tool.session_id,
+            Incoming::ToolProgress { session_id, .. } => session_id,
+            _ => return false,
+        };
+        self.contains(sid)
+    }
+
+    pub(crate) fn insert(&mut self, sid: &str) {
+        if sid.is_empty() {
+            return;
+        }
+        self.del_gen = self.del_gen.saturating_add(1);
+        if self.ids.insert(sid.into(), self.del_gen).is_none() {
+            self.live_bytes = self.live_bytes.saturating_add(Self::entry_bytes(sid));
+        } else {
+            self.order.retain(|id| &**id != sid);
+        }
+        self.order.push_back(sid.into());
+        self.trim(TOMBSTONE_MAX_ENTRIES, TOMBSTONE_MAX_BYTES);
+    }
+
+    pub(crate) fn remove(&mut self, sid: &str) {
+        if self.ids.remove(sid).is_none() {
+            return;
+        }
+        self.order.retain(|id| &**id != sid);
+        self.live_bytes = self.live_bytes.saturating_sub(Self::entry_bytes(sid));
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.del_gen
+    }
+
+    /// Only a read started after deletion can establish that the session exists again.
+    pub(crate) fn accepts_read(&mut self, sid: &str, issued_gen: u64) -> bool {
+        let Some(&deleted) = self.ids.get(sid) else { return true };
+        if issued_gen < deleted { return false; }
+        self.remove(sid);
+        true
+    }
+
+    /// Merges another copy's tombstones (a window joining the server's shared peer).
+    pub(crate) fn absorb(&mut self, from: Self) {
+        self.del_gen = self.del_gen.max(from.del_gen);
+        for sid in from.order {
+            self.insert(&sid);
+        }
+    }
+
+    fn trim(&mut self, max_entries: usize, max_bytes: usize) {
+        while self.order.len() > max_entries || self.live_bytes > max_bytes {
+            let Some(sid) = self.order.pop_front() else { break };
+            self.ids.remove(&*sid);
+            self.live_bytes = self.live_bytes.saturating_sub(Self::entry_bytes(&sid));
+        }
+        self.shrink_capacity();
+    }
+
+    fn shrink_capacity(&mut self) {
+        let target = self.ids.len().max(4);
+        if self.ids.capacity() > target.saturating_mul(2) {
+            self.ids.shrink_to(target);
+        }
+        let target = self.order.len().max(8);
+        if self.order.capacity() > target.saturating_mul(2) {
+            self.order.shrink_to(target);
+        }
+    }
+
+    pub(crate) fn reclaim(&mut self, aggressive: bool) {
+        if aggressive {
+            self.trim(TOMBSTONE_REST_MAX_ENTRIES, TOMBSTONE_REST_MAX_BYTES);
+        } else {
+            self.shrink_capacity();
+        }
+    }
+
+    /// Approximate heap bytes retained by the set, deque and boxed IDs for `perf-monitor`.
+    #[cfg(feature = "perf-monitor")]
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut bytes = self.ids.capacity().saturating_mul(std::mem::size_of::<(Box<str>, u64)>());
+        bytes = bytes.saturating_add(self.order.capacity().saturating_mul(std::mem::size_of::<Box<str>>()));
+        for id in self.ids.keys() {
+            bytes = bytes.saturating_add(id.len());
+        }
+        for id in &self.order {
+            bytes = bytes.saturating_add(id.len());
+        }
+        bytes
+    }
+}
+
+pub(crate) fn note_session_created(s: &mut App, sid: &str) {
+    s.deleted_sessions.remove(sid);
+}
+
+pub(crate) fn session_is_deleted(s: &App, sid: &str) -> bool {
+    s.deleted_sessions.contains(sid)
+}
+
+#[cfg(feature = "perf-monitor")]
+pub(crate) fn tombstone_bytes(s: &App) -> usize {
+    s.deleted_sessions.estimated_bytes()
+}
+
+pub(crate) fn reclaim_tombstones(s: &mut App, aggressive: bool) {
+    s.deleted_sessions.reclaim(aggressive);
+}
 
 pub(super) fn deleted_ids(s: &App, server: &ServerKey, id: &str, deleted: &[String]) -> (Vec<String>, bool) {
     let mut ids = Vec::with_capacity(deleted.len().max(1));
@@ -109,10 +257,13 @@ pub(super) fn update_parent_counts<'a>(
 
 impl App {
     /// Removes `sid` and any descendant subagents from the server's shared session data when
-    /// `session.deleted` arrives over SSE. Returns `(removed_any, deleted_ids, surviving_parent)`
-    /// where `deleted_ids` always begins with `sid` plus any descendants found in `self.sessions`,
-    /// and `surviving_parent` is the first surviving ancestor of `sid` snapshotted before removal.
-    pub(in super::super) fn apply_deleted(&mut self, sid: &str) -> (bool, Vec<String>, Option<String>) {
+    /// `session.deleted` arrives over SSE. Snapshot the surviving parent and removed IDs for
+    /// every window before discarding their shared rows.
+    pub(in super::super) fn apply_deleted(&mut self, sid: &str, done: &mut super::super::Done) {
+        if let crate::Source::Live { server, .. } = Tracked::untracked(&self.source) {
+            // A read issued after deletion must not join an older native GET on this server.
+            server.invalidate_inflight_gets();
+        }
         let mut gone = vec![sid.to_owned()];
         let mut any_in_sessions = false;
         let sessions_len = {
@@ -180,7 +331,7 @@ impl App {
             }
             sessions.len()
         };
-        let (surviving_parent, mut removed) = {
+        let (surviving_parent, removed) = {
             let gone_set: Option<HashSet<&str>> = (gone.len() > INDEX_THRESHOLD && sessions_len > INDEX_THRESHOLD)
                 .then(|| gone.iter().map(String::as_str).collect());
             let is_gone = |cand: &str| match &gone_set {
@@ -195,7 +346,7 @@ impl App {
                         && (self.session_untracked(anc).is_some()
                             || !crate::session_state::is_missing(self, anc))
                 })
-                .map(str::to_owned);
+                .map(Box::from);
             let removed = if any_in_sessions {
                 let before = Tracked::untracked(&self.sessions).len();
                 self.sessions.retain(|s| !is_gone(s.id.as_str()));
@@ -205,10 +356,32 @@ impl App {
             };
             (surviving_parent, removed)
         };
-        for id in &gone {
+        let (changed, requests) = self.drop_deleted_data(&gone);
+        done.info |= removed || changed;
+        done.deleted = gone.into_boxed_slice();
+        done.deleted_parent = surviving_parent;
+        done.deleted_requests = requests;
+    }
+
+    pub(super) fn drop_deleted_data(&mut self, gone: &[String]) -> (bool, Box<[String]>) {
+        let mut removed = false;
+        for id in gone {
+            self.deleted_sessions.insert(id);
             if Tracked::untracked(&self.running).contains(id) { removed |= self.running.remove(id); }
             if Tracked::untracked(&self.inboxes).contains_key(id) { removed |= self.inboxes.remove(id).is_some(); }
         }
-        (removed, gone, surviving_parent)
+        let keys = (gone.len() > INDEX_THRESHOLD).then(|| gone.iter().map(String::as_str).collect::<HashSet<_>>());
+        let deleted = |sid: &str| keys.as_ref().map_or_else(|| gone.iter().any(|id| id == sid), |k| k.contains(sid));
+        let requests: HashSet<_> = Tracked::untracked(&self.requests).iter()
+            .filter(|(sid, _)| deleted(sid)).map(|(_, id)| id.clone())
+            .chain(Tracked::untracked(&self.pending).iter().filter(|p| deleted(p.session())).map(|p| p.id().to_owned()))
+            .collect();
+        if !requests.is_empty() {
+            self.pending.retain(|p| !deleted(p.session()));
+            self.requests.retain(|(sid, _)| !deleted(sid));
+            removed = true;
+        }
+        crate::queue::split::drop_deleted_sessions(self, gone);
+        (removed, requests.into_iter().collect())
     }
 }

@@ -99,6 +99,8 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     fn is_session_here(&self, session: &str) -> bool;
     /// Whether this window holds an active pending start for `session` (`Starts::has`).
     fn is_session_starting(&self, _session: &str) -> bool { false }
+    /// Whether `session` was deleted on its server (tombstoned until recreated).
+    fn is_session_deleted(&self, _session: &str) -> bool { false }
 
     /// Active composer text editor.
     fn composer(&self) -> &TextEdit;
@@ -300,7 +302,7 @@ impl Log {
     pub fn note(&mut self, s: Sent) {
         self.sent.retain(|x| x.id != s.id);
         self.sent.push(s);
-        self.sent.sort_by_key(|x| x.seq);
+        self.sent.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
         if self.sent.len() > KEEP {
             // Never discard words the user still needs to recover.
             if let Some(i) = self.sent.iter().position(|x| x.phase == Phase::Accepted) {
@@ -721,7 +723,7 @@ pub fn admitted_send(host: &mut dyn SendFailedHost, id: &str) -> bool {
     let first_op = durable
         .and_then(|s| s.operation.first_after().map(|after| (s.session.clone(), after.to_vec())));
     let synced = first_op.as_ref().is_some_and(|(session, _)| host.inboxes().get(session).is_some_and(|i| i.synced));
-    if let Some(s) = host.unsent().durable(id).filter(|s| s.inbox).cloned() {
+    if let Some(s) = host.unsent().durable(id).filter(|s| s.inbox && !host.is_session_deleted(&s.session)).cloned() {
         move_to_inbox(host, &s, true);
     }
     let changed = accept_send(host, id);

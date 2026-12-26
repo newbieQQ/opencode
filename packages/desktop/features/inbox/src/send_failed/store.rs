@@ -428,8 +428,9 @@ fn read_op(server: &str, adopt_urls: &[String], adopt_default_hash: bool, window
 
 /// Orders a server's prompts across launches: later than any stored before, with headroom for
 /// queue-first prompts inserted ahead of waiting entries.
+static LAST: AtomicI64 = AtomicI64::new(0);
+
 pub fn next_seq() -> i64 {
-    static LAST: AtomicI64 = AtomicI64::new(0);
     let now = opencode_platform::wall_ms().saturating_mul(1000);
     let mut last = LAST.load(Ordering::Relaxed);
     loop {
@@ -439,6 +440,31 @@ pub fn next_seq() -> i64 {
             Err(seen) => last = seen,
         }
     }
+}
+
+/// Raises the global sequence floor so entries persisted behind `seq` are ordered before new ones.
+pub fn advance_seq_floor(seq: i64) {
+    LAST.fetch_max(seq, Ordering::Relaxed);
+}
+
+/// Deterministic outbox ordering: compares `(seq, id)` pairs.
+pub(crate) fn key_after(seq: i64, id: &str, cur_seq: i64, cur_id: &str) -> bool {
+    (seq, id) > (cur_seq, cur_id)
+}
+
+/// Drops restored rows whose sessions are gone (deleting their stored rows) and keeps the rest
+/// above the advanced sequence floor.
+pub(crate) fn prepare_restored_rows(host: &dyn super::SendFailedHost, server: &str, rows: Vec<Sent>) -> Vec<Sent> {
+    let mut kept = Vec::with_capacity(rows.len());
+    for s in rows {
+        if host.is_session_deleted(&s.session) {
+            host.with_storage(delete_op(server.to_owned(), s.id.clone()));
+            continue;
+        }
+        advance_seq_floor(s.seq);
+        kept.push(s);
+    }
+    kept
 }
 
 impl Log {

@@ -389,12 +389,15 @@ impl App {
         let owner = Tracked::untracked(&self.queue.starts).server_of(&info.id);
         if owner != Some(crate::servers::runtime::active(self)) { return owner.map(|_| false); }
         let id = info.id.to_string();
+        let deleted = self.deleted_sessions.contains(info.id.as_str());
         match self.queue.starts.step(&id, Event::CreateAck).into_iter().next() {
             Some(Effect::Promote) => {
+                if deleted { return Some(false); }
                 self.finish_promote_start(&id, Some(std::mem::take(info)), tx);
                 Some(true)
             }
             Some(Effect::AbsorbCreated) => {
+                if deleted { return Some(false); }
                 let mut info = std::mem::take(info);
                 if let Some(old) = self.session_untracked(&id) {
                     info.updated = info.updated.max(old.updated);
@@ -418,10 +421,10 @@ impl App {
                         info.model.clone_from(&old.model);
                     }
                 }
-                Some(crate::incoming::reply(self, Incoming::Info(info), tx))
+                Some(crate::incoming::reply(self, Incoming::Info(info, 0), tx))
             }
             Some(Effect::CancelCreated) => {
-                if self.session(&id).is_none() {
+                if !deleted && self.session(&id).is_none() {
                     self.sessions.insert(0, std::mem::take(info));
                 }
                 self.write_quiet(Write::Interrupt(id)).ok();
@@ -485,7 +488,7 @@ impl App {
                     self.release_prepared(&held.id, Some(directory));
                 }
                 Effect::Lookup => {
-                    if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Lookup(id.to_owned())).ok(); }
+                    if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Lookup(id.to_owned(), self.deleted_sessions.generation())).ok(); }
                 }
                 Effect::Promote | Effect::AbsorbCreated | Effect::CancelCreated => {}
                 Effect::Rollback { directory, draft, held, worktree, why } => self.roll_back_start(id, directory, draft, held, worktree, why, tx),
@@ -556,7 +559,7 @@ impl App {
         crate::session_state::known(self, id, tx);
         if matches!(&*self.source, Source::Live { requests: Some(_), .. }) {
             if let Source::Live { requests: Some(r), .. } = &*self.source {
-                if !had_info { r.send(Request::Info(id.to_owned())).ok(); }
+                if !had_info { r.send(Request::Info(id.to_owned(), self.deleted_sessions.generation())).ok(); }
                 if !self.pages.has_pool() { r.send(Request::Session(id.to_owned())).ok(); }
             }
             self.send_inbox_request(id);

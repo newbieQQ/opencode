@@ -18,6 +18,8 @@ use serde_json::Value;
 
 use crate::{App, Route, Source, pickers, servers};
 
+use self::incoming::deleted;
+
 mod adopt;
 mod child_summary;
 mod edits;
@@ -38,6 +40,8 @@ pub(crate) use tool_progress::rc_heard_bytes;
 /// A stream message after `apply_shared`, for each window's `react`.
 pub enum Heard {
     Event(StreamEvent),
+    /// A late event for a deleted session must not reach any window's reaction handlers.
+    Ignored,
     /// Anything else the stream says: it reconnected, or a line about the stream.
     Message(Box<Incoming>),
 }
@@ -143,9 +147,11 @@ pub struct Done {
     pub renamed: bool,
     pub project: bool,
     /// Session and descendant IDs removed by `session.deleted`.
-    pub deleted: Vec<String>,
+    pub deleted: Box<[String]>,
     /// First surviving ancestor of a deleted session, snapshotted before `apply_deleted` prunes `sessions`.
-    pub(crate) deleted_parent: Option<String>,
+    pub(crate) deleted_parent: Option<Box<str>>,
+    /// Shared requests disappear once, but each window owns its form drafts and reply state.
+    pub(crate) deleted_requests: Box<[String]>,
 }
 
 /// A session-scoped live event that changes what the open timeline shows, its tail included: a
@@ -198,6 +204,7 @@ impl App {
     /// A stream message into the server's copy, once (`windows::peer::heard`), retaining compact
     /// deferred payloads for zero-DOM events only when at least one peer window listens.
     pub(crate) fn apply_shared_for_peer(&mut self, m: Incoming, keep: EventDataWants) -> Heard {
+        if self.deleted_sessions.ignores(&m) { return Heard::Ignored; }
         match m {
             Incoming::Delta(delta) => self.apply_delta_shared(delta, keep.delta_data),
             Incoming::StepStreamed(step) => self.apply_step_streamed_shared(step, keep.step_data),
@@ -308,6 +315,9 @@ impl App {
         if ty == "session.usage.updated" {
             return Done { usage_only: self.usage_updated(sid, data["cost"].as_f64()), ..Done::default() };
         }
+        if ty == "session.created" && !sid.is_empty() {
+            deleted::note_session_created(self, sid);
+        }
         let running_child = ty == "session.execution.succeeded" && self.has_running_child(sid);
         let mut done = Done { status: self.apply_status(ty, data, sid), running_child, ..Done::default() };
         if ty.starts_with("session.inbox.") && !sid.is_empty() {
@@ -337,6 +347,26 @@ impl App {
             }
             if ty == "session.inbox.delivered" && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty()) {
                 crate::stop::send_settled(self, sid, id);
+                if !compaction_delivery {
+                    let loaded = rune::Tracked::untracked(&self.transcripts).get(sid);
+                    if loaded.is_some_and(|t| !t.contains_id(id)) {
+                        // A dropped enqueue leaves no payload to promote. An older page can still
+                        // be in flight, and the page pool coalesces reads with the same key.
+                        if let Source::Live { server, requests: Some(r), .. } = rune::Tracked::untracked(&self.source) {
+                            server.invalidate_inflight_gets();
+                            if self.pages.is_fetching_newest(sid) {
+                                r.send(Request::Session(sid.to_owned())).ok();
+                            } else {
+                                self.reload_session(sid);
+                            }
+                        }
+                    } else if data["eventSeq"].is_u64() && loaded.is_some() {
+                        done.transcript = self.transcript_edits.edit(&mut self.transcripts, sid, |t| {
+                            let dirty = t.order_delivery(id, data);
+                            (dirty, dirty.is_some())
+                        }).unwrap_or(false);
+                    }
+                }
             } else if ty == "session.inbox.cancelled" && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty()) {
                 crate::stop::send_failed(self, sid, id);
             }
@@ -351,8 +381,7 @@ impl App {
                 self.stops.clear_idle_send(sid, None);
                 self.stops.forget(sid);
             }
-            let (removed, deleted, deleted_parent) = self.apply_deleted(sid);
-            (done.info, done.deleted, done.deleted_parent) = (done.info | removed, deleted, deleted_parent);
+            self.apply_deleted(sid, &mut done);
         }
         if Transcript::may_apply(ty) {
             (done.transcript, done.child_summary) = self.apply_transcript_event(ty, data, sid, now);
@@ -526,7 +555,7 @@ impl App {
                     });
                 }
                 // The server's own idle mark, like Desktop's re-read after a run ends.
-                if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Info(sid.to_owned())).ok(); }
+                if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Info(sid.to_owned(), self.deleted_sessions.generation())).ok(); }
                 // Reconcile pending requests when a run ends: interrupting a tool waiting on
                 // permission drops it in `Effect.ensuring` without emitting `permission.replied`
                 // (`packages/core/src/permission.ts:212`).

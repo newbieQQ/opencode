@@ -228,6 +228,7 @@ impl SendFailedHost for App {
     }
 
     fn is_session_starting(&self, session: &str) -> bool { self.queue.starts.has(session) }
+    fn is_session_deleted(&self, session: &str) -> bool { crate::session::events::incoming::deleted::session_is_deleted(self, session) }
     fn composer(&self) -> &TextEdit { &self.composer }
     fn composer_mut(&mut self) -> &mut TextEdit { &mut self.composer }
     fn composer_files(&self) -> &[Attachment] { &self.composer_ext.attach.files }

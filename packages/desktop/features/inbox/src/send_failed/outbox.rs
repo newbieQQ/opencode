@@ -70,7 +70,7 @@ impl Log {
     }
 
     pub(super) fn sort_by_seq(&mut self) {
-        self.sent.sort_by_key(|s| s.seq);
+        self.sent.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
         self.reindex();
     }
 
@@ -214,11 +214,12 @@ fn stored_prompts(host: &mut dyn SendFailedHost, server: &str, rows: Result<Vec<
             return;
         }
     };
+    if host.unsent().store.server() != Some(server) {
+        return;
+    }
+    let rows = store::prepare_restored_rows(host, server, rows);
     {
         let unsent = host.unsent_mut();
-        if unsent.store.server() != Some(server) {
-            return;
-        }
         unsent.store = Store::Open { server: server.to_owned() };
         for mut s in rows {
             if unsent.get(&s.id).is_some() {
@@ -241,7 +242,7 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
         .unsent()
         .sent
         .iter()
-        .filter(|s| s.journaled && s.phase != Phase::Accepted)
+        .filter(|s| s.journaled && s.phase != Phase::Accepted && !host.is_session_deleted(&s.session))
         .cloned()
         .collect();
     let max_seq_by_session_id: Option<HashMap<(&str, &str), i64>> = (pending.len() > 8).then(|| {
@@ -251,9 +252,9 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
         }
         map
     });
-    let has_later = |session: &str, id: &str, seq: i64| match &max_seq_by_session_id {
-        Some(map) => map.get(&(session, id)).is_some_and(|&hi| hi > seq),
-        None => pending.iter().any(|p| p.session == session && p.id == id && p.seq > seq),
+    let has_later = |session: &str, id: &str, seq: i64, cur_id: &str| match &max_seq_by_session_id {
+        Some(map) => map.get(&(session, id)).is_some_and(|&hi| store::key_after(hi, id, seq, cur_id)),
+        None => pending.iter().any(|p| p.session == session && p.id == id && store::key_after(p.seq, p.id.as_str(), seq, cur_id)),
     };
     let mut max_tx_seq: HashMap<&str, Option<i64>> = HashMap::new();
     for s in &pending {
@@ -270,7 +271,7 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
                     .then(|| {
                         host.inboxes().get(&s.session).and_then(|inbox| {
                             inbox.items.iter().position(|other| {
-                                other.delivery == Delivery::Queue && has_later(&s.session, &other.id, s.seq)
+                                other.delivery == Delivery::Queue && has_later(&s.session, &other.id, s.seq, &s.id)
                             })
                         })
                     })
@@ -300,8 +301,8 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
                 let hi = max_tx_seq.entry(s.session.as_str()).or_insert_with(|| {
                     t.messages.iter().filter_map(|m| map.get(&(s.session.as_str(), m.id())).copied()).max()
                 });
-                let pos = if hi.is_some_and(|v| v > s.seq) {
-                    t.messages.iter().position(|m| map.get(&(s.session.as_str(), m.id())).is_some_and(|&seq| seq > s.seq))
+                let pos = if hi.is_some_and(|v| v >= s.seq) {
+                    t.messages.iter().position(|m| map.get(&(s.session.as_str(), m.id())).is_some_and(|&seq| store::key_after(seq, m.id(), s.seq, &s.id)))
                 } else {
                     None
                 };
@@ -310,7 +311,7 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
                 }
                 pos
             }
-            None => t.messages.iter().position(|m| has_later(&s.session, m.id(), s.seq)),
+            None => t.messages.iter().position(|m| has_later(&s.session, m.id(), s.seq, &s.id)),
         };
         match later_pos {
             Some(at) => t.messages.insert(at, msg),
@@ -401,8 +402,10 @@ fn seq_before_queued(sent: &mut [Sent], session: &str, exclude: Option<&str>) ->
         return (seq, Vec::new());
     }
     let mut bumped = Vec::new();
-    for s in &mut sent[at..] {
+    // Persist from the tail so each slot is vacated before the preceding row moves into it.
+    for s in sent[at..].iter_mut().rev() {
         s.seq = s.seq.saturating_add(1024);
+        store::advance_seq_floor(s.seq);
         s.row = store::Row::None;
         bumped.push(s.id.clone());
     }
@@ -632,7 +635,7 @@ fn pump_outbox_inner(host: &mut dyn SendFailedHost) -> PumpOutcome {
         .map(|s| s.session.as_str()).chain(log.restores.iter().map(|r| r.session.as_str())).collect();
     let ready: Vec<_> = sent.iter().filter(|s| {
         s.journaled && matches!(s.phase, Phase::Waiting { .. })
-            && !host.is_queue_busy(&s.session) && blocked.insert(&s.session)
+            && !host.is_queue_busy(&s.session) && !host.is_session_deleted(&s.session) && blocked.insert(&s.session)
     }).filter_map(|s| s.prompt.clone().map(|prompt| (s.id.clone(), s.session.clone(), prompt, s.operation.clone()))).collect();
     if ready.is_empty() {
         release_lease_if_idle(host);

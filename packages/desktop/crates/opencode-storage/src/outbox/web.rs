@@ -44,7 +44,7 @@ fn finish_load_outbox(
             }
         }
     }
-    rows.values_mut().for_each(|l| l.sort_by_key(|r| r.seq));
+    rows.values_mut().for_each(|l| l.sort_unstable_by(|a, b| (a.seq, &a.id).cmp(&(b.seq, &b.id))));
     let mut c = lock_cache(cache);
     if matches!(c.outbox, OutboxCache::Unloaded) {
         c.outbox = OutboxCache::Loaded(rows);

@@ -231,8 +231,17 @@ pub(super) fn cancel_for_server(s: &mut App, server: &ServerKey) {
 pub(super) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String]) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     let _ = (s, server, ids);
+    // Each window owns its own deferred sends, even when the outbox is shared.
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     { crate::send_failed::ledger::cancel_for_sessions(s, server, ids); ui_split::cancel_for_sessions(s, server, ids); }
+}
+
+/// Drops each deleted session's shared outbox entries in the shared event-apply phase.
+pub(crate) fn drop_deleted_sessions(s: &mut App, ids: &[String]) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { for sid in ids { opencode_feature_inbox::send_failed::outbox::drop_session(s, sid); } }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = ready_module(s) { for sid in ids { let _ = (m.drop_session)(s, sid); } }
 }
 
 /// Captures the post-restore composer fingerprint for a deferred `Draft` start once `send.rs` has
@@ -685,7 +694,7 @@ pub(crate) mod lazy {
         }
         for FailedUnjournaled { origin, entry } in failed {
             if !origin.token_alive() { continue; }
-            with_server_or_active(s, &origin.server, |s| { if origin.matches_checkout(s) && s.unsent.get(&entry.id).is_none() { s.unsent.note(entry); } });
+            with_server_or_active(s, &origin.server, |s| { if origin.matches_checkout(s) && !s.deleted_sessions.contains(&entry.session) && s.unsent.get(&entry.id).is_none() { s.unsent.note(entry); } });
         }
     }
 
@@ -694,13 +703,17 @@ pub(crate) mod lazy {
         let mut ran = false;
         match action {
             PendingAction::Send(send) => {
-                let PendingSend { origin, sent, write, admitted, first, .. } = *send;
+                let PendingSend { origin, sent, write, admitted, first, durable_base, .. } = *send;
                 let (pending, committed, any_failed) = s.kernel.slots.try_untracked(&INBOX_SPLIT)
                     .map_or((0, false, false), |st| persist_state(&st.lazy.in_flight, &origin.server, &sent.id));
                 if any_failed && pending == 0 && !committed { return on_persist_failed(s, &origin.server, &sent.id); }
                 let mut handed_off = None;
                 with_server_or_active(s, &origin.server, |s| {
                     if !origin.matches_checkout(s) { return; }
+                    if s.deleted_sessions.contains(&sent.session) {
+                        if let Some(base) = durable_base { crate::send_failed::split::delete_and_fence_cancelled(s, &origin.server, base, &sent.session, &sent.id); }
+                        handed_off = Some(sent.id); return;
+                    }
                     let id = sent.id.clone();
                     let session = sent.session.clone();
                     let ok = if admitted && first { (m.enqueue_prompt_first)(s, sent, write) } else { (m.enqueue_prompt)(s, sent, write) };

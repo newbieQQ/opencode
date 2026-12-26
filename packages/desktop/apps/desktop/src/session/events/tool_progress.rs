@@ -690,6 +690,7 @@ impl Heard {
     /// Approximate heap bytes owned by this applied stream item (excluding `Rc` header).
     fn heap_bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
         match self {
+            Self::Ignored => 0,
             Self::Event(e) => {
                 let data_bytes = if seen.insert(Arc::as_ptr(&e.data) as usize) {
                     std::mem::size_of::<Value>()
@@ -727,24 +728,11 @@ impl Heard {
                     .saturating_add(e.raw_usage.as_deref().map_or(0, |u| {
                         std::mem::size_of::<StreamUsageUpdated>().saturating_add(u.heap_bytes())
                     }))
-                    .saturating_add(
-                        e.done
-                            .deleted
-                            .capacity()
-                            .saturating_mul(std::mem::size_of::<String>()),
-                    )
-                    .saturating_add(
-                        e.done
-                            .deleted
-                            .iter()
-                            .fold(0usize, |a, s| a.saturating_add(s.capacity())),
-                    )
-                    .saturating_add(
-                        e.done
-                            .deleted_parent
-                            .as_ref()
-                            .map_or(0, String::capacity),
-                    )
+                    .saturating_add(std::mem::size_of_val(&*e.done.deleted))
+                    .saturating_add(std::mem::size_of_val(&*e.done.deleted_requests))
+                    .saturating_add(e.done.deleted.iter().chain(&e.done.deleted_requests)
+                        .fold(0usize, |a, s| a.saturating_add(s.capacity())))
+                    .saturating_add(e.done.deleted_parent.as_deref().map_or(0, str::len))
                     .saturating_add(
                         e.done
                             .selected

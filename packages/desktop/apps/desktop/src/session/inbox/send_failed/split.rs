@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use opencode_feature_inbox::queue::{Removed, machine};
 use opencode_feature_inbox::send_failed::outbox::{allocate_seq_between, record_first_after};
-use opencode_feature_inbox::send_failed::store::next_seq;
+use opencode_feature_inbox::send_failed::store::{self, next_seq};
 use opencode_feature_inbox::send_failed::{Phase, SendFailedHost, Sent, reason};
 use opencode_i18n::t;
 use opencode_kit::client::{Prompt, Write};
@@ -87,7 +87,7 @@ fn recover_unjournaled_failure(app: &mut App, origin: ServerOrigin, sent: Sent, 
     let mut saved_ctx = None;
     let unloaded = ready_module(app).is_none();
     with_server_or_active(app, &origin.server, |s| {
-        if !origin.matches_checkout(s) { return; }
+        if !origin.matches_checkout(s) || s.deleted_sessions.contains(&sent.session) { return; }
         if s.unsent.get(&id).is_some_and(|e| e.phase == Phase::Accepted || matches!(e.phase, Phase::Sending { .. })) { return; }
         if sent.inbox {
             if let Some(ib) = s.inboxes.get_mut(&sent.session) { ib.remove(&id); }
@@ -223,7 +223,10 @@ fn place_pending_send(s: &mut App, server: &ServerKey, session: &str, new_id: &s
         PendingAction::Send(x) if same_peer_key(&x.origin.server, server) && { let (p, c, af) = persist_state(&st.lazy.in_flight, &x.origin.server, &x.sent.id); c || p > 0 || !af } => Some((x.seq, idx)),
         _ => None,
     }).collect();
-    sorted.sort_unstable();
+    sorted.sort_unstable_by(|&(sa, ia), &(sb, ib)| {
+        let id = |i: usize| if let PendingAction::Send(x) = &st.lazy.pending[i] { x.sent.id.as_str() } else { "" };
+        (sa, id(ia)).cmp(&(sb, id(ib)))
+    });
     let at = sorted.iter().position(|&(_, idx)| matches!(&st.lazy.pending[idx], PendingAction::Send(x)
         if x.sent.session == session && x.admitted && x.sent.prompt.as_ref().and_then(|p| p.delivery) == Some(Delivery::Queue)));
     let Some(at) = at else { return (next_seq(), Vec::new()) };
@@ -231,8 +234,8 @@ fn place_pending_send(s: &mut App, server: &ServerKey, session: &str, new_id: &s
     let (seq, bump) = allocate_seq_between(prev, sorted[at].0);
     let mut dirty = Vec::new();
     if bump {
-        for &(_, idx) in &sorted[at..] {
-            if let PendingAction::Send(x) = &mut st.lazy.pending[idx] { x.seq = x.seq.saturating_add(1024); dirty.push(idx); }
+        for &(_, idx) in sorted[at..].iter().rev() {
+            if let PendingAction::Send(x) = &mut st.lazy.pending[idx] { x.seq = x.seq.saturating_add(1024); store::advance_seq_floor(x.seq); dirty.push(idx); }
         }
     }
     for &(_, idx) in &sorted {

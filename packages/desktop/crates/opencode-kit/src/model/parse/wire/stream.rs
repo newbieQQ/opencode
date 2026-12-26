@@ -139,7 +139,7 @@ fn read_session_messages(
     ranges: &mut Vec<(usize, usize)>,
 ) -> Result<Vec<Message>, serde_json::Error> {
     if peek_non_ws(src)? != Some(b'[') {
-        let DataField(msgs, _) =
+        let DataField(msgs, _): DataField =
             read_parsed_value(src, scratch, None, |clean| serde_json::from_str(clean))?;
         return Ok(msgs);
     }

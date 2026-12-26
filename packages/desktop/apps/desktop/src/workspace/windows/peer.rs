@@ -322,9 +322,9 @@ impl Link {
     #[allow(clippy::type_complexity)]
     pub(crate) fn with_breakdown_extra<R>(
         &self,
-        f: impl FnOnce(&crate::recent_page::Page, &crate::events::TranscriptEdits, &HashSet<String>, &crate::stop::Stops, &HashSet<(String, String)>, (&[Pending], usize), &crate::send_failed::Log) -> R,
+        f: impl FnOnce(&crate::recent_page::Page, &crate::events::TranscriptEdits, &HashSet<String>, &crate::stop::Stops, &HashSet<(String, String)>, (&[Pending], usize), &crate::send_failed::Log, &crate::events::incoming::deleted::DeletedTombstones) -> R,
     ) -> Option<R> {
-        self.with_vault_data(|d| { let p = Tracked::untracked(&d.pending); f(Tracked::untracked(&d.recent_page), &d.transcript_edits, Tracked::untracked(&d.running), Tracked::untracked(&d.stops), Tracked::untracked(&d.requests), (p.as_slice(), p.capacity()), Tracked::untracked(&d.unsent)) })
+        self.with_vault_data(|d| { let p = Tracked::untracked(&d.pending); f(Tracked::untracked(&d.recent_page), &d.transcript_edits, Tracked::untracked(&d.running), Tracked::untracked(&d.stops), Tracked::untracked(&d.requests), (p.as_slice(), p.capacity()), Tracked::untracked(&d.unsent), &d.deleted_sessions) })
     }
 
     /// Reads this parked server's navigation session-list cells without swapping or subscribing
@@ -560,6 +560,14 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             #[cfg(not(target_arch = "wasm32"))]
             peer.browser_rpc_ver.set(0);
             drop(vault);
+            // Retire stale journal rows through the normal storage path, outside the vault borrow.
+            let mut gone: Vec<_> = Tracked::untracked(&s.unsent).session_ids()
+                .filter(|id| s.deleted_sessions.contains(id)).map(str::to_owned).collect();
+            if !gone.is_empty() {
+                gone.sort_unstable();
+                gone.dedup();
+                crate::queue::split::drop_deleted_sessions(s, &gone);
+            }
             peer
         }
         None => {

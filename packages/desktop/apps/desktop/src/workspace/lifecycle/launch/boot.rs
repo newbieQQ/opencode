@@ -771,7 +771,7 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         let inbox_wake = s.launch.inbox_wake.clone().unwrap_or(waker);
         let (r, w, inbox) = crate::windows::connect(server, inbox_wake.clone());
         *writes = Some(w);
-        if let Some(id) = routed_lookup { r.send(Request::Lookup(id)).ok(); }
+        if let Some(id) = routed_lookup { r.send(Request::Lookup(id, s.deleted_sessions.generation())).ok(); }
         *requests = Some(r);
         *s.inbox = Some(crate::servers::runtime::InboxRx::new(inbox));
         crate::windows::peer::join(s, Some(inbox_wake.clone()));

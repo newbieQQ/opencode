@@ -451,6 +451,7 @@ impl App {
                     reloads.insert(sid.to_owned());
                 }
                 "session.deleted" => {
+                    for id in &done.deleted_requests { super::incoming::forget_pending(self, id); }
                     self.transcript_edits
                         .retain_gaps(|id| id != sid && !done.deleted.iter().any(|d| d == id));
                 }

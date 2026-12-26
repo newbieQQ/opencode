@@ -13,9 +13,9 @@ use opencode_kit::servers::ServerKey;
 use opencode_runtime::ContextFile;
 use rune::Tracked;
 
-use crate::queue::split::{INBOX_SPLIT, ready_module};
+use crate::queue::split::INBOX_SPLIT;
 use crate::queue::split::lazy::PendingAction;
-use crate::send_failed::split::{delete_and_fence_cancelled, with_server_or_active};
+use crate::send_failed::split::delete_and_fence_cancelled;
 use crate::servers::runtime::same_peer_key;
 use crate::{App, Source};
 
@@ -51,7 +51,7 @@ impl ServerOrigin {
     }
 
     pub(crate) fn matches_checkout_session(&self, s: &App, sid: &str, known: bool, orig_dir: Option<&str>) -> bool {
-        if !self.matches_checkout(s) { return false; }
+        if !self.matches_checkout(s) || s.deleted_sessions.contains(sid) { return false; }
         if let Some(dir) = orig_dir { return s.session_untracked(sid).is_some_and(|i| i.directory.as_str() == dir); }
         !known || s.session_untracked(sid).is_some()
     }
@@ -286,7 +286,4 @@ pub(crate) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String
     };
     if touched { s.kernel.slots.touch(&INBOX_SPLIT); }
     for (base, session, id) in to_delete { delete_and_fence_cancelled(s, server, base, &session, &id); }
-    if let Some(m) = ready_module(s) {
-        with_server_or_active(s, server, |s| { for sid in ids { let _ = (m.drop_session)(s, sid); } });
-    }
 }

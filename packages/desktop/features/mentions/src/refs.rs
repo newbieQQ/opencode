@@ -294,7 +294,7 @@ fn look_up_session(host: &dyn MentionsHost, id: &str) {
     ) {
         return;
     }
-    host.send_request(Request::Lookup(id.to_owned()));
+    host.send_request(Request::Lookup(id.to_owned(), host.deletion_generation()));
 }
 
 /// The session reference menu at the pointer (`SessionReferenceMenu`, anomalyco/opencode#63083):
