@@ -5,8 +5,10 @@ import { unwrap } from "solid-js/store"
 import { createData, type CreateDataInput } from "../src/solid"
 import {
   OpenCode,
+  type FormInfo,
   type ModelInfo,
   type OpenCodeEvent,
+  type PermissionRequest,
   type Project,
   type SessionInfo,
   type SessionMessageInfo,
@@ -1436,6 +1438,8 @@ test("preserves sibling catalogs through location preload, branch, shell, and we
         })
       if (pathname === "/api/websearch/provider")
         return Response.json({ location, data: [{ id: "search", name: "Search" }] })
+      if (pathname === "/api/permission/request")
+        return Response.json({ location: { directory: location.directory }, data: [] })
       throw new Error(`Unexpected request: ${pathname}`)
     },
   })
@@ -1499,6 +1503,7 @@ test("preserves sibling catalogs through location preload, branch, shell, and we
     expect(setup.data.location.vcs.info()?.branch).toEqual({ current: "feature", default: "main" })
     expect(requests.toSorted()).toEqual([
       "/api/location",
+      "/api/permission/request",
       "/api/project",
       "/api/reference",
       "/api/session/active",
@@ -1799,6 +1804,7 @@ test("a committed revert at a synthetic automation message reads the inbox again
       },
     })
     expect(setup.data.session.input.list("ses_refresh")).toEqual(["msg_002"])
+    setup.server.messages = [notes(1, 1)[0]]
     setup.emit({
       id: "evt_revert",
       created: 4,
@@ -2806,8 +2812,9 @@ function transcript(messages: SessionMessageInfo[]) {
         return Response.json({ data: server.messages.find((message) => `message/${message.id}` === path) })
       const cursor = url.searchParams.get("cursor")
       const end = cursor ? server.messages.findIndex((message) => message.id === cursor) : server.messages.length
-      const page = server.messages.slice(Math.max(0, end - Number(url.searchParams.get("limit"))), end).toReversed()
-      return Response.json({ data: page, cursor: page.length > 0 ? { next: page.at(-1)?.id } : {} })
+      const start = Math.max(0, end - Number(url.searchParams.get("limit")))
+      const page = server.messages.slice(start, end).toReversed()
+      return Response.json({ data: page, cursor: start > 0 ? { next: page.at(-1)?.id } : {} })
     },
   })
   return createRoot((dispose) => {
@@ -3046,5 +3053,1224 @@ test("session.model.selected replaces the stored model without keeping a stale v
     })
   } finally {
     setup.dispose()
+  }
+})
+
+function batchFixture(fetch: (request: Request) => Promise<Response> | Response) {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async (input, init) => fetch(input instanceof Request ? input : new Request(input, init)),
+  })
+  return createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
+    emit: (event: OpenCodeEvent) => listeners.forEach((listener) => listener({ name: event.type, details: event })),
+    dispose,
+  }))
+}
+
+const settle = async () => {
+  for (const _ of Array.from({ length: 30 })) await turn()
+}
+
+const batchAssistant = (id: string, created: number): SessionMessageInfo => ({
+  id,
+  type: "assistant",
+  agent: "build",
+  model: { providerID: "provider", id: "model" },
+  time: { created, completed: created + 1 },
+  content: [],
+})
+
+test("a read keeps only event-created rows newer than the earliest fetched one, ordered by durable seq", async () => {
+  const setup = transcript(notes(1, 30))
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    setup.server.hold = (request) => {
+      if (request !== "message?limit=20&order=desc") return
+      requested.resolve()
+      return release.promise
+    }
+    setup.server.messages = [...notes(1, 30), batchAssistant("msg_a", 5)]
+    setup.data.session.message.invalidate("ses_refresh")
+    const reading = setup.data.session.message.sync("ses_refresh")
+    await requested.promise
+    const step = (seq: number, id: string, created: number) =>
+      setup.emit({
+        id: `evt_${id}`,
+        created,
+        type: "session.step.started",
+        durable: { aggregateID: "ses_refresh", seq, version: 1 },
+        data: {
+          sessionID: "ses_refresh",
+          assistantMessageID: id,
+          agent: "build",
+          model: { providerID: "provider", id: "model" },
+          started: created,
+        },
+      } as OpenCodeEvent)
+    step(3, "msg_old", 3)
+    step(5, "msg_a", 5)
+    step(9, "msg_b", 9)
+    step(8, "msg_c", 8)
+    release.resolve()
+    await reading
+    expect(setup.ids()).toEqual(["msg_011", ...notes(12, 30).map((message) => message.id), "msg_a", "msg_c", "msg_b"])
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("inbox delivery during a read is ordered by its delivery seq", async () => {
+  const setup = transcript(notes(1, 2))
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    setup.emit({
+      id: "evt_enq",
+      created: 3,
+      type: "session.inbox.enqueued",
+      durable: { aggregateID: "ses_refresh", seq: 1, version: 1 },
+      data: {
+        sessionID: "ses_refresh",
+        inboxID: "msg_pend",
+        item: { type: "user", delivery: "steer", payload: { text: "Pending" } },
+      },
+    } as OpenCodeEvent)
+    expect(setup.data.session.input.list("ses_refresh")).toEqual(["msg_pend"])
+    setup.server.hold = (request) => {
+      if (request !== "message?limit=20&order=desc") return
+      requested.resolve()
+      return release.promise
+    }
+    setup.server.messages = [...notes(1, 2), batchAssistant("msg_a", 5)]
+    setup.data.session.message.invalidate("ses_refresh")
+    const reading = setup.data.session.message.sync("ses_refresh")
+    await requested.promise
+    setup.emit({
+      id: "evt_b",
+      created: 9,
+      type: "session.step.started",
+      durable: { aggregateID: "ses_refresh", seq: 9, version: 1 },
+      data: {
+        sessionID: "ses_refresh",
+        assistantMessageID: "msg_b",
+        agent: "build",
+        model: { providerID: "provider", id: "model" },
+        started: 9,
+      },
+    } as OpenCodeEvent)
+    setup.emit({
+      id: "evt_a",
+      created: 5,
+      type: "session.step.started",
+      durable: { aggregateID: "ses_refresh", seq: 5, version: 1 },
+      data: {
+        sessionID: "ses_refresh",
+        assistantMessageID: "msg_a",
+        agent: "build",
+        model: { providerID: "provider", id: "model" },
+        started: 5,
+      },
+    } as OpenCodeEvent)
+    setup.emit({
+      id: "evt_delivered",
+      created: 8,
+      type: "session.inbox.delivered",
+      durable: { aggregateID: "ses_refresh", seq: 8, version: 1 },
+      data: { sessionID: "ses_refresh", inboxID: "msg_pend" },
+    } as OpenCodeEvent)
+    release.resolve()
+    await reading
+    expect(setup.ids()).toEqual(["msg_001", "msg_002", "msg_a", "msg_pend", "msg_b"])
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("an unknown read seals its streamed rows and re-reads instead of appending them", async () => {
+  const setup = transcript(notes(1, 30))
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    setup.server.hold = (request) => {
+      if (request !== "message?limit=20&order=desc") return
+      requested.resolve()
+      return release.promise
+    }
+    setup.data.session.message.invalidate("ses_refresh")
+    const reading = setup.data.session.message.sync("ses_refresh")
+    await requested.promise
+    setup.emit({
+      id: "evt_late",
+      created: 5,
+      type: "session.step.started",
+      durable: { aggregateID: "ses_refresh", seq: 5, version: 1 },
+      data: {
+        sessionID: "ses_refresh",
+        assistantMessageID: "msg_late",
+        agent: "build",
+        model: { providerID: "provider", id: "model" },
+        started: 5,
+      },
+    } as OpenCodeEvent)
+    release.resolve()
+    await reading
+    expect(setup.ids()).toEqual(notes(11, 30).map((message) => message.id))
+    setup.server.messages = [...notes(1, 30), { id: "msg_late", type: "user", text: "Late", time: { created: 6 } }]
+    setup.data.session.message.invalidate("ses_refresh")
+    await setup.data.session.message.sync("ses_refresh")
+    expect(setup.ids()).toEqual([...notes(11, 30).map((message) => message.id), "msg_late"])
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("a model selection during a first read schedules a replacement read", async () => {
+  const setup = transcript(notes(1, 2))
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  try {
+    setup.server.hold = (request) => {
+      if (request !== "message?limit=20&order=desc") return
+      requested.resolve()
+      return release.promise
+    }
+    const reading = setup.data.session.message.sync("ses_refresh")
+    await requested.promise
+    setup.emit({
+      id: "evt_model_first",
+      created: 3,
+      type: "session.model.selected",
+      durable: { aggregateID: "ses_refresh", seq: 3, version: 1 },
+      data: { sessionID: "ses_refresh", model: { providerID: "p", id: "m" } },
+    } as OpenCodeEvent)
+    release.resolve()
+    await reading
+    await settle()
+    expect(setup.server.requests.filter((request) => request === "message?limit=20&order=desc")).toHaveLength(2)
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("pending hydration drops a delivered input from a loaded transcript", async () => {
+  const requests: string[] = []
+  const setup = batchFixture((request) => {
+    const url = new URL(request.url)
+    requests.push(url.pathname)
+    if (url.pathname === "/api/session/ses_pend/inbox") return Response.json({ data: [] })
+    if (url.pathname === "/api/session/ses_pend/message")
+      return Response.json({
+        data: [{ id: "msg_keep", type: "user", text: "Keep", time: { created: 2 } }],
+        cursor: {},
+      })
+    throw new Error(`unexpected request: ${url.pathname}`)
+  })
+  try {
+    setup.emit({
+      id: "evt_pend",
+      created: 1,
+      type: "session.inbox.enqueued",
+      durable: { aggregateID: "ses_pend", seq: 1, version: 1 },
+      data: {
+        sessionID: "ses_pend",
+        inboxID: "msg_drop",
+        item: { type: "user", delivery: "steer", payload: { text: "Drop" } },
+      },
+    } as OpenCodeEvent)
+    await setup.data.session.message.sync("ses_pend")
+    expect(setup.data.session.message.list("ses_pend").map((item) => item.id)).toEqual(["msg_keep", "msg_drop"])
+    await setup.data.session.pending.sync("ses_pend")
+    await settle()
+    expect(setup.data.session.pending.list("ses_pend")).toEqual([])
+    expect(setup.data.session.message.list("ses_pend").map((item) => item.id)).toEqual(["msg_keep"])
+    expect(requests.filter((path) => path === "/api/session/ses_pend/message")).toHaveLength(2)
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("permission sync merges questions and replies that overtake its list", async () => {
+  const permission = (id: string): PermissionRequest => ({
+    id,
+    sessionID: "ses_perm",
+    action: "bash",
+    resources: [id],
+  })
+  const release = Promise.withResolvers<void>()
+  const setup = batchFixture(async (request) => {
+    const url = new URL(request.url)
+    if (url.pathname === "/api/session/ses_perm/permission") {
+      await release.promise
+      return Response.json({ data: [permission("per_keep"), permission("per_replied")] })
+    }
+    throw new Error(`unexpected request: ${url.pathname}`)
+  })
+  try {
+    const reading = setup.data.session.permission.sync("ses_perm")
+    setup.emit({
+      id: "evt_perm_reply",
+      created: 1,
+      type: "permission.replied",
+      data: { sessionID: "ses_perm", requestID: "per_replied", reply: "reject" },
+    } as OpenCodeEvent)
+    setup.emit({
+      id: "evt_perm_ask",
+      created: 2,
+      type: "permission.asked",
+      data: permission("per_live"),
+    } as OpenCodeEvent)
+    release.resolve()
+    await reading
+    expect(setup.data.session.permission.list("ses_perm")?.map((request) => request.id)).toEqual([
+      "per_keep",
+      "per_live",
+    ])
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("events for a deleted session are ignored until it is created again", async () => {
+  const setup = transcript(notes(1, 2))
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    setup.emit({
+      id: "evt_delete",
+      created: 9,
+      type: "session.deleted",
+      durable: { aggregateID: "ses_refresh", seq: 9, version: 2 },
+      data: { sessionID: "ses_refresh" },
+    } as OpenCodeEvent)
+    setup.emit({
+      id: "evt_synth_deleted",
+      created: 10,
+      type: "session.synthetic",
+      durable: { aggregateID: "ses_refresh", seq: 10, version: 1 },
+      data: { sessionID: "ses_refresh", text: "Should not appear" },
+    } as OpenCodeEvent)
+    setup.emit({
+      id: "evt_perm_deleted",
+      created: 11,
+      type: "permission.asked",
+      data: { id: "per_deleted", sessionID: "ses_refresh", action: "bash", resources: ["ls"] },
+    } as OpenCodeEvent)
+    expect(setup.ids()).toEqual([])
+    expect(setup.data.session.permission.list("ses_refresh")).toBeUndefined()
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("a late model message response cannot append to a replaced transcript", async () => {
+  const release = Promise.withResolvers<void>()
+  const late: SessionMessageInfo = { id: "msg_reinserted", type: "user", text: "Late", time: { created: 4 } }
+  const setup = batchFixture(async (request) => {
+    const url = new URL(request.url)
+    if (url.pathname === "/api/session/ses_model/message")
+      return Response.json({ data: notes(1, 2).toReversed(), cursor: {} })
+    if (url.pathname.startsWith("/api/session/ses_model/message/")) {
+      await release.promise
+      return Response.json({ data: late })
+    }
+    throw new Error(`unexpected request: ${url.pathname}`)
+  })
+  try {
+    await setup.data.session.message.sync("ses_model")
+    setup.emit({
+      id: "evt_model_late",
+      created: 3,
+      type: "session.model.selected",
+      durable: { aggregateID: "ses_model", seq: 2, version: 1 },
+      data: { sessionID: "ses_model", model: { providerID: "p", id: "m" } },
+    } as OpenCodeEvent)
+    setup.data.session.evict("ses_model")
+    release.resolve()
+    await settle()
+    expect(setup.data.session.message.list("ses_model")).toEqual([])
+    expect(setup.data.session.message.get("ses_model", "msg_reinserted")).toBeUndefined()
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("global form hydration merges creations and removals that overtake its list", async () => {
+  const form = (id: string): FormInfo => ({
+    id,
+    sessionID: "global",
+    title: "Question",
+    fields: [{ type: "string", key: "answer" }],
+  })
+  const release = Promise.withResolvers<void>()
+  const setup = batchFixture(async (request) => {
+    const url = new URL(request.url)
+    if (url.pathname === "/api/form") {
+      await release.promise
+      return Response.json({
+        location: { directory: "/project" },
+        data: [form("frm_keep"), form("frm_cancelled")],
+      })
+    }
+    throw new Error(`unexpected request: ${url.pathname}`)
+  })
+  try {
+    const reading = setup.data.session.form.sync("global", { directory: "/project" })
+    setup.emit({
+      id: "evt_form_live",
+      created: 1,
+      location: { directory: "/project" },
+      type: "form.created",
+      data: { form: form("frm_live") },
+    } as OpenCodeEvent)
+    setup.emit({
+      id: "evt_form_cancel",
+      created: 2,
+      location: { directory: "/project" },
+      type: "form.cancelled",
+      data: { sessionID: "global", id: "frm_cancelled" },
+    } as OpenCodeEvent)
+    release.resolve()
+    await reading
+    expect(setup.data.session.form.list("global", { directory: "/project" })?.map((item) => item.id)).toEqual([
+      "frm_keep",
+      "frm_live",
+    ])
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("server connection discovers permissions for unloaded sessions and repeats on reconnect", async () => {
+  const permission = (id: string): PermissionRequest => ({
+    id,
+    sessionID: "ses_missing",
+    action: "bash",
+    resources: [id],
+  })
+  let permissionCalls = 0
+  let sessionGets = 0
+  let permissions = [permission("per_remote")]
+  const setup = batchFixture((request) => {
+    const url = new URL(request.url)
+    if (url.pathname === "/api/session/active") return Response.json({ data: {} })
+    if (url.pathname === "/api/location") return Response.json({ directory: "/project" })
+    if (url.pathname === "/api/project") return Response.json([])
+    if (url.pathname === "/api/vcs")
+      return Response.json({
+        location: { directory: "/project" },
+        data: { branch: { current: "main", default: "main" } },
+      })
+    if (url.pathname === "/api/permission/request") {
+      permissionCalls++
+      return Response.json({ location: { directory: "/project" }, data: permissions })
+    }
+    if (url.pathname === "/api/session/ses_missing") {
+      sessionGets++
+      return Response.json({ data: { ...session(0), id: "ses_missing" } })
+    }
+    if (url.pathname === "/api/session/ses_missing/permission") return Response.json({ data: permissions })
+    throw new Error(`unexpected request: ${url.pathname}`)
+  })
+  try {
+    setup.emit({ id: "evt_connected", created: 1, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    expect(permissionCalls).toBe(1)
+    expect(sessionGets).toBe(1)
+    expect(setup.data.session.get("ses_missing")?.id).toBe("ses_missing")
+    expect(setup.data.session.permission.list("ses_missing")?.map((item) => item.id)).toEqual(["per_remote"])
+
+    permissions = [permission("per_second")]
+    setup.emit({ id: "evt_reconnected", created: 2, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    expect(permissionCalls).toBe(2)
+    expect(setup.data.session.permission.list("ses_missing")?.map((item) => item.id)).toEqual(["per_second"])
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("global form discovery loads a session form and its session info", async () => {
+  const form = (id: string, sessionID: string): FormInfo => ({
+    id,
+    sessionID,
+    title: "Question",
+    fields: [{ type: "string", key: "answer" }],
+  })
+  const setup = batchFixture((request) => {
+    const url = new URL(request.url)
+    if (url.pathname === "/api/form")
+      return Response.json({
+        location: { directory: "/project" },
+        data: [form("frm_global", "global"), form("frm_child", "ses_child")],
+      })
+    if (url.pathname === "/api/session/ses_child") return Response.json({ data: { ...session(0), id: "ses_child" } })
+    if (url.pathname === "/api/session/ses_child/form") return Response.json({ data: [form("frm_child", "ses_child")] })
+    throw new Error(`unexpected request: ${url.pathname}`)
+  })
+  try {
+    await setup.data.session.form.sync("global", { directory: "/project" })
+    await settle()
+    expect(setup.data.session.form.list("ses_child")?.map((item) => item.id)).toEqual(["frm_child"])
+    expect(setup.data.session.get("ses_child")?.id).toBe("ses_child")
+    expect(setup.data.session.form.list("global", { directory: "/project" })?.map((item) => item.id)).toEqual([
+      "frm_global",
+    ])
+  } finally {
+    setup.dispose()
+  }
+})
+
+const cursorChangeMessages = () => [...notes(101, 150), ...notes(21, 21), ...notes(201, 220), ...notes(301, 320)]
+const cursorChangeAfterSync = () => [...notes(112, 150), ...notes(21, 21), ...notes(201, 220), ...notes(301, 320)]
+
+test.each([
+  { name: "retryOnCursorChange", options: { retryOnCursorChange: true }, limit: 20 },
+  { name: "all", options: { all: true }, limit: 200 },
+])("loadMore retries once from the latest cursor with $name", async (item) => {
+  const setup = transcript(notes(1, 40))
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    setup.server.hold = (request) => {
+      if (request !== `message?limit=${item.limit}&cursor=msg_021`) return
+      requested.resolve()
+      return release.promise
+    }
+    let published = 0
+    const paging = setup.data.session.message.loadMore("ses_refresh", {
+      beforePublish: () => published++,
+      ...item.options,
+    })
+    await requested.promise
+    setup.server.messages = cursorChangeMessages()
+    setup.data.session.message.invalidate("ses_refresh")
+    await setup.data.session.message.sync("ses_refresh")
+    const afterSync = cursorChangeAfterSync().map((message) => message.id)
+    expect(setup.ids()).toEqual(afterSync)
+    release.resolve()
+    await paging
+    expect(published).toBe(1)
+    expect(setup.ids()).toEqual(cursorChangeMessages().map((message) => message.id))
+    expect(setup.server.requests).toContain(`message?limit=${item.limit}&cursor=msg_112`)
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("loadMore keeps the old behavior without retryOnCursorChange", async () => {
+  const setup = transcript(notes(1, 40))
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    setup.server.hold = (request) => {
+      if (request !== "message?limit=20&cursor=msg_021") return
+      requested.resolve()
+      return release.promise
+    }
+    let published = 0
+    const paging = setup.data.session.message.loadMore("ses_refresh", {
+      beforePublish: () => published++,
+    })
+    await requested.promise
+    setup.server.messages = cursorChangeMessages()
+    setup.data.session.message.invalidate("ses_refresh")
+    await setup.data.session.message.sync("ses_refresh")
+    const afterSync = cursorChangeAfterSync().map((message) => message.id)
+    release.resolve()
+    await paging
+    expect(published).toBe(0)
+    expect(setup.ids()).toEqual(afterSync)
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("permission discovery skips a session deleted before its response arrives", async () => {
+  const release = Promise.withResolvers<void>()
+  let permissionCalls = 0
+  let sessionGets = 0
+  let permissionGets = 0
+  const permission: PermissionRequest = { id: "per_gone", sessionID: "ses_gone", action: "bash", resources: ["ls"] }
+  const setup = batchFixture(async (request) => {
+    const url = new URL(request.url)
+    if (url.pathname === "/api/permission/request") {
+      permissionCalls++
+      if (permissionCalls === 1) await release.promise
+      return Response.json({ location: { directory: "/project" }, data: [permission] })
+    }
+    if (url.pathname === "/api/session/active") return Response.json({ data: {} })
+    if (url.pathname === "/api/location") return Response.json({ directory: "/project" })
+    if (url.pathname === "/api/project") return Response.json([])
+    if (url.pathname === "/api/vcs")
+      return Response.json({
+        location: { directory: "/project" },
+        data: { branch: { current: "main", default: "main" } },
+      })
+    if (url.pathname === "/api/session/ses_gone") {
+      sessionGets++
+      return Response.json({ data: { ...session(0), id: "ses_gone" } })
+    }
+    if (url.pathname === "/api/session/ses_gone/permission") {
+      permissionGets++
+      return Response.json({ data: [permission] })
+    }
+    throw new Error(`unexpected request: ${url.pathname}`)
+  })
+  try {
+    setup.emit({ id: "evt_connected", created: 1, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    setup.emit({
+      id: "evt_delete_gone",
+      created: 2,
+      type: "session.deleted",
+      durable: { aggregateID: "ses_gone", seq: 1, version: 2 },
+      data: { sessionID: "ses_gone" },
+    } as OpenCodeEvent)
+    release.resolve()
+    await settle()
+    expect(permissionCalls).toBe(1)
+    expect(sessionGets).toBe(0)
+    expect(permissionGets).toBe(0)
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("a revert that cuts the sealed prefix clears the seal before the next read", async () => {
+  const setup = transcript(notes(1, 30))
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    setup.server.hold = (request) => {
+      if (request !== "message?limit=20&order=desc") return
+      requested.resolve()
+      return release.promise
+    }
+    setup.data.session.message.invalidate("ses_refresh")
+    const reading = setup.data.session.message.sync("ses_refresh")
+    await requested.promise
+    setup.emit({
+      id: "evt_late_revert",
+      created: 5,
+      type: "session.step.started",
+      durable: { aggregateID: "ses_refresh", seq: 5, version: 1 },
+      data: {
+        sessionID: "ses_refresh",
+        assistantMessageID: "msg_late_revert",
+        agent: "build",
+        model: { providerID: "p", id: "m" },
+        started: 5,
+      },
+    } as OpenCodeEvent)
+    release.resolve()
+    await reading
+    expect(setup.ids()).toEqual(notes(11, 30).map((message) => message.id))
+    setup.emit({
+      id: "evt_revert_seal",
+      created: 6,
+      type: "session.revert.committed",
+      durable: { aggregateID: "ses_refresh", seq: 6, version: 1 },
+      data: { sessionID: "ses_refresh", to: "msg_025" },
+    } as OpenCodeEvent)
+    expect(setup.ids()).toEqual(notes(11, 24).map((message) => message.id))
+    setup.server.messages = notes(1, 25)
+    setup.data.session.message.invalidate("ses_refresh")
+    await setup.data.session.message.sync("ses_refresh")
+    expect(setup.ids()).toEqual(notes(6, 25).map((message) => message.id))
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("a first read with a next cursor seals rows created during it as unknown", async () => {
+  const setup = transcript(notes(1, 21))
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  try {
+    setup.server.hold = (request) => {
+      if (request !== "message?limit=20&order=desc") return
+      requested.resolve()
+      return release.promise
+    }
+    const reading = setup.data.session.message.sync("ses_refresh")
+    await requested.promise
+    setup.emit({
+      id: "evt_first_late",
+      created: 5,
+      type: "session.step.started",
+      durable: { aggregateID: "ses_refresh", seq: 5, version: 1 },
+      data: {
+        sessionID: "ses_refresh",
+        assistantMessageID: "msg_first_late",
+        agent: "build",
+        model: { providerID: "provider", id: "model" },
+        started: 5,
+      },
+    } as OpenCodeEvent)
+    release.resolve()
+    await reading
+    expect(setup.ids()).toEqual(notes(2, 21).map((message) => message.id))
+    await settle()
+    expect(setup.server.requests.filter((request) => request === "message?limit=20&order=desc").length).toBe(2)
+    expect(setup.ids()).toEqual(notes(2, 21).map((message) => message.id))
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("a first read with a next cursor orders created rows by durable seq against a fetched anchor", async () => {
+  const setup = transcript([...notes(1, 20), batchAssistant("msg_anchor", 5)])
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  try {
+    setup.server.hold = (request) => {
+      if (request !== "message?limit=20&order=desc") return
+      requested.resolve()
+      return release.promise
+    }
+    const reading = setup.data.session.message.sync("ses_refresh")
+    await requested.promise
+    const step = (seq: number, id: string, created: number) =>
+      setup.emit({
+        id: `evt_first_${id}`,
+        created,
+        type: "session.step.started",
+        durable: { aggregateID: "ses_refresh", seq, version: 1 },
+        data: {
+          sessionID: "ses_refresh",
+          assistantMessageID: id,
+          agent: "build",
+          model: { providerID: "provider", id: "model" },
+          started: created,
+        },
+      } as OpenCodeEvent)
+    step(3, "msg_old", 3)
+    step(5, "msg_anchor", 5)
+    step(9, "msg_b", 9)
+    step(8, "msg_c", 8)
+    release.resolve()
+    await reading
+    expect(setup.ids()).toEqual([...notes(2, 20).map((message) => message.id), "msg_anchor", "msg_c", "msg_b"])
+  } finally {
+    release.resolve()
+    setup.dispose()
+  }
+})
+
+test("pending hydration does not fetch a transcript that was never read", async () => {
+  const requests: string[] = []
+  const setup = batchFixture((request) => {
+    const url = new URL(request.url)
+    requests.push(url.pathname)
+    if (url.pathname === "/api/session/ses_unreaded/inbox") return Response.json({ data: [] })
+    if (url.pathname === "/api/session/ses_unreaded/message") return Response.json({ data: [], cursor: {} })
+    throw new Error(`unexpected request: ${url.pathname}`)
+  })
+  try {
+    setup.emit({
+      id: "evt_unreaded",
+      created: 1,
+      type: "session.inbox.enqueued",
+      durable: { aggregateID: "ses_unreaded", seq: 1, version: 1 },
+      data: {
+        sessionID: "ses_unreaded",
+        inboxID: "msg_unreaded",
+        item: { type: "user", delivery: "steer", payload: { text: "Unread" } },
+      },
+    } as OpenCodeEvent)
+    await setup.data.session.pending.sync("ses_unreaded")
+    await settle()
+    expect(requests.filter((path) => path === "/api/session/ses_unreaded/message")).toHaveLength(0)
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("a revert interrupts an in-flight transcript read so its stale page cannot restore messages", async () => {
+  const hold = Promise.withResolvers<void>()
+  const requested = Promise.withResolvers<void>()
+  let reads = 0
+  const setup = batchFixture(async (request) => {
+    const url = new URL(request.url)
+    if (url.pathname !== "/api/session/ses_revert/message") throw new Error(`unexpected request: ${url.pathname}`)
+    reads++
+    if (reads === 1) return Response.json({ data: notes(1, 3).toReversed(), cursor: {} })
+    if (reads === 2) {
+      requested.resolve()
+      await hold.promise
+      return Response.json({ data: notes(1, 3).toReversed(), cursor: {} })
+    }
+    return Response.json({ data: notes(1, 1).toReversed(), cursor: {} })
+  })
+  try {
+    await setup.data.session.message.sync("ses_revert")
+    setup.data.session.message.invalidate("ses_revert")
+    const reading = setup.data.session.message.sync("ses_revert")
+    await requested.promise
+    setup.emit({
+      id: "evt_revert_inflight",
+      created: 5,
+      type: "session.revert.committed",
+      durable: { aggregateID: "ses_revert", seq: 5, version: 1 },
+      data: { sessionID: "ses_revert", to: "msg_002" },
+    } as OpenCodeEvent)
+    expect(setup.data.session.message.list("ses_revert").map((item) => item.id)).toEqual(["msg_001"])
+    hold.resolve()
+    await reading
+    await settle()
+    expect(reads).toBe(3)
+    expect(setup.data.session.message.list("ses_revert").map((item) => item.id)).toEqual(["msg_001"])
+  } finally {
+    hold.resolve()
+    setup.dispose()
+  }
+})
+
+function locationDiscoveryFixture(
+  resolve: (directory: string) => string = (directory) => directory,
+  options: {
+    directory?: string
+    holdPermissionRequest?: (directory: string) => Promise<void> | undefined
+  } = {},
+) {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const permissionByDirectory = new Map<string, PermissionRequest[]>()
+  const requestDirs: string[] = []
+  const sessionPermissionReads: string[] = []
+  const sessions: Record<string, SessionInfo> = {
+    ses_root: { ...session(0), id: "ses_root", location: { directory: "/b" } },
+    ses_child: { ...session(0), id: "ses_child", parentID: "ses_root", location: { directory: "/b" } },
+    ses_grandchild: { ...session(0), id: "ses_grandchild", parentID: "ses_child", location: { directory: "/b" } },
+  }
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async (input, init) => {
+      const url = new URL((input instanceof Request ? input : new Request(input, init)).url)
+      const pathname = url.pathname
+      const requestedDirectory = url.searchParams.get("location[directory]") ?? "/a"
+      const dir = resolve(requestedDirectory)
+      if (pathname === "/api/session/active") return Response.json({ data: {} })
+      if (pathname === "/api/project") return Response.json([])
+      if (pathname === "/api/location") return Response.json({ directory: dir })
+      if (pathname === "/api/vcs")
+        return Response.json({
+          location: { directory: dir },
+          data: { branch: { current: "main", default: "main" } },
+        })
+      if (pathname === "/api/experimental/flag") return Response.json({ location: { directory: dir }, data: {} })
+      if (pathname === "/api/form") return Response.json({ location: { directory: dir }, data: [] })
+      if (pathname === "/api/shell") return Response.json({ location: { directory: dir }, data: [] })
+      if (pathname === "/api/mcp/resource")
+        return Response.json({ location: { directory: dir }, data: { resources: [], templates: [] } })
+      if (
+        [
+          "/api/agent",
+          "/api/command",
+          "/api/integration",
+          "/api/mcp",
+          "/api/model",
+          "/api/provider",
+          "/api/reference",
+          "/api/skill",
+        ].includes(pathname)
+      )
+        return Response.json({ location: { directory: dir }, data: [] })
+      if (pathname === "/api/permission/request") {
+        const data = permissionByDirectory.get(dir) ?? []
+        requestDirs.push(dir)
+        const held = options.holdPermissionRequest?.(dir)
+        if (held) await held
+        return Response.json({ location: { directory: dir }, data })
+      }
+      const sessionMatch = /^\/api\/session\/([^/]+)$/.exec(pathname)
+      if (sessionMatch) {
+        const info = sessions[sessionMatch[1] ?? ""]
+        if (!info) throw new Error(`unexpected session: ${sessionMatch[1]}`)
+        return Response.json({ data: info })
+      }
+      const permissionMatch = /^\/api\/session\/([^/]+)\/permission$/.exec(pathname)
+      if (permissionMatch) {
+        const sid = permissionMatch[1]
+        if (sid) sessionPermissionReads.push(sid)
+        const requests = [...permissionByDirectory.values()].flat().filter((permission) => permission.sessionID === sid)
+        return Response.json({ data: requests })
+      }
+      throw new Error(`unexpected request: ${pathname}${url.search}`)
+    },
+  })
+  return createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: options.directory ?? "/a",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
+    permissionByDirectory,
+    requestDirs,
+    sessionPermissionReads,
+    emit: (event: OpenCodeEvent) => listeners.forEach((listener) => listener({ name: event.type, details: event })),
+    dispose,
+  }))
+}
+
+test("location sync activates permission discovery for a non-default location", async () => {
+  const setup = locationDiscoveryFixture()
+  const pending: PermissionRequest = {
+    id: "per_b_grandchild",
+    sessionID: "ses_grandchild",
+    action: "bash",
+    resources: ["make"],
+  }
+  try {
+    setup.emit({ id: "evt_connected", created: 1, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    expect(setup.requestDirs).toEqual(["/a"])
+    setup.permissionByDirectory.set("/b", [pending])
+    await setup.data.location.sync({ directory: "/b" })
+    await settle()
+    expect(setup.requestDirs).toContain("/b")
+    expect(setup.data.session.get("ses_root")?.id).toBe("ses_root")
+    expect(setup.data.session.get("ses_child")?.id).toBe("ses_child")
+    expect(setup.data.session.get("ses_grandchild")?.id).toBe("ses_grandchild")
+    expect(setup.data.session.permission.list("ses_grandchild")?.map((request) => request.id)).toEqual([
+      "per_b_grandchild",
+    ])
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("reconnect rediscovers permissions for the default and an activated non-default location", async () => {
+  const setup = locationDiscoveryFixture()
+  const pending: PermissionRequest = {
+    id: "per_b_reconnect",
+    sessionID: "ses_grandchild",
+    action: "bash",
+    resources: ["make"],
+  }
+  try {
+    setup.emit({ id: "evt_connected", created: 1, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    await setup.data.location.sync({ directory: "/b" })
+    await settle()
+    setup.requestDirs.length = 0
+    setup.permissionByDirectory.set("/b", [pending])
+    setup.emit({ id: "evt_reconnected", created: 2, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    expect(setup.requestDirs.toSorted()).toEqual(["/a", "/b"])
+    expect(setup.data.session.permission.list("ses_grandchild")?.map((request) => request.id)).toEqual([
+      "per_b_reconnect",
+    ])
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("reconnect skips permission discovery for a location that shut down until it syncs again", async () => {
+  const setup = locationDiscoveryFixture()
+  try {
+    setup.emit({ id: "evt_connected", created: 1, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    await setup.data.location.sync({ directory: "/b" })
+    await setup.data.location.sync({ directory: "/c" })
+    await settle()
+    setup.requestDirs.length = 0
+    setup.emit({
+      id: "evt_shutdown_b",
+      created: 2,
+      type: "location.shutdown",
+      location: { directory: "/b" },
+      data: {},
+    } as OpenCodeEvent)
+    setup.emit({ id: "evt_reconnected", created: 3, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/a")).toHaveLength(1)
+    expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(0)
+    expect(setup.requestDirs.filter((directory) => directory === "/c")).toHaveLength(1)
+
+    await setup.data.location.sync({ directory: "/b" })
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(1)
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("a shut-down default location stays dormant across reconnect until location.sync", async () => {
+  const setup = locationDiscoveryFixture()
+  try {
+    setup.emit({ id: "evt_connected", created: 1, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/a")).toHaveLength(1)
+    setup.requestDirs.length = 0
+    setup.emit({
+      id: "evt_shutdown_default",
+      created: 2,
+      type: "location.shutdown",
+      location: { directory: "/a" },
+      data: {},
+    } as OpenCodeEvent)
+    setup.emit({ id: "evt_reconnected", created: 3, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/a")).toHaveLength(0)
+
+    await setup.data.location.sync()
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/a")).toHaveLength(1)
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("location.shutdown clears cached permission discovery until the location syncs again", async () => {
+  const setup = locationDiscoveryFixture()
+  const pending: PermissionRequest = {
+    id: "per_b_after_shutdown",
+    sessionID: "ses_grandchild",
+    action: "edit",
+    resources: ["src/app.ts"],
+  }
+  try {
+    setup.emit({ id: "evt_connected", created: 1, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    await setup.data.location.sync({ directory: "/b" })
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(1)
+    expect(setup.data.session.permission.list("ses_grandchild")).toBeUndefined()
+
+    setup.emit({
+      id: "evt_shutdown_b",
+      created: 2,
+      type: "location.shutdown",
+      location: { directory: "/b" },
+      data: {},
+    } as OpenCodeEvent)
+    setup.permissionByDirectory.set("/b", [pending])
+    await setup.data.location.sync({ directory: "/b" })
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(2)
+    expect(setup.data.session.permission.list("ses_grandchild")?.map((request) => request.id)).toEqual([
+      "per_b_after_shutdown",
+    ])
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("location.invalidate refreshes permission discovery after an empty cached read", async () => {
+  const setup = locationDiscoveryFixture()
+  const pending: PermissionRequest = {
+    id: "per_b_invalidate",
+    sessionID: "ses_grandchild",
+    action: "bash",
+    resources: ["make"],
+  }
+  try {
+    setup.emit({ id: "evt_connected", created: 1, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    await setup.data.location.sync({ directory: "/b" })
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(1)
+
+    setup.permissionByDirectory.set("/b", [pending])
+    setup.data.location.invalidate({ directory: "/b" })
+    await setup.data.location.sync({ directory: "/b" })
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(2)
+    expect(setup.data.session.permission.list("ses_grandchild")?.map((request) => request.id)).toEqual([
+      "per_b_invalidate",
+    ])
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("canonical alias locations share shutdown and invalidate identity", async () => {
+  const setup = locationDiscoveryFixture((directory) => (directory === "/alias" ? "/b" : directory))
+  const pending: PermissionRequest = {
+    id: "per_alias_invalidate",
+    sessionID: "ses_grandchild",
+    action: "bash",
+    resources: ["make"],
+  }
+  try {
+    setup.emit({ id: "evt_connected", created: 1, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    await setup.data.location.sync({ directory: "/alias" })
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(1)
+
+    setup.permissionByDirectory.set("/b", [pending])
+    setup.data.location.invalidate({ directory: "/alias" })
+    await setup.data.location.sync({ directory: "/alias" })
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(2)
+    expect(setup.data.session.permission.list("ses_grandchild")?.map((request) => request.id)).toEqual([
+      "per_alias_invalidate",
+    ])
+
+    setup.requestDirs.length = 0
+    setup.emit({
+      id: "evt_alias_shutdown",
+      created: 2,
+      type: "location.shutdown",
+      location: { directory: "/b" },
+      data: {},
+    } as OpenCodeEvent)
+    setup.emit({ id: "evt_alias_reconnected", created: 3, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(0)
+
+    await setup.data.location.sync({ directory: "/alias" })
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(1)
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("a canonical default alias does not leave a stale active location after sync and shutdown", async () => {
+  const setup = locationDiscoveryFixture((directory) => (directory === "/alias" ? "/b" : directory), {
+    directory: "/alias",
+  })
+  const pending: PermissionRequest = {
+    id: "per_alias_default_after_shutdown",
+    sessionID: "ses_grandchild",
+    action: "bash",
+    resources: ["make"],
+  }
+  try {
+    setup.emit({ id: "evt_connected", created: 1, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(1)
+
+    await setup.data.location.sync()
+    await settle()
+    setup.requestDirs.length = 0
+
+    setup.emit({
+      id: "evt_shutdown_b",
+      created: 2,
+      type: "location.shutdown",
+      location: { directory: "/b" },
+      data: {},
+    } as OpenCodeEvent)
+    setup.emit({ id: "evt_reconnected", created: 3, type: "server.connected", data: {} } as OpenCodeEvent)
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/b" || directory === "/alias")).toEqual([])
+
+    setup.permissionByDirectory.set("/b", [pending])
+    await setup.data.location.sync()
+    await settle()
+    expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(1)
+    expect(setup.data.session.permission.list("ses_grandchild")?.map((request) => request.id)).toEqual([
+      "per_alias_default_after_shutdown",
+    ])
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("location.shutdown cancels queued permission discovery and ignores late snapshots", async () => {
+  const stale: PermissionRequest = {
+    id: "per_b_stale",
+    sessionID: "ses_grandchild",
+    action: "bash",
+    resources: ["make"],
+  }
+  const fresh: PermissionRequest = {
+    id: "per_b_after_shutdown",
+    sessionID: "ses_grandchild",
+    action: "edit",
+    resources: ["src/app.ts"],
+  }
+  const staleSnapshots: PermissionRequest[][] = [[], [stale]]
+  for (const oldRequests of staleSnapshots) {
+    const hold = Promise.withResolvers<void>()
+    const requested = Promise.withResolvers<void>()
+    let bRequests = 0
+    const setup = locationDiscoveryFixture((directory) => directory, {
+      holdPermissionRequest: (directory) => {
+        if (directory !== "/b") return undefined
+        bRequests++
+        if (bRequests !== 1) return undefined
+        requested.resolve()
+        return hold.promise
+      },
+    })
+    try {
+      setup.permissionByDirectory.set("/b", oldRequests)
+      setup.emit({ id: "evt_connected", created: 1, type: "server.connected", data: {} } as OpenCodeEvent)
+      await settle()
+      setup.requestDirs.length = 0
+      const syncing = setup.data.location.sync({ directory: "/b" })
+      await requested.promise
+      expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(1)
+
+      setup.emit({ id: "evt_reconnected", created: 2, type: "server.connected", data: {} } as OpenCodeEvent)
+      await settle()
+      expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(1)
+
+      setup.emit({
+        id: "evt_shutdown_b",
+        created: 3,
+        type: "location.shutdown",
+        location: { directory: "/b" },
+        data: {},
+      } as OpenCodeEvent)
+      hold.resolve()
+      await syncing
+      await settle()
+      expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(1)
+      expect(setup.sessionPermissionReads).toEqual([])
+      expect(setup.data.session.permission.list("ses_grandchild")).toBeUndefined()
+
+      setup.permissionByDirectory.set("/b", [fresh])
+      await setup.data.location.sync({ directory: "/b" })
+      await settle()
+      expect(setup.requestDirs.filter((directory) => directory === "/b")).toHaveLength(2)
+      expect(setup.sessionPermissionReads).toEqual(["ses_grandchild"])
+      expect(setup.data.session.permission.list("ses_grandchild")?.map((request) => request.id)).toEqual([
+        "per_b_after_shutdown",
+      ])
+    } finally {
+      hold.resolve()
+      setup.dispose()
+    }
   }
 })

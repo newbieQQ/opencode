@@ -488,3 +488,76 @@ function setup(override?: (request: Request) => Promise<Response | undefined>) {
 }
 
 const wait = until
+
+const timed = async () => {
+  for (const _ of Array.from({ length: 20 })) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+const serverCompaction = () => ({
+  id: "msg_server",
+  type: "compaction",
+  status: "completed",
+  reason: "auto",
+  model: { providerID: "demo", id: "model" },
+  credentialID: "cred",
+  native: {},
+  summary: "Server",
+  cost: 0,
+  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  time: { created: 5 },
+})
+
+const settledEvent = (seq: number) => ({
+  ...event,
+  id: `evt_settled_${seq}`,
+  durable: { ...event.durable, seq },
+  type: "session.compaction.ended" as const,
+  data: {
+    sessionID,
+    reason: "manual" as const,
+    model: { providerID: "demo", id: "model" },
+    credentialID: "cred_demo",
+    native: { messages: [] },
+    text: "Summary",
+    cost: 0.01,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  },
+})
+
+test("a compaction settlement without a running row re-reads a loaded transcript", async () => {
+  let reads = 0
+  using fixture = setup((request) => {
+    if (request.method !== "GET" || !new URL(request.url).pathname.endsWith("/message")) return undefined
+    reads++
+    return Promise.resolve(Response.json({ data: reads === 1 ? [] : [serverCompaction()], cursor: {} }))
+  })
+  await fixture.data.session.message.sync(sessionID)
+  expect(reads).toBe(1)
+  fixture.emit(settledEvent(5))
+  await timed()
+  expect(reads).toBe(2)
+  expect(fixture.data.session.message.list(sessionID).map((item) => item.id)).toEqual(["msg_server"])
+})
+
+test("a compaction fallback that disagrees with the fetched compaction re-reads", async () => {
+  let reads = 0
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  using fixture = setup(async (request) => {
+    if (request.method !== "GET" || !new URL(request.url).pathname.endsWith("/message")) return undefined
+    reads++
+    if (reads === 1) {
+      requested.resolve()
+      await release.promise
+    }
+    return Response.json({ data: [serverCompaction()], cursor: {} })
+  })
+  const reading = fixture.data.session.message.sync(sessionID)
+  await requested.promise
+  fixture.emit(settledEvent(5))
+  release.resolve()
+  await reading
+  await timed()
+  expect(reads).toBeGreaterThanOrEqual(2)
+  expect(fixture.data.session.message.list(sessionID).map((item) => item.id)).toEqual(["msg_server"])
+})
