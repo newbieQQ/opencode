@@ -742,11 +742,12 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       return
     }
     state.toolSources.set(key, part)
+    const current = state.tools.get(key)
     if (part.state.status === "streaming") {
-      state.tools.set(key, { part, output: "", version: 0, started: false })
+      if (!current || current.part.state.status === "streaming")
+        state.tools.set(key, { part, output: "", version: 0, started: false })
       return
     }
-    const current = state.tools.get(key)
     const output = toolOutputText(part.name, toolDisplayContent(part.state))
     const prefix = current ? output.startsWith(current.output) : false
     const version = current && !prefix ? current.version + 1 : (current?.version ?? 0)
@@ -793,9 +794,11 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     if (message.type === "skill") {
       if (state.wait?.messageID === message.id) promoteWait(state.wait, false)
       if (!render || !showTools() || state.skillMessages.has(message.id)) {
+        state.messageIDs.add(message.id)
         state.skillMessages.add(message.id)
         return
       }
+      state.messageIDs.add(message.id)
       state.skillMessages.add(message.id)
       write([skillCommit(message.id, message.name)])
       return
@@ -838,8 +841,10 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       if (message.status !== "running" && state.activeCompaction === message.id) state.activeCompaction = undefined
       if (visible) return
       if (message.status === "failed") {
-        if (render && message.error.type !== "aborted")
-          write([compactionCommit(message.id), compactionError(message.id, message.error.message)])
+        if (message.error.type !== "aborted") {
+          state.errors.add(message.id)
+          if (render) write([compactionCommit(message.id), compactionError(message.id, message.error.message)])
+        }
         return
       }
       const fragment = { messageID: message.id, partID: "compaction:summary" }
@@ -1760,9 +1765,21 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       if (state.buffered === replayBuffer) state.buffered = undefined
     }
     if (!current(attempt)) return false
+    const listedStarted = new Set(state.shellStarted)
+    const listedEnded = new Set(state.shellEnded)
     try {
       if (reset) {
         for (const row of localRows) {
+          if (row.commit.tool === "shell" && row.commit.partID?.startsWith("shell:")) {
+            const shellID = row.commit.partID.slice("shell:".length)
+            const listed = row.commit.phase === "start" ? listedStarted : listedEnded
+            if (!listed.has(shellID)) {
+              const bucket = row.commit.phase === "start" ? state.shellStarted : state.shellEnded
+              bucket.add(shellID)
+              input.footer.append(row.commit)
+            }
+            continue
+          }
           if (row.commit.image && row.commit.messageID && row.commit.partID) {
             const key = streamPartKey(row.commit.messageID, row.commit.partID)
             if (state.imageIDs.has(key)) continue

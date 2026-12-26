@@ -4848,3 +4848,376 @@ describe("V2 mini transport", () => {
     await transport.close()
   })
 })
+
+describe("V2 mini transport resize replay regressions", () => {
+  const shellStart = (id: string, command: string): StreamCommit => ({
+    kind: "tool",
+    source: "tool",
+    partID: `shell:${id}`,
+    tool: "shell",
+    shell: { command },
+    text: "running shell",
+    phase: "start",
+    toolState: "running",
+  })
+  const shellOutput = (
+    id: string,
+    command: string,
+    text: string,
+    toolState: "running" | "completed",
+  ): StreamCommit => ({
+    kind: "tool",
+    source: "tool",
+    partID: `shell:${id}`,
+    tool: "shell",
+    shell: { command },
+    text,
+    phase: "progress",
+    toolState,
+  })
+  const shellError = (id: string, command: string, error: string): StreamCommit => ({
+    kind: "tool",
+    source: "tool",
+    partID: `shell:${id}`,
+    tool: "shell",
+    shell: { command },
+    text: error,
+    phase: "final",
+    toolState: "error",
+    toolError: error,
+  })
+  const shellMessage = (id: string, shellID: string, command: string, exit: number, output: string) => ({
+    id,
+    type: "shell" as const,
+    shellID,
+    status: "exited" as const,
+    command,
+    exit,
+    output: { output, cursor: output.length, size: output.length, truncated: false },
+    time: { created: 1, completed: 2 },
+  })
+  const failedCompaction = {
+    id: "msg_compaction_failed",
+    type: "compaction" as const,
+    status: "failed" as const,
+    reason: "auto" as const,
+    error: { type: "provider.transport", message: "compaction failed" },
+    time: { created: 3 },
+  }
+
+  test("does not duplicate a complete shell, standalone skill, or failed compaction across resize replay", async () => {
+    const events = feed()
+    events.push(connected())
+    const client = sdk({
+      streams: [events],
+      messages: {
+        ses_1: [
+          shellMessage("msg_shell", "sh_complete", "ls", 0, "file.txt"),
+          {
+            id: "msg_skill",
+            type: "skill" as const,
+            skill: "tigerstyle",
+            name: "tigerstyle",
+            text: "skill instructions",
+            time: { created: 2 },
+          },
+          failedCompaction,
+        ],
+      },
+    })
+    const ui = footer()
+    const transport = await createSessionTransport({
+      sdk: client,
+      sessionID: "ses_1",
+      thinking: false,
+      replay: true,
+      footer: ui.api,
+    })
+    expect(ui.commits.length).toBeGreaterThan(0)
+    const rows = ui.commits.map((commit) => ({ commit }))
+    const before = ui.commits.length
+    await transport.replayOnResize({ localRows: () => rows, reset: async () => {} })
+    expect(ui.commits.slice(before)).toMatchObject([
+      { partID: "compaction:header", phase: "start", text: "Compaction" },
+      { partID: "compaction:error", phase: "start", text: "compaction failed" },
+      { partID: "skill:msg_skill", phase: "start", text: '→ Skill "tigerstyle"' },
+      { partID: "shell:sh_complete", phase: "start", text: "running shell" },
+      { partID: "shell:sh_complete", phase: "progress", text: "file.txt" },
+    ])
+    expect(ui.commits.slice(before)).toHaveLength(5)
+    await transport.close()
+  })
+
+  test("restores only missing shell terminal lines when the local list already has the start", async () => {
+    const events = feed()
+    events.push(connected())
+    const client = sdk({ streams: [events], messages: { ses_1: [] } })
+    const ui = footer()
+    const transport = await createSessionTransport({
+      sdk: client,
+      sessionID: "ses_1",
+      thinking: false,
+      replay: true,
+      footer: ui.api,
+    })
+    spyOn(client.message, "list").mockImplementation(() =>
+      ok({
+        data: [
+          shellMessage("msg_shell_ok", "sh_ok", "ls", 0, "file.txt"),
+          shellMessage("msg_shell_fail", "sh_fail", "false", 7, "failure output"),
+        ],
+        cursor: {},
+      }),
+    )
+    const rows = [shellStart("sh_ok", "ls"), shellStart("sh_fail", "false")].map((commit) => ({ commit }))
+    const before = ui.commits.length
+    await transport.replayOnResize({ localRows: () => rows, reset: async () => {} })
+    const added = ui.commits.slice(before)
+    expect(added).toHaveLength(5)
+    expect(added).toMatchObject([
+      {
+        partID: "shell:sh_fail",
+        text: "running shell",
+        phase: "start",
+        toolState: "running",
+        shell: { command: "false" },
+      },
+      {
+        partID: "shell:sh_fail",
+        text: "failure output",
+        phase: "progress",
+        toolState: "running",
+        shell: { command: "false" },
+      },
+      {
+        partID: "shell:sh_fail",
+        text: "Shell exited with code 7",
+        phase: "final",
+        toolState: "error",
+        toolError: "Shell exited with code 7",
+        shell: { command: "false" },
+      },
+      { partID: "shell:sh_ok", text: "running shell", phase: "start", toolState: "running", shell: { command: "ls" } },
+      { partID: "shell:sh_ok", text: "file.txt", phase: "progress", toolState: "completed", shell: { command: "ls" } },
+    ])
+    await transport.close()
+  })
+
+  test("keeps shell start, progress, and final lines when the local list omits the shell entirely", async () => {
+    const events = feed()
+    events.push(connected())
+    const client = sdk({ streams: [events], messages: { ses_1: [] } })
+    const ui = footer()
+    const transport = await createSessionTransport({
+      sdk: client,
+      sessionID: "ses_1",
+      thinking: false,
+      replay: true,
+      footer: ui.api,
+    })
+    spyOn(client.message, "list").mockImplementation(() =>
+      ok({ data: [shellMessage("msg_shell_fail", "sh_fail", "false", 7, "failure output")], cursor: {} }),
+    )
+    const before = ui.commits.length
+    await transport.replayOnResize({ localRows: () => [], reset: async () => {} })
+    expect(ui.commits.slice(before)).toHaveLength(3)
+    expect(ui.commits.slice(before)).toMatchObject([
+      { partID: "shell:sh_fail", text: "running shell", phase: "start", toolState: "running" },
+      { partID: "shell:sh_fail", text: "failure output", phase: "progress", toolState: "running" },
+      {
+        partID: "shell:sh_fail",
+        text: "Shell exited with code 7",
+        phase: "final",
+        toolState: "error",
+        toolError: "Shell exited with code 7",
+      },
+    ])
+    await transport.close()
+  })
+
+  test("does not duplicate a failed shell terminal already present in the local list", async () => {
+    const events = feed()
+    events.push(connected())
+    const client = sdk({ streams: [events], messages: { ses_1: [] } })
+    const ui = footer()
+    const transport = await createSessionTransport({
+      sdk: client,
+      sessionID: "ses_1",
+      thinking: false,
+      replay: true,
+      footer: ui.api,
+    })
+    spyOn(client.message, "list").mockImplementation(() =>
+      ok({ data: [shellMessage("msg_shell_fail", "sh_fail", "false", 7, "failure output")], cursor: {} }),
+    )
+    const rows = [
+      shellStart("sh_fail", "false"),
+      shellOutput("sh_fail", "false", "failure output", "running"),
+      shellError("sh_fail", "false", "Shell exited with code 7"),
+    ].map((commit) => ({ commit }))
+    const before = ui.commits.length
+    await transport.replayOnResize({ localRows: () => rows, reset: async () => {} })
+    expect(ui.commits.slice(before)).toHaveLength(3)
+    expect(ui.commits.slice(before)).toMatchObject([
+      { partID: "shell:sh_fail", text: "running shell", phase: "start", toolState: "running" },
+      { partID: "shell:sh_fail", text: "failure output", phase: "progress", toolState: "running" },
+      {
+        partID: "shell:sh_fail",
+        text: "Shell exited with code 7",
+        phase: "final",
+        toolState: "error",
+        toolError: "Shell exited with code 7",
+      },
+    ])
+    await transport.close()
+  })
+
+  test("restores a failed shell from local rows when the server returns no shell", async () => {
+    const events = feed()
+    events.push(connected())
+    const client = sdk({ streams: [events], messages: { ses_1: [] } })
+    const ui = footer()
+    const transport = await createSessionTransport({
+      sdk: client,
+      sessionID: "ses_1",
+      thinking: false,
+      replay: true,
+      footer: ui.api,
+    })
+    const rows = [
+      shellStart("sh_fail", "false"),
+      shellOutput("sh_fail", "false", "failure output", "running"),
+      shellError("sh_fail", "false", "Shell exited with code 7"),
+    ].map((commit) => ({ commit }))
+    await transport.replayOnResize({
+      localRows: () => rows,
+      reset: async () => {
+        ui.commits.length = 0
+      },
+    })
+    const restored = ui.commits.filter((commit) => commit.partID === "shell:sh_fail")
+    expect(restored.map((commit) => commit.phase)).toEqual(["start", "progress", "final"])
+    expect(restored.filter((commit) => commit.phase === "start")).toHaveLength(1)
+    expect(restored.filter((commit) => commit.phase === "progress")).toHaveLength(1)
+    expect(restored.filter((commit) => commit.phase === "final")).toHaveLength(1)
+    await transport.close()
+  })
+
+  test("restores failed shell progress and final local rows when the server reports only a running shell", async () => {
+    const events = feed()
+    events.push(connected())
+    const client = sdk({
+      streams: [events],
+      messages: {
+        ses_1: [
+          {
+            id: "msg_shell_running",
+            type: "shell" as const,
+            shellID: "sh_fail",
+            status: "running" as const,
+            command: "false",
+            time: { created: 1 },
+          },
+        ],
+      },
+    })
+    const ui = footer()
+    const transport = await createSessionTransport({
+      sdk: client,
+      sessionID: "ses_1",
+      thinking: false,
+      replay: true,
+      footer: ui.api,
+    })
+    const rows = [
+      shellStart("sh_fail", "false"),
+      shellOutput("sh_fail", "false", "failure output", "running"),
+      shellError("sh_fail", "false", "Shell exited with code 7"),
+    ].map((commit) => ({ commit }))
+    await transport.replayOnResize({
+      localRows: () => rows,
+      reset: async () => {
+        ui.commits.length = 0
+      },
+    })
+    const restored = ui.commits.filter((commit) => commit.partID === "shell:sh_fail")
+    expect(restored.map((commit) => commit.phase)).toEqual(["start", "progress", "final"])
+    expect(restored.filter((commit) => commit.phase === "start")).toHaveLength(1)
+    expect(restored.filter((commit) => commit.phase === "progress")).toHaveLength(1)
+    expect(restored.filter((commit) => commit.phase === "final")).toHaveLength(1)
+    await transport.close()
+  })
+
+  test("writes one start line when buffered tool streaming events replay after hydrating a running tool", async () => {
+    const events = feed()
+    events.push(connected())
+    const client = sdk({ streams: [events], messages: { ses_1: [] } })
+    const ui = footer()
+    const transport = await createSessionTransport({
+      sdk: client,
+      sessionID: "ses_1",
+      thinking: false,
+      replay: true,
+      footer: ui.api,
+    })
+    spyOn(client.message, "list").mockImplementation(() =>
+      ok({
+        data: [
+          {
+            id: "msg_tools",
+            type: "assistant" as const,
+            agent: "build",
+            model: { providerID: "test", id: "model" },
+            content: [
+              {
+                type: "tool" as const,
+                id: "call_1",
+                name: "shell",
+                state: { status: "running" as const, input: { command: "ls" }, metadata: {} },
+                time: { created: 1, ran: 2 },
+              },
+            ],
+            time: { created: 1 },
+          },
+        ],
+        cursor: {},
+      }),
+    )
+    let releaseReset!: () => void
+    const resetting = new Promise<void>((resolve) => {
+      releaseReset = resolve
+    })
+    const before = ui.commits.length
+    const replay = transport.replayOnResize({ localRows: () => [], reset: () => resetting })
+    await Bun.sleep(0)
+    events.push({
+      id: "evt_tool_input",
+      created: 0,
+      type: "session.tool.input.started",
+      durable: durable("ses_1"),
+      data: { sessionID: "ses_1", assistantMessageID: "msg_tools", id: "call_1", name: "shell" },
+    })
+    events.push({
+      id: "evt_tool_called",
+      created: 0,
+      type: "session.tool.called",
+      durable: durable("ses_1", 1),
+      data: {
+        sessionID: "ses_1",
+        assistantMessageID: "msg_tools",
+        id: "call_1",
+        input: { command: "ls" },
+        executed: false,
+      },
+    })
+    await Bun.sleep(0)
+    releaseReset()
+    await replay
+    const added = ui.commits.slice(before)
+    expect(added.filter((commit) => commit.kind === "tool" && commit.phase === "start")).toHaveLength(1)
+    expect(added).toMatchObject([
+      { kind: "tool", partID: "prt_call_1", phase: "start", text: "running shell", tool: "shell" },
+    ])
+    await transport.close()
+  })
+})
