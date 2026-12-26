@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://opencode.ai">
+  <a href="https://github.com/newbieQQ/opencode">
     <picture>
-      <source srcset=".github/assets/logo-ornate-dark.svg" media="(prefers-color-scheme: dark)">
-      <source srcset=".github/assets/logo-ornate-light.svg" media="(prefers-color-scheme: light)">
-      <img src=".github/assets/logo-ornate-light.svg" alt="OpenCode logo">
+      <source srcset=".github/assets/myoc-logo-dark.svg" media="(prefers-color-scheme: dark)">
+      <source srcset=".github/assets/myoc-logo-light.svg" media="(prefers-color-scheme: light)">
+      <img src=".github/assets/myoc-logo-light.svg" alt="MYOC logo">
     </picture>
   </a>
 </p>

@@ -13,9 +13,9 @@ use super::wordmark::{self, Event, State};
 use super::{FrameLoop, FrameLoopEvent};
 
 pub const W: f64 = 234.0;
-pub const HOLE: [f64; 2] = [222.0, 15.0];
-pub const REST: [f64; 2] = [222.0, 21.0];
-pub const PIN_SLOT: [f64; 2] = [226.5, 10.5];
+pub const HOLE: [f64; 2] = [211.0, 17.0];
+pub const REST: [f64; 2] = [211.0, 23.0];
+pub const PIN_SLOT: [f64; 2] = [214.0, 15.0];
 pub const GROUND: f64 = 36.0;
 pub const HOME: f64 = 246.0;
 const SLIP: f64 = 60.0;
@@ -24,7 +24,7 @@ const HOLE_MAGNET: f64 = 24.0;
 pub const BLINK: f64 = 0.16;
 
 /// Each letter's bottom-centre pivot.
-pub const LETTER_CX: [f64; 8] = [12.0, 42.0, 72.0, 102.0, 132.0, 162.0, 192.0, 222.0];
+pub const LETTER_CX: [f64; 4] = [32.0, 91.0, 152.0, 208.0];
 
 /// Everything the lodger draws, as `render` writes it (`c` in Desktop).
 #[derive(Clone, Copy, Debug)]
@@ -124,7 +124,7 @@ pub enum Ask {
 
 pub struct Lodger {
     pub c: Critter,
-    pub poses: [LetterPose; 8],
+    pub poses: [LetterPose; 4],
     pub pointer: Pointer,
     /// Squash and stretch on landings: when and how hard (`impacts`).
     pub impacts: VecDeque<(f64, f64)>,
@@ -147,7 +147,7 @@ impl Lodger {
     pub fn new(still: bool, stage: Stage) -> Lodger {
         Lodger {
             c: Critter::default(),
-            poses: [LetterPose::REST; 8],
+            poses: [LetterPose::REST; 4],
             pointer: Pointer { x: HOLE[0], y: HOLE[1], inside: false, down_x: HOLE[0], down_y: HOLE[1] },
             impacts: VecDeque::with_capacity(8),
             blink: Blink::Open,
@@ -168,7 +168,7 @@ impl Lodger {
     }
 
     fn reset_poses(&mut self, opacity: f64) {
-        self.poses = [LetterPose { opacity, ..LetterPose::REST }; 8];
+        self.poses = [LetterPose { opacity, ..LetterPose::REST }; 4];
     }
 
     /// Panel points to logo units (`toUnits`).

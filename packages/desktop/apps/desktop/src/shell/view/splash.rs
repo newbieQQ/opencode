@@ -103,20 +103,16 @@ const WORDMARK_VIEW_H: f32 = 42.0;
 /// matching `features/egg/src/view.rs::logo_at`'s integer `78×14` pitch grid vertex-for-vertex so the
 /// splash outline and New Session wordmark overlap with zero sub-pixel shift.
 #[cfg(not(target_arch = "wasm32"))]
-const WORDMARK_PATHS: [&str; 8] = [
-    "M18 12H6V30H18V12ZM24 36H0V6H24V36Z",
-    "M36 30H48V12H36V30ZM54 36H36V42H30V6H54V36Z",
-    "M84 24H66V30H84V36H60V6H84V24ZM66 18H78V12H66V18Z",
-    "M108 12H96V36H90V6H108V12ZM114 36H108V12H114V36Z",
-    "M144 12H126V30H144V36H120V6H144V12Z",
-    "M168 12H156V30H168V12ZM174 36H150V6H174V36Z",
-    "M198 12H186V30H198V12ZM204 36H180V6H198V0H204V36Z",
-    "M216 12V18H228V12H216ZM234 24H216V30H234V36H210V6H234V24Z",
+const WORDMARK_PATHS: [&str; 4] = [
+    "M14 6L23 6L32 17L41 6L50 6L50 36L43 36L43 17L32 30L21 17L21 36L14 36Z",
+    "M75 6L83 6L91 17L99 6L107 6L95 23L95 36L87 36L87 23Z",
+    "M164 6H140V36H164V6ZM158 12H146V30H158V12Z",
+    "M220 12H202V30H220V36H196V6H220V12Z",
 ];
 
 #[cfg(not(target_arch = "wasm32"))]
-fn wordmark_paths() -> &'static [Path; 8] {
-    static PARSED: OnceLock<[Path; 8]> = OnceLock::new();
+fn wordmark_paths() -> &'static [Path; 4] {
+    static PARSED: OnceLock<[Path; 4]> = OnceLock::new();
     PARSED.get_or_init(|| std::array::from_fn(|i| Path::from_svg(WORDMARK_PATHS[i])))
 }
 
@@ -124,7 +120,7 @@ fn wordmark_paths() -> &'static [Path; 8] {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DrawPhase {
-    /// Tracing the 8 wordmark paths from `0.0 -> 1.0` over `1000 ms ease-out`.
+    /// Tracing the 4 wordmark paths from `0.0 -> 1.0` over `1000 ms ease-out`.
     Drawing,
     /// Full static wordmark outline painted (`1.0`); waiting quietly for onboarding or 30 s timeout.
     Complete,
@@ -564,13 +560,13 @@ fn wordmark_shape(color: Color, progress: f32) -> Shape {
         return Shape::new().view_box(WORDMARK_VIEW_W, WORDMARK_VIEW_H);
     }
     if p >= 1.0 {
-        let mut shape = Shape::with_capacity(15).view_box(WORDMARK_VIEW_W, WORDMARK_VIEW_H);
+        let mut shape = Shape::with_capacity(4).view_box(WORDMARK_VIEW_W, WORDMARK_VIEW_H);
         for path in paths {
             shape = shape.stroke_path_styled(path, 1.0, &style, color);
         }
         return shape;
     }
-    let mut combined = Shape::with_capacity(15).view_box(WORDMARK_VIEW_W, WORDMARK_VIEW_H);
+    let mut combined = Shape::with_capacity(4).view_box(WORDMARK_VIEW_W, WORDMARK_VIEW_H);
     for path in paths {
         let letter = Shape::new().stroke_path_styled(path, 1.0, &style, color).drawn(p);
         combined.ops.extend(letter.ops);
@@ -631,7 +627,7 @@ pub(super) fn view(s: &App, p: &Pal, cx: &Cx<App>, safe: [f32; 4], reduced_motio
     let top_pad = c.top();
     let (main, [mark_x, mark_y, mark_w, mark_h]) = wordmark_rect(s, cx, safe);
 
-    let stroke = p.icon_faint.alpha(p.icon_faint.a * 0.5);
+    let stroke = rune::color::hex("#2563EB").unwrap_or(p.icon_faint).alpha(0.55);
     let mark = (mark_w > 0.0 && mark_h > 0.0).then(|| {
         // Match `main-content`'s `.paint_contained(main)` so fractional-DPI pixel snapping aligns
         // the splash outline with `draft.rs` / `egg::view::wordmark` to 0 px.

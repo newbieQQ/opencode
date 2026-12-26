@@ -37,9 +37,9 @@ fn brand_wordmark(p: &Pal) -> El {
     let w = 160.0_f32;
     let k = w / 234.0;
     let h = 42.0 * k;
-    let stem: Color = p.text.alpha(if p.dark { 0.28 } else { 0.22 });
-    let weak: Color = p.text.alpha(if p.dark { 0.12 } else { 0.08 });
-    let mut logo = el().key("server-connect-brand").role("img").label("OpenCode").size(w, h).dir(Direction::Ltr);
+    let stem: Color = rune::color::hex(if p.dark { "#60A5FA" } else { "#2563EB" }).unwrap_or(p.text).alpha(if p.dark { 0.85 } else { 0.75 });
+    let weak: Color = rune::color::hex("#93C5FD").unwrap_or(p.text).alpha(if p.dark { 0.65 } else { 0.85 });
+    let mut logo = el().key("server-connect-brand").role("img").label("MYOC").size(w, h).dir(Direction::Ltr);
     for &packed in &WORDMARK_RECTS {
         let (x, y, rw, rh, counter) = wordmark_rect(packed);
         logo = logo.child(el().absolute(x * k, y * k).size(rw * k, rh * k).fill(if counter { weak } else { stem }));
