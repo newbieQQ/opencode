@@ -808,18 +808,20 @@ export const make = Effect.gen(function* () {
   const hasShellNotice: Interface["hasShellNotice"] = Effect.fn("Job.hasShellNotice")(function* (sessionID, shellID) {
     // Promotion moves the notice from the inbox into history in one transaction. Read both in one snapshot.
     const notice = yield* db
-      .get(sql`
-        SELECT 1 FROM ${SessionInboxTable}
-        WHERE session_id = ${sessionID} AND type = 'synthetic'
-          AND json_extract(payload, '$.metadata.source') = 'shell'
-          AND json_extract(payload, '$.metadata.shellID') = ${shellID}
-        UNION ALL
-        SELECT 1 FROM ${SessionMessageTable}
-        WHERE session_id = ${sessionID} AND type = 'synthetic'
-          AND json_extract(data, '$.metadata.source') = 'shell'
-          AND json_extract(data, '$.metadata.shellID') = ${shellID}
-        LIMIT 1
-      `)
+      .get(
+        sql`
+          SELECT 1 FROM ${SessionInboxTable}
+          WHERE session_id = ${sessionID} AND type = 'synthetic'
+            AND json_extract(payload, '$.metadata.source') = 'shell'
+            AND json_extract(payload, '$.metadata.shellID') = ${shellID}
+          UNION ALL
+          SELECT 1 FROM ${SessionMessageTable}
+          WHERE session_id = ${sessionID} AND type = 'synthetic'
+            AND json_extract(data, '$.metadata.source') = 'shell'
+            AND json_extract(data, '$.metadata.shellID') = ${shellID}
+          LIMIT 1
+        `,
+      )
       .pipe(Effect.orDie)
     return notice !== undefined
   })

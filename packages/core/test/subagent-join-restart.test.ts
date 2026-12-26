@@ -220,7 +220,9 @@ describe("held subagent restart recovery", () => {
           })
         }),
       )
-      expect(yield* jobRows(database, child)).toMatchObject([{ notification_id: job.notificationID, status: "running" }])
+      expect(yield* jobRows(database, child)).toMatchObject([
+        { notification_id: job.notificationID, status: "running" },
+      ])
       expect(yield* SessionDoorbell.peek(database.db, child)).toBe(false)
       expect(yield* claimValue(database, child)).toBeNull()
 
