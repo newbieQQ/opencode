@@ -28,7 +28,7 @@ import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionDoorbell } from "@opencode/core/session/doorbell"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRunner } from "@opencode/core/session/runner/index"
-import { SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
+import { SessionInboxTable, SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { Shell } from "@opencode/core/shell"
 import path from "node:path"
@@ -54,6 +54,7 @@ import { daemonShells } from "./fixture/shell-daemon"
 import {
   Cause,
   Context,
+  DateTime,
   Deferred,
   Effect,
   Exit,
@@ -2566,7 +2567,11 @@ describe("SessionDoorbell", () => {
       yield* execution.awaitIdle(reverted)
       expect(drained).toEqual([ringing])
       expect(yield* doorbell(database, reverted)).toBe(true)
-      yield* database.db.update(SessionTable).set({ revert: null }).where(eq(SessionTable.id, reverted)).run()
+      yield* database.db
+        .update(SessionTable)
+        .set({ revert: null })
+        .where(eq(SessionTable.id, reverted))
+        .run()
         .pipe(Effect.orDie)
       yield* execution.poke(reverted)
       yield* execution.awaitIdle(reverted)
@@ -2747,6 +2752,891 @@ describe("SessionExecution interrupt continuation", () => {
   )
 })
 
+describe("SessionRestart subagent terminal ownership", () => {
+  it.effect("persists an exhausted recovered subagent outbox row atomically for replay after a crash", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_exhausted_atomic_parent")
+      const child = Session.ID.make("ses_exhausted_atomic_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, time_suspended: Date.now(), resume_attempts: 2 })
+      yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "explore",
+          description: "Exhausted inspection",
+        },
+        background: true,
+        run: Effect.never,
+      })
+
+      const firstScope = yield* Scope.make()
+      const crashedJobs = yield* Job.make.pipe(Scope.provide(firstScope))
+      const bus = yield* Bus.Service
+      let crashing = true
+      yield* bus.project(SessionEvent.InboxEnqueued, (event) =>
+        crashing && event.data.sessionID === parent
+          ? Effect.sync(() => void (crashing = false)).pipe(Effect.andThen(Effect.die(new Error("simulated crash"))))
+          : Effect.void,
+      )
+      const crashed = yield* buildExecution(firstScope, () => Effect.void, { maxAttempts: 2 }, crashedJobs)
+      yield* Context.get(crashed, SessionRestart.Service).resumeSuspendedSessions.pipe(Effect.exit)
+      expect(yield* database.db.select().from(JobTable).all().pipe(Effect.orDie)).toMatchObject([
+        { id: child, status: "error", error: RESUME_EXHAUSTED_MESSAGE },
+      ])
+      yield* Scope.close(firstScope, Exit.void)
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const restarted = yield* Job.make.pipe(Scope.provide(scope))
+      const context = yield* buildExecution(scope, () => Effect.void, { maxAttempts: 2 }, restarted)
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* execution.awaitIdle(parent)
+
+      expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            metadata: { source: "subagent", childID: child, state: "error" },
+            text: expect.stringContaining(RESUME_EXHAUSTED_MESSAGE),
+          },
+        },
+      ])
+      expect(yield* restarted.pendingBackground).toEqual([])
+    }),
+  )
+
+  it.effect("reports an unclaimed held subagent whose terminal succeeded above its cursor", () =>
+    Effect.gen(function* () {
+      const recovered = yield* recoverUnclaimedSubagent({
+        key: "unclaimed_succeeded",
+        afterSeq: 5,
+        idleOutcome: "succeeded",
+        rows: (sessionID) => [
+          assistantMessageRow(sessionID, 6, "Recovered result"),
+          idleMessageRow(sessionID, 7, "succeeded"),
+        ],
+      })
+      expect(recovered.inbox).toHaveLength(1)
+      expect(recovered.inbox).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            metadata: { source: "subagent", childID: recovered.child, agent: "explore", state: "completed" },
+            text: expect.stringContaining("Recovered result"),
+          },
+        },
+      ])
+      expect(recovered.pending).toEqual([])
+    }),
+  )
+
+  it.effect("re-reports an unclaimed held subagent whose terminal failure has a custom message", () =>
+    Effect.gen(function* () {
+      const recovered = yield* recoverUnclaimedSubagent({
+        key: "unclaimed_failed_custom",
+        afterSeq: 5,
+        idleOutcome: "failed",
+        rows: (sessionID) => [idleMessageRow(sessionID, 6, "failed", { type: "aborted", message: "Custom failure" })],
+      })
+      expect(recovered.inbox).toHaveLength(1)
+      expect(recovered.inbox).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            metadata: { source: "subagent", childID: recovered.child, state: "error" },
+            text: expect.stringContaining("Custom failure"),
+          },
+        },
+      ])
+      expect(recovered.pending).toEqual([])
+    }),
+  )
+
+  it.effect("uses a neutral failure message when an unclaimed held subagent's failure has no message", () =>
+    Effect.gen(function* () {
+      const recovered = yield* recoverUnclaimedSubagent({
+        key: "unclaimed_failed_neutral",
+        afterSeq: 5,
+        idleOutcome: "failed",
+        rows: (sessionID) => [idleMessageRow(sessionID, 6, "failed")],
+      })
+      expect(recovered.inbox).toHaveLength(1)
+      expect(recovered.inbox).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            metadata: { source: "subagent", childID: recovered.child, state: "error" },
+            text: expect.stringContaining("Subagent failed"),
+          },
+        },
+      ])
+      expect(recovered.inbox[0]).not.toMatchObject({
+        payload: { text: expect.stringContaining("will not be resumed automatically") },
+      })
+      expect(recovered.pending).toEqual([])
+    }),
+  )
+
+  it.effect("re-reports an unclaimed held subagent whose terminal was interrupted", () =>
+    Effect.gen(function* () {
+      const recovered = yield* recoverUnclaimedSubagent({
+        key: "unclaimed_interrupted",
+        afterSeq: 5,
+        idleOutcome: "interrupted",
+        rows: (sessionID) => [idleMessageRow(sessionID, 6, "interrupted")],
+      })
+      expect(recovered.inbox).toHaveLength(1)
+      expect(recovered.inbox).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            metadata: { source: "subagent", childID: recovered.child, state: "cancelled" },
+            text: expect.stringContaining("Subagent cancelled"),
+          },
+        },
+      ])
+      expect(recovered.pending).toEqual([])
+    }),
+  )
+
+  it.effect("leaves an unclaimed held subagent unknown when its only terminal predates its cursor", () =>
+    Effect.gen(function* () {
+      const recovered = yield* recoverUnclaimedSubagent({
+        key: "unclaimed_historical_cursor",
+        afterSeq: 50,
+        idleOutcome: "succeeded",
+        rows: (sessionID) => [
+          assistantMessageRow(sessionID, 8, "Old result"),
+          idleMessageRow(sessionID, 9, "succeeded"),
+        ],
+      })
+      expect(recovered.inbox).toEqual([])
+      expect(recovered.pending).toMatchObject([{ id: recovered.child, status: "running" }])
+      expect(recovered.rows).toMatchObject([{ id: recovered.child, status: "running" }])
+    }),
+  )
+
+  it.effect("leaves an unclaimed held subagent unknown without a cursor despite a historical success", () =>
+    Effect.gen(function* () {
+      const recovered = yield* recoverUnclaimedSubagent({
+        key: "unclaimed_historical_uncursored",
+        idleOutcome: "succeeded",
+        rows: (sessionID) => [
+          assistantMessageRow(sessionID, 2, "Old result"),
+          idleMessageRow(sessionID, 3, "succeeded"),
+        ],
+      })
+      expect(recovered.inbox).toEqual([])
+      expect(recovered.pending).toMatchObject([{ id: recovered.child, status: "running" }])
+      expect(recovered.rows).toMatchObject([{ id: recovered.child, status: "running" }])
+    }),
+  )
+
+  it.effect("replays the legacy resume-exhausted signature for an unclaimed running subagent", () =>
+    Effect.gen(function* () {
+      const recovered = yield* recoverUnclaimedSubagent({
+        key: "unclaimed_legacy_exhausted",
+        idleOutcome: "failed",
+        rows: (sessionID) => [
+          idleMessageRow(sessionID, 10, "failed", { type: "aborted", message: RESUME_EXHAUSTED_MESSAGE }),
+        ],
+      })
+      expect(recovered.inbox).toHaveLength(1)
+      expect(recovered.inbox).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            metadata: { source: "subagent", childID: recovered.child, state: "error" },
+            text: expect.stringContaining(RESUME_EXHAUSTED_MESSAGE),
+          },
+        },
+      ])
+      expect(recovered.pending).toEqual([])
+    }),
+  )
+
+  it.effect("leaves an unclaimed held subagent unknown when its idle message or outcome is missing", () =>
+    Effect.gen(function* () {
+      const withoutIdle = yield* recoverUnclaimedSubagent({ key: "unclaimed_no_idle" })
+      expect(withoutIdle.inbox).toEqual([])
+      expect(withoutIdle.rows).toContainEqual(expect.objectContaining({ id: withoutIdle.child, status: "running" }))
+
+      const withoutOutcome = yield* recoverUnclaimedSubagent({
+        key: "unclaimed_no_outcome",
+        afterSeq: 5,
+        rows: (sessionID) => [
+          assistantMessageRow(sessionID, 6, "Recovered result"),
+          idleMessageRow(sessionID, 7, "succeeded"),
+        ],
+      })
+      expect(withoutOutcome.inbox).toEqual([])
+      expect(withoutOutcome.rows).toContainEqual(
+        expect.objectContaining({ id: withoutOutcome.child, status: "running" }),
+      )
+    }),
+  )
+})
+
+describe("SessionRestart direct concurrency", () => {
+  it.effect("limits direct restart drains to directConcurrency while keeping every claimed session active", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const ids = directSessionIDs("ses_direct_limit")
+      yield* seedSessions(database, ids, { time_suspended: Date.now() })
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const gates = new Map<Session.ID, Deferred.Deferred<void>>()
+      for (const id of ids) gates.set(id, yield* Deferred.make<void>())
+      const started: Session.ID[] = []
+      const fourStarted = yield* Deferred.make<void>()
+      const fifthStarted = yield* Deferred.make<void>()
+      let inFlight = 0
+      let peak = 0
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) =>
+          Effect.gen(function* () {
+            inFlight += 1
+            peak = Math.max(peak, inFlight)
+            started.push(sessionID)
+            if (started.length === 4) yield* Deferred.succeed(fourStarted, undefined)
+            if (started.length === 5) yield* Deferred.succeed(fifthStarted, undefined)
+            yield* Deferred.await(gates.get(sessionID)!).pipe(Effect.ensuring(Effect.sync(() => void (inFlight -= 1))))
+          }),
+        { directConcurrency: 4 },
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      const restart = Context.get(context, SessionRestart.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* Deferred.await(fourStarted)
+      yield* Effect.forEach(Array.from({ length: 10 }), () => Effect.yieldNow)
+      expect(peak).toBe(4)
+      expect(started).toHaveLength(4)
+      expect([...(yield* execution.active)].toSorted()).toEqual(ids.toSorted())
+      expect(yield* claims(database)).toEqual(Object.fromEntries(ids.map((id) => [id, true])))
+      yield* Deferred.succeed(gates.get(started[0]!)!, undefined)
+      yield* Deferred.await(fifthStarted)
+      expect(peak).toBeLessThanOrEqual(4)
+      for (const gate of gates.values()) yield* Deferred.succeed(gate, undefined)
+      yield* Effect.forEach(ids, execution.awaitIdle, { discard: true })
+      expect(started.toSorted()).toEqual(ids.toSorted())
+      expect(peak).toBeLessThanOrEqual(4)
+      expect(yield* claims(database)).toEqual(Object.fromEntries(ids.map((id) => [id, false])))
+    }),
+  )
+
+  it.effect("joins a queued direct session's wake to its existing execution without a fifth concurrent drain", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const ids = directSessionIDs("ses_direct_wake")
+      yield* seedSessions(database, ids, { time_suspended: Date.now() })
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const gates = new Map<Session.ID, Deferred.Deferred<void>>()
+      for (const id of ids) gates.set(id, yield* Deferred.make<void>())
+      const started: Session.ID[] = []
+      const counts = new Map<Session.ID, number>()
+      const fourStarted = yield* Deferred.make<void>()
+      let inFlight = 0
+      let peak = 0
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) =>
+          Effect.gen(function* () {
+            inFlight += 1
+            peak = Math.max(peak, inFlight)
+            counts.set(sessionID, (counts.get(sessionID) ?? 0) + 1)
+            started.push(sessionID)
+            if (started.length === 4) yield* Deferred.succeed(fourStarted, undefined)
+            yield* Deferred.await(gates.get(sessionID)!).pipe(Effect.ensuring(Effect.sync(() => void (inFlight -= 1))))
+          }),
+        { directConcurrency: 4 },
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Deferred.await(fourStarted)
+      yield* Effect.forEach(Array.from({ length: 10 }), () => Effect.yieldNow)
+      const queued = ids.find((id) => !started.includes(id))
+      expect(queued).toBeDefined()
+      if (queued === undefined) return yield* Effect.die("queued direct session missing")
+      yield* execution.wake(queued)
+      yield* Effect.forEach(Array.from({ length: 10 }), () => Effect.yieldNow)
+      expect([...(yield* execution.active)].toSorted()).toEqual(ids.toSorted())
+      expect(started).toHaveLength(4)
+      expect(counts.get(queued)).toBeUndefined()
+      expect(peak).toBe(4)
+      for (const gate of gates.values()) yield* Deferred.succeed(gate, undefined)
+      yield* Effect.forEach(ids, execution.awaitIdle, { discard: true })
+      expect(counts.get(queued)).toBe(2)
+      expect(peak).toBeLessThanOrEqual(4)
+      expect(yield* claims(database)).toEqual(Object.fromEntries(ids.map((id) => [id, false])))
+    }),
+  )
+
+  it.effect("releases a queued direct session immediately on a user interrupt", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const ids = directSessionIDs("ses_direct_interrupt")
+      yield* seedSessions(database, ids, { time_suspended: Date.now() })
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const gates = new Map<Session.ID, Deferred.Deferred<void>>()
+      for (const id of ids) gates.set(id, yield* Deferred.make<void>())
+      const started: Session.ID[] = []
+      const fourStarted = yield* Deferred.make<void>()
+      const interrupted: SessionEvent.Execution.Interrupted[] = []
+      yield* bus.project(SessionEvent.Execution.Interrupted, (event) => Effect.sync(() => void interrupted.push(event)))
+      let inFlight = 0
+      let peak = 0
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) =>
+          Effect.gen(function* () {
+            inFlight += 1
+            peak = Math.max(peak, inFlight)
+            started.push(sessionID)
+            if (started.length === 4) yield* Deferred.succeed(fourStarted, undefined)
+            yield* Deferred.await(gates.get(sessionID)!).pipe(Effect.ensuring(Effect.sync(() => void (inFlight -= 1))))
+          }),
+        { directConcurrency: 4 },
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Deferred.await(fourStarted)
+      yield* Effect.forEach(Array.from({ length: 10 }), () => Effect.yieldNow)
+      const queued = ids.find((id) => !started.includes(id))
+      expect(queued).toBeDefined()
+      if (queued === undefined) return yield* Effect.die("queued direct session missing")
+      expect(yield* execution.interrupt(queued)).toBeTrue()
+      yield* execution.awaitIdle(queued)
+      expect(interrupted.map((event) => event.data)).toContainEqual({ sessionID: queued, reason: "user" })
+      expect((yield* claims(database))[queued]).toBe(false)
+      expect(yield* execution.isActive(queued)).toBe(false)
+      expect(started).toHaveLength(4)
+      for (const gate of gates.values()) yield* Deferred.succeed(gate, undefined)
+      yield* Effect.forEach(
+        ids.filter((id) => id !== queued),
+        execution.awaitIdle,
+        { discard: true },
+      )
+      expect(peak).toBeLessThanOrEqual(4)
+      expect(yield* claims(database)).toEqual(Object.fromEntries(ids.map((id) => [id, false])))
+    }),
+  )
+
+  it.effect("preserves a queued direct session's claim through shutdown for the next boot", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const ids = directSessionIDs("ses_direct_shutdown")
+      yield* seedSessions(database, ids, { time_suspended: Date.now() })
+      const scope = yield* Scope.make()
+      const gates = new Map<Session.ID, Deferred.Deferred<void>>()
+      for (const id of ids) gates.set(id, yield* Deferred.make<void>())
+      const started: Session.ID[] = []
+      const fourStarted = yield* Deferred.make<void>()
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) =>
+          Effect.gen(function* () {
+            started.push(sessionID)
+            if (started.length === 4) yield* Deferred.succeed(fourStarted, undefined)
+            yield* Deferred.await(gates.get(sessionID)!)
+          }),
+        { directConcurrency: 4 },
+      )
+      const restart = Context.get(context, SessionRestart.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* Deferred.await(fourStarted)
+      yield* Effect.forEach(Array.from({ length: 10 }), () => Effect.yieldNow)
+      const queued = ids.find((id) => !started.includes(id))
+      expect(queued).toBeDefined()
+      if (queued === undefined) return yield* Effect.die("queued direct session missing")
+      expect((yield* claims(database))[queued]).toBe(true)
+      yield* Scope.close(scope, Exit.void)
+      expect((yield* claims(database))[queued]).toBe(true)
+
+      const restartedScope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(restartedScope, Exit.void))
+      const drained: Session.ID[] = []
+      const restarted = yield* buildExecution(
+        restartedScope,
+        ({ sessionID }) => Effect.sync(() => void drained.push(sessionID)),
+        { directConcurrency: 4 },
+      )
+      const restartedExecution = Context.get(restarted, SessionExecution.Service)
+      yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
+      yield* Effect.forEach(ids, restartedExecution.awaitIdle, { discard: true })
+      expect(drained.toSorted()).toEqual(ids.toSorted())
+      expect(yield* claims(database)).toEqual(Object.fromEntries(ids.map((id) => [id, false])))
+    }),
+  )
+
+  it.effect("skips queued direct sessions on a reentrant restart sweep", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const ids = directSessionIDs("ses_direct_reentrant")
+      yield* seedSessions(database, ids, { time_suspended: Date.now() })
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const gates = new Map<Session.ID, Deferred.Deferred<void>>()
+      for (const id of ids) gates.set(id, yield* Deferred.make<void>())
+      const started: Session.ID[] = []
+      const fourStarted = yield* Deferred.make<void>()
+      let inFlight = 0
+      let peak = 0
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) =>
+          Effect.gen(function* () {
+            inFlight += 1
+            peak = Math.max(peak, inFlight)
+            started.push(sessionID)
+            if (started.length === 4) yield* Deferred.succeed(fourStarted, undefined)
+            yield* Deferred.await(gates.get(sessionID)!).pipe(Effect.ensuring(Effect.sync(() => void (inFlight -= 1))))
+          }),
+        { directConcurrency: 4 },
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      const restart = Context.get(context, SessionRestart.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* Deferred.await(fourStarted)
+      yield* Effect.forEach(Array.from({ length: 10 }), () => Effect.yieldNow)
+      const before = yield* Effect.forEach(ids, (id) => attempts(database, id))
+      expect(before).toEqual([1, 1, 1, 1, 1])
+      yield* restart.resumeSuspendedSessions
+      const after = yield* Effect.forEach(ids, (id) => attempts(database, id))
+      expect(after).toEqual([1, 1, 1, 1, 1])
+      expect(started).toHaveLength(4)
+      expect([...(yield* execution.active)].toSorted()).toEqual(ids.toSorted())
+      for (const gate of gates.values()) yield* Deferred.succeed(gate, undefined)
+      yield* Effect.forEach(ids, execution.awaitIdle, { discard: true })
+      expect(started.toSorted()).toEqual(ids.toSorted())
+      expect(peak).toBeLessThanOrEqual(4)
+      expect(yield* claims(database)).toEqual(Object.fromEntries(ids.map((id) => [id, false])))
+    }),
+  )
+
+  for (const mode of ["fail", "interrupt"] as const) {
+    it.effect(`releases a held permit when a direct drain ${mode}s so the queued session runs`, () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const ids = directSessionIDs(`ses_direct_permit_${mode}`)
+        yield* seedSessions(database, ids, { time_suspended: Date.now() })
+        const scope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        const gates = new Map<Session.ID, Deferred.Deferred<void>>()
+        const entered = new Map<Session.ID, Deferred.Deferred<void>>()
+        for (const id of ids) {
+          gates.set(id, yield* Deferred.make<void>())
+          entered.set(id, yield* Deferred.make<void>())
+        }
+        const failGate = yield* Deferred.make<void>()
+        const started: Session.ID[] = []
+        const fourStarted = yield* Deferred.make<void>()
+        let failTarget: Session.ID | undefined
+        let inFlight = 0
+        let peak = 0
+        const context = yield* buildExecution(
+          scope,
+          ({ sessionID }) =>
+            Effect.gen(function* () {
+              inFlight += 1
+              peak = Math.max(peak, inFlight)
+              started.push(sessionID)
+              if (started.length === 4) yield* Deferred.succeed(fourStarted, undefined)
+              yield* Deferred.succeed(entered.get(sessionID)!, undefined)
+              const failing = mode === "fail" && failTarget === undefined
+              if (failing) failTarget = sessionID
+              const gate = failing ? failGate : gates.get(sessionID)!
+              yield* Deferred.await(gate).pipe(
+                Effect.ensuring(Effect.sync(() => void (inFlight -= 1))),
+                Effect.andThen(
+                  sessionID === failTarget
+                    ? Effect.fail(
+                        new AIError({
+                          reason: new AIError.Network({
+                            message: "drain failed",
+                            transport: "http",
+                            operation: "request",
+                          }),
+                        }),
+                      )
+                    : Effect.void,
+                ),
+              )
+            }),
+          { directConcurrency: 4 },
+        )
+        const execution = Context.get(context, SessionExecution.Service)
+        yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+        yield* Deferred.await(fourStarted)
+        yield* Effect.forEach(Array.from({ length: 10 }), () => Effect.yieldNow)
+        const queued = ids.find((id) => !started.includes(id))
+        expect(queued).toBeDefined()
+        if (queued === undefined) return yield* Effect.die("queued direct session missing")
+        if (mode !== "fail") {
+          expect(yield* execution.interrupt(started[0]!)).toBeTrue()
+          yield* execution.awaitIdle(started[0]!)
+        }
+        if (mode === "fail") yield* Deferred.succeed(failGate, undefined)
+        yield* Deferred.await(entered.get(queued)!).pipe(Effect.timeout("2 seconds"))
+        expect(started).toContain(queued)
+        expect(peak).toBeLessThanOrEqual(4)
+        for (const gate of gates.values()) yield* Deferred.succeed(gate, undefined)
+        yield* Effect.forEach(ids, execution.awaitIdle, { discard: true })
+        expect(peak).toBeLessThanOrEqual(4)
+        expect(yield* claims(database)).toEqual(Object.fromEntries(ids.map((id) => [id, false])))
+      }),
+    )
+  }
+
+  for (const directConcurrency of [0, Number.NaN, Number.POSITIVE_INFINITY]) {
+    it.effect(`normalizes an invalid directConcurrency (${String(directConcurrency)}) to a usable lane budget`, () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const ids = directSessionIDs("ses_direct_invalid")
+        const sessionID = ids[0]!
+        yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
+        const scope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        const drained: Session.ID[] = []
+        const context = yield* buildExecution(
+          scope,
+          ({ sessionID: drainedID }) => Effect.sync(() => void drained.push(drainedID)),
+          { directConcurrency },
+        )
+        const execution = Context.get(context, SessionExecution.Service)
+        const outcome = yield* Effect.gen(function* () {
+          yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+          yield* execution.awaitIdle(sessionID)
+        }).pipe(Effect.timeoutOption("2 seconds"))
+        expect(Option.isSome(outcome)).toBe(true)
+        expect(drained).toEqual([sessionID])
+        expect((yield* claims(database))[sessionID]).toBe(false)
+      }),
+    )
+  }
+})
+
+describe("SessionRestart single-flight sweeps", () => {
+  it.effect("joins overlapping sweeps into one resume attempt and one Continue notice", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const sessionID = Session.ID.make("ses_singleflight_overlap")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const drainStarted = yield* Deferred.make<void>()
+      const drainRelease = yield* Deferred.make<void>()
+      const continued: Session.ID[] = []
+      const stats = { calls: 0 }
+      yield* bus.project(SessionEvent.Synthetic, (event) =>
+        Effect.sync(() => void continued.push(event.data.sessionID)),
+      )
+      const context = yield* buildExecution(
+        scope,
+        () => Deferred.succeed(drainStarted, undefined).pipe(Effect.andThen(Deferred.await(drainRelease))),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        holdListSuspended(store, entered, release, undefined, stats),
+      )
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      const leader = yield* restart.resumeSuspendedSessions.pipe(Effect.forkIn(scope, { startImmediately: true }))
+      yield* Deferred.await(entered)
+      const joiner = yield* restart.resumeSuspendedSessions.pipe(Effect.forkIn(scope, { startImmediately: true }))
+      yield* Effect.forEach(Array.from({ length: 10 }), () => Effect.yieldNow)
+      expect(stats.calls).toBe(1)
+      yield* Deferred.succeed(release, undefined)
+      expect(Exit.isSuccess(yield* Fiber.await(leader))).toBe(true)
+      expect(Exit.isSuccess(yield* Fiber.await(joiner))).toBe(true)
+      yield* Deferred.await(drainStarted)
+      expect(yield* attempts(database, sessionID)).toBe(1)
+      expect(continued.filter((id) => id === sessionID)).toHaveLength(1)
+      expect((yield* store.context(sessionID)).filter((message) => message.type === "synthetic")).toHaveLength(1)
+      yield* Deferred.succeed(drainRelease, undefined)
+      yield* execution.awaitIdle(sessionID)
+      expect(yield* claims(database)).toEqual({ [sessionID]: false })
+    }),
+  )
+
+  it.effect("delivers a leader interruption to its joiner and clears the in-flight slot", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const sessionID = Session.ID.make("ses_singleflight_interrupt_leader")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const drainStarted = yield* Deferred.make<void>()
+      const drainRelease = yield* Deferred.make<void>()
+      const continued: Session.ID[] = []
+      const stats = { calls: 0 }
+      yield* bus.project(SessionEvent.Synthetic, (event) =>
+        Effect.sync(() => void continued.push(event.data.sessionID)),
+      )
+      const context = yield* buildExecution(
+        scope,
+        () => Deferred.succeed(drainStarted, undefined).pipe(Effect.andThen(Deferred.await(drainRelease))),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        holdListSuspended(store, entered, release, undefined, stats),
+      )
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      const leader = yield* restart.resumeSuspendedSessions.pipe(Effect.forkIn(scope, { startImmediately: true }))
+      yield* Deferred.await(entered)
+      const joiner = yield* restart.resumeSuspendedSessions.pipe(Effect.forkIn(scope, { startImmediately: true }))
+      yield* Effect.forEach(Array.from({ length: 10 }), () => Effect.yieldNow)
+      expect(stats.calls).toBe(1)
+      yield* Fiber.interrupt(leader)
+      expect(Exit.hasInterrupts(yield* Fiber.await(leader))).toBe(true)
+      yield* Deferred.succeed(release, undefined)
+      expect(Exit.hasInterrupts(yield* Fiber.await(joiner))).toBe(true)
+      yield* restart.resumeSuspendedSessions
+      yield* Deferred.await(drainStarted)
+      expect(yield* attempts(database, sessionID)).toBe(1)
+      expect(continued.filter((id) => id === sessionID)).toHaveLength(1)
+      yield* Deferred.succeed(drainRelease, undefined)
+      yield* execution.awaitIdle(sessionID)
+      expect(yield* claims(database)).toEqual({ [sessionID]: false })
+    }),
+  )
+
+  it.effect("interrupting one joiner leaves the leader and other joiners running", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const sessionID = Session.ID.make("ses_singleflight_interrupt_joiner")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const drainStarted = yield* Deferred.make<void>()
+      const drainRelease = yield* Deferred.make<void>()
+      const continued: Session.ID[] = []
+      const stats = { calls: 0 }
+      yield* bus.project(SessionEvent.Synthetic, (event) =>
+        Effect.sync(() => void continued.push(event.data.sessionID)),
+      )
+      const context = yield* buildExecution(
+        scope,
+        () => Deferred.succeed(drainStarted, undefined).pipe(Effect.andThen(Deferred.await(drainRelease))),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        holdListSuspended(store, entered, release, undefined, stats),
+      )
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      const leader = yield* restart.resumeSuspendedSessions.pipe(Effect.forkIn(scope, { startImmediately: true }))
+      yield* Deferred.await(entered)
+      const cancelledJoiner = yield* restart.resumeSuspendedSessions.pipe(
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
+      const survivingJoiner = yield* restart.resumeSuspendedSessions.pipe(
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
+      yield* Effect.forEach(Array.from({ length: 10 }), () => Effect.yieldNow)
+      expect(stats.calls).toBe(1)
+      yield* Fiber.interrupt(cancelledJoiner)
+      expect(Exit.hasInterrupts(yield* Fiber.await(cancelledJoiner))).toBe(true)
+      yield* Deferred.succeed(release, undefined)
+      expect(Exit.isSuccess(yield* Fiber.await(leader))).toBe(true)
+      expect(Exit.isSuccess(yield* Fiber.await(survivingJoiner))).toBe(true)
+      yield* Deferred.await(drainStarted)
+      expect(yield* attempts(database, sessionID)).toBe(1)
+      expect(continued.filter((id) => id === sessionID)).toHaveLength(1)
+      yield* Deferred.succeed(drainRelease, undefined)
+      yield* execution.awaitIdle(sessionID)
+      expect(yield* claims(database)).toEqual({ [sessionID]: false })
+    }),
+  )
+
+  it.effect("shares a leader defect with joiners and allows a later sweep", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const sessionID = Session.ID.make("ses_singleflight_defect")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const drainStarted = yield* Deferred.make<void>()
+      const drainRelease = yield* Deferred.make<void>()
+      const continued: Session.ID[] = []
+      const stats = { calls: 0 }
+      yield* bus.project(SessionEvent.Synthetic, (event) =>
+        Effect.sync(() => void continued.push(event.data.sessionID)),
+      )
+      const context = yield* buildExecution(
+        scope,
+        () => Deferred.succeed(drainStarted, undefined).pipe(Effect.andThen(Deferred.await(drainRelease))),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        holdListSuspended(store, entered, release, { armed: true }, stats),
+      )
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      const leader = yield* restart.resumeSuspendedSessions.pipe(Effect.forkIn(scope, { startImmediately: true }))
+      yield* Deferred.await(entered)
+      const joiner = yield* restart.resumeSuspendedSessions.pipe(Effect.forkIn(scope, { startImmediately: true }))
+      yield* Effect.forEach(Array.from({ length: 10 }), () => Effect.yieldNow)
+      expect(stats.calls).toBe(1)
+      yield* Deferred.succeed(release, undefined)
+      const leaderExit = yield* Fiber.await(leader)
+      const joinerExit = yield* Fiber.await(joiner)
+      const leaderCause = Exit.isFailure(leaderExit) ? leaderExit.cause : undefined
+      const joinerCause = Exit.isFailure(joinerExit) ? joinerExit.cause : undefined
+      expect(leaderCause !== undefined && Cause.hasDies(leaderCause)).toBe(true)
+      expect(joinerCause !== undefined && Cause.hasDies(joinerCause)).toBe(true)
+      yield* restart.resumeSuspendedSessions
+      yield* Deferred.await(drainStarted)
+      expect(yield* attempts(database, sessionID)).toBe(1)
+      expect(continued.filter((id) => id === sessionID)).toHaveLength(1)
+      yield* Deferred.succeed(drainRelease, undefined)
+      yield* execution.awaitIdle(sessionID)
+      expect(yield* claims(database)).toEqual({ [sessionID]: false })
+    }),
+  )
+})
+
+const RESUME_EXHAUSTED_MESSAGE = "Execution was interrupted repeatedly and will not be resumed automatically."
+const messageTime = DateTime.makeUnsafe(0)
+const encodeSessionMessage = Schema.encodeSync(SessionMessage.Info)
+
+function assistantMessageRow(sessionID: Session.ID, seq: number, text: string) {
+  const id = SessionMessage.ID.create()
+  const {
+    id: _,
+    type,
+    ...data
+  } = encodeSessionMessage(
+    SessionMessage.Assistant.make({
+      id,
+      type: "assistant",
+      agent: Agent.defaultID,
+      model: { id: ID.make("model"), providerID: Provider.ID.make("provider") },
+      content: [{ type: "text", text }],
+      time: { created: messageTime, completed: messageTime },
+    }),
+  )
+  return { id, session_id: sessionID, type, seq, time_created: 0, data }
+}
+
+function idleMessageRow(
+  sessionID: Session.ID,
+  seq: number,
+  outcome: SessionMessage.Idle["outcome"],
+  error?: SessionMessage.Idle["error"],
+) {
+  const id = SessionMessage.ID.create()
+  const {
+    id: _,
+    type,
+    ...data
+  } = encodeSessionMessage(
+    SessionMessage.Idle.make({
+      id,
+      type: "idle",
+      outcome,
+      ...(error === undefined ? {} : { error }),
+      time: { created: messageTime },
+    }),
+  )
+  return { id, session_id: sessionID, type, seq, time_created: 0, data }
+}
+
+function seedMessageRows(
+  database: Database.Service["Service"],
+  rows: ReadonlyArray<typeof SessionMessageTable.$inferInsert>,
+) {
+  return database.db
+    .insert(SessionMessageTable)
+    .values([...rows])
+    .run()
+    .pipe(Effect.orDie)
+}
+
+function directSessionIDs(prefix: string, count = 5) {
+  return Array.from({ length: count }, (_, index) => Session.ID.make(`ses_${prefix}_${index}`))
+}
+
+function recoverUnclaimedSubagent(input: {
+  readonly key: string
+  readonly afterSeq?: number
+  readonly idleOutcome?: "succeeded" | "failed" | "interrupted"
+  readonly rows?: (sessionID: Session.ID) => ReadonlyArray<typeof SessionMessageTable.$inferInsert>
+}) {
+  return Effect.gen(function* () {
+    const database = yield* Database.Service
+    const jobs = yield* Job.Service
+    const parent = Session.ID.make(`ses_${input.key}_parent`)
+    const child = Session.ID.make(`ses_${input.key}_child`)
+    yield* seedSessions(database, [parent])
+    yield* seedSessions(database, [child], {
+      parent_id: parent,
+      ...(input.idleOutcome === undefined ? {} : { idle_outcome: input.idleOutcome }),
+    })
+    if (input.rows) yield* seedMessageRows(database, input.rows(child))
+    const recovery = {
+      kind: "subagent" as const,
+      parentSessionID: parent,
+      childSessionID: child,
+      agent: "explore",
+      description: "Unclaimed inspection",
+      ...(input.afterSeq === undefined ? {} : { afterSeq: input.afterSeq }),
+    }
+    yield* jobs.start({ id: child, type: "subagent", recovery, background: true, run: Effect.never })
+    const scope = yield* Scope.make()
+    yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+    const restarted = yield* Job.make.pipe(Scope.provide(scope))
+    const context = yield* buildExecution(scope, () => Effect.void, undefined, restarted)
+    const execution = Context.get(context, SessionExecution.Service)
+    yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+    yield* execution.awaitIdle(parent)
+    return {
+      database,
+      restarted,
+      parent,
+      child,
+      inbox: yield* SessionInbox.list(database.db, parent),
+      pending: yield* restarted.pendingBackground,
+      rows: yield* database.db.select().from(JobTable).all().pipe(Effect.orDie),
+    }
+  })
+}
+
 function seedBackground(
   jobs: Job.Interface,
   sessionID: Session.ID,
@@ -2801,7 +3691,14 @@ function seedSessions(
   values: Partial<
     Pick<
       typeof SessionTable.$inferInsert,
-      "time_suspended" | "resume_attempts" | "parent_id" | "permission" | "doorbell" | "revert" | "metadata"
+      | "time_suspended"
+      | "resume_attempts"
+      | "parent_id"
+      | "permission"
+      | "doorbell"
+      | "revert"
+      | "metadata"
+      | "idle_outcome"
     >
   > = {},
 ) {
@@ -2880,11 +3777,12 @@ function buildExecution(
     // Defaults to full_codemode on, as the locations that save durable data run.
     readonly flagOverrides?: string
   },
+  overrideStore?: SessionStore.Interface,
 ) {
   return Effect.gen(function* () {
     const database = yield* Database.Service
     const bus = yield* Bus.Service
-    const store = yield* SessionStore.Service
+    const store = overrideStore ?? (yield* SessionStore.Service)
     const jobs = overrideJobs ?? (yield* Job.Service)
     const sessions = yield* Session.Service
     const inbox = yield* SessionInbox.Service
@@ -2952,6 +3850,33 @@ function buildExecution(
       scope,
     )
   })
+}
+
+function holdListSuspended(
+  store: SessionStore.Interface,
+  entered: Deferred.Deferred<void>,
+  release: Deferred.Deferred<void>,
+  failAfterRelease?: { armed: boolean },
+  stats?: { calls: number },
+) {
+  let signalled = false
+  return {
+    ...store,
+    listSuspended: () =>
+      Effect.gen(function* () {
+        if (stats) stats.calls += 1
+        if (!signalled) {
+          signalled = true
+          yield* Deferred.succeed(entered, undefined)
+        }
+        yield* Deferred.await(release)
+        if (failAfterRelease?.armed) {
+          failAfterRelease.armed = false
+          return yield* Effect.die(new Error("sweep failed"))
+        }
+        return yield* store.listSuspended()
+      }),
+  } satisfies SessionStore.Interface
 }
 
 /** Records a shell call the model made that is still running, as a killed server leaves it. */

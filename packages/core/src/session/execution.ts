@@ -1,6 +1,6 @@
 export * as SessionExecution from "./execution.js"
 
-import { Cause, Clock, Context, Effect, Exit, Layer } from "effect"
+import { Cause, Clock, Context, Effect, Exit, Layer, Semaphore } from "effect"
 import { Bus } from "../bus.js"
 import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
@@ -31,7 +31,7 @@ export interface Interface {
    */
   readonly resume: (
     sessionID: SessionSchema.ID,
-    options?: { readonly continued?: boolean },
+    options?: { readonly continued?: boolean; readonly gate?: Semaphore.Semaphore },
   ) => Effect.Effect<void, SessionRunner.RunError>
   /**
    * Rings the Session's doorbell for newly recorded work, then pokes it. Repeated wakeups may
