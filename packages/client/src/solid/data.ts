@@ -1758,6 +1758,16 @@ export function createData(config: CreateDataInput) {
         setSessionActive(event.data.sessionID, "idle")
         message.update(event.data.sessionID, (draft) => message.clearRetry(event.data.sessionID, draft))
         if (event.type === "session.execution.interrupted" && event.data.reason === "shutdown") return
+        if (event.type === "session.execution.interrupted" && event.data.reason === "user") {
+          const sessionID = event.data.sessionID
+          // Interrupted tools drop their requests without permission.replied. Discard any pre-stop
+          // snapshot and let the server tell us which other requests are still pending.
+          const reading = permissionUpdates.delete(sessionID)
+          if (reading || store.session.permission[sessionID]?.length) {
+            sync.forget(`session.permission:${sessionID}`)
+            refresh(() => result.session.permission.sync(sessionID))
+          }
+        }
         // Mirror the projected idle marker so turn boundaries match before the next message read.
         message.insert(
           event.data.sessionID,

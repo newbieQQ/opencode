@@ -3351,6 +3351,87 @@ test("permission sync merges questions and replies that overtake its list", asyn
   }
 })
 
+test("a user interrupt clears a tool permission that ended without a reply", async () => {
+  const sessionID = "ses_refresh"
+  const setup = batchFixture((request) => {
+    const path = new URL(request.url).pathname
+    if (path === "/api/session/ses_refresh") return Response.json({ data: session(0) })
+    if (path === "/api/session/ses_refresh/permission") return Response.json({ data: [] })
+    throw new Error(`unexpected request: ${path}`)
+  })
+  try {
+    setup.data.session.remember(session(0))
+    await setup.data.session.permission.sync(sessionID)
+    setup.emit({
+      id: "evt_ask",
+      created: 1,
+      type: "permission.asked",
+      data: {
+        id: "per_tool",
+        sessionID,
+        action: "bash",
+        resources: ["ls"],
+        source: { type: "tool", messageID: "msg_assistant", id: "call_shell" },
+      },
+    })
+    expect(setup.data.session.permission.sessions()).toEqual([sessionID])
+    setup.emit({
+      id: "evt_interrupt",
+      created: 2,
+      type: "session.execution.interrupted",
+      durable: { aggregateID: sessionID, seq: 2, version: 1 },
+      data: { sessionID, reason: "user" },
+    })
+    await turn()
+    expect(setup.data.session.permission.list(sessionID)).toEqual([])
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("a user interrupt supersedes a permission read and preserves concurrent requests", async () => {
+  const sessionID = "ses_refresh"
+  const permission = (id: string): PermissionRequest => ({ id, sessionID, action: "bash", resources: [id] })
+  const stale = Promise.withResolvers<void>()
+  const fresh = Promise.withResolvers<void>()
+  let reads = 0
+  const setup = batchFixture(async (request) => {
+    const path = new URL(request.url).pathname
+    if (path === "/api/session/ses_refresh") return Response.json({ data: session(0) })
+    if (path !== "/api/session/ses_refresh/permission") throw new Error(`unexpected request: ${path}`)
+    if (++reads === 1) {
+      await stale.promise
+      return Response.json({ data: [permission("per_old")] })
+    }
+    await fresh.promise
+    return Response.json({ data: [permission("per_keep")] })
+  })
+  try {
+    const reading = setup.data.session.permission.sync(sessionID)
+    await until(() => reads === 1)
+    setup.emit({
+      id: "evt_interrupt",
+      created: 1,
+      type: "session.execution.interrupted",
+      durable: { aggregateID: sessionID, seq: 1, version: 1 },
+      data: { sessionID, reason: "user" },
+    })
+    stale.resolve()
+    await reading
+    expect(setup.data.session.permission.sessions()).toEqual([])
+    await turn()
+    expect(reads).toBe(2)
+    setup.emit({ id: "evt_ask", created: 2, type: "permission.asked", data: permission("per_live") })
+    fresh.resolve()
+    await setup.data.session.permission.sync(sessionID)
+    expect(setup.data.session.permission.list(sessionID)?.map((item) => item.id)).toEqual(["per_keep", "per_live"])
+  } finally {
+    stale.resolve()
+    fresh.resolve()
+    setup.dispose()
+  }
+})
+
 test("events for a deleted session are ignored until it is created again", async () => {
   const setup = transcript(notes(1, 2))
   try {
