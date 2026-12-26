@@ -32,7 +32,7 @@ import type { Skill } from "@opencode/schema/skill"
 import type { TokenUsage } from "@opencode/schema/token-usage"
 import type { BunRequest } from "bun"
 import { createTwoFilesPatch } from "diff"
-import { Duration, Effect, Exit, Logger, Option, Schema, Scope } from "effect"
+import { Duration, Effect, Exit, Logger, Option, Schema, Scope, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { ACP } from "../../src/acp/agent"
 import { ACPTurn } from "../../src/acp/turn"
@@ -471,12 +471,76 @@ export async function startWire(options: WireOptions = {}) {
 
   const clientToAgent = new TransformStream<Uint8Array, Uint8Array>()
   const agentToClient = new TransformStream<Uint8Array, Uint8Array>()
+  type EventGate = {
+    paused: boolean
+    entered: boolean
+    waiters: Array<() => void>
+    enteredWaiters: Array<() => void>
+  }
+  type PauseHandle = {
+    readonly entered: Promise<void>
+    readonly release: () => void
+  }
+  const eventGates: EventGate[] = []
+  let nextPause: { released: boolean; gate?: EventGate; onEntered?: () => void } | undefined
+  let nextEnsuring: (() => Promise<void>) | undefined
   const logs: Array<Pick<Logger.Options<unknown>, "message" | "cause">> = []
+  const waitGate = (gate: EventGate) =>
+    Effect.callback<void>((resume) => {
+      if (!gate.paused) {
+        resume(Effect.void)
+        return
+      }
+      if (!gate.entered) {
+        gate.entered = true
+        gate.enteredWaiters.splice(0).forEach((resolve) => resolve())
+      }
+      let active = true
+      const wake = () => {
+        if (!active) return
+        active = false
+        resume(Effect.void)
+      }
+      gate.waiters.push(wake)
+      return Effect.sync(() => {
+        active = false
+        const index = gate.waiters.indexOf(wake)
+        if (index >= 0) gate.waiters.splice(index, 1)
+      })
+    })
+  const createGate = () => {
+    const gate: EventGate = { paused: false, entered: false, waiters: [], enteredWaiters: [] }
+    if (nextPause && !nextPause.gate) {
+      const pause = nextPause
+      nextPause = undefined
+      pause.gate = gate
+      gate.paused = !pause.released
+      if (pause.onEntered) gate.enteredWaiters.push(pause.onEntered)
+    }
+    eventGates.push(gate)
+    return gate
+  }
   const agentScope = Scope.makeUnsafe()
   const agentConnection = await Effect.runPromise(
     OpenCode.make({ baseUrl: server.url }).pipe(
       Effect.provide(FetchHttpClient.layer),
-      Effect.flatMap((client) => ACP.connect(client, ndJsonStream(agentToClient.writable, clientToAgent.readable))),
+      Effect.flatMap((base) => {
+        const originalSubscribe = base.event.subscribe
+        type EventType = NonNullable<NonNullable<Parameters<typeof originalSubscribe>[0]>["types"]>[number]
+        const subscribe = <Type extends EventType = EventType>(input?: { readonly types?: ReadonlyArray<Type> }) => {
+          const gate = createGate()
+          const stream = originalSubscribe(input).pipe(Stream.tap(() => waitGate(gate)))
+          const ensuring = nextEnsuring
+          nextEnsuring = undefined
+          if (!ensuring) return stream
+          return stream.pipe(Stream.ensuring(Effect.promise(ensuring)))
+        }
+        const client = {
+          ...base,
+          event: { ...base.event, subscribe },
+        }
+        return ACP.connect(client, ndJsonStream(agentToClient.writable, clientToAgent.readable))
+      }),
       Scope.provide(agentScope),
       (effect) =>
         options.cancelDrainTimeout === undefined
@@ -566,6 +630,43 @@ export async function startWire(options: WireOptions = {}) {
     childUpdates,
     elicitations,
     logs,
+    eventSubscriptions: () => eventGates.length,
+    pauseSubscription(index: number): PauseHandle {
+      const gate = eventGates[index]
+      if (!gate) throw new Error(`missing event subscription ${index}`)
+      gate.paused = true
+      gate.entered = false
+      const entered = new Promise<void>((resolve) => gate.enteredWaiters.push(resolve))
+      return {
+        entered,
+        release: () => {
+          gate.paused = false
+          gate.entered = false
+          gate.waiters.splice(0).forEach((wake) => wake())
+        },
+      }
+    },
+    pauseNextSubscription(): PauseHandle {
+      const state: { released: boolean; gate?: EventGate; onEntered?: () => void } = { released: false }
+      const entered = new Promise<void>((resolve) => {
+        state.onEntered = resolve
+      })
+      nextPause = state
+      return {
+        entered,
+        release: () => {
+          state.released = true
+          const gate = state.gate
+          if (!gate) return
+          gate.paused = false
+          gate.entered = false
+          gate.waiters.splice(0).forEach((wake) => wake())
+        },
+      }
+    },
+    holdNextSubscriptionClose(onClose: () => Promise<void>) {
+      nextEnsuring = onClose
+    },
     request,
     requestExt,
     until,
@@ -656,11 +757,12 @@ function startServer(options: WireOptions, changed: () => void) {
     mcp,
     send(...events: ReadonlyArray<OpenCodeEvent>) {
       events.forEach((event) => {
-        const seq = ++counter.events
+        const sequence = ++counter.events
+        const seq = "durable" in event && event.durable.seq !== 0 ? event.durable.seq : sequence
         const stamped = {
           ...event,
-          id: `evt_${seq}`,
-          created: seq,
+          id: `evt_${sequence}`,
+          created: sequence,
           ...("durable" in event ? { durable: { ...event.durable, seq } } : {}),
         }
         const chunk = encoder.encode(`data: ${JSON.stringify(stamped)}\n\n`)
