@@ -271,6 +271,28 @@ fn delete_op(server: String, id: String) -> StorageOp {
     Box::new(move |st: &Storage| st.outbox().delete(&server, &id, None))
 }
 
+#[cfg(target_arch = "wasm32")]
+mod first;
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use first::FirstClaim;
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn hold_first(host: &mut dyn super::SendFailedHost, mut first: crate::queue::machine::First) -> crate::queue::machine::First {
+    let log = host.unsent_mut();
+    let Some(server) = log.store.server().map(str::to_owned) else { return first };
+    let Some(sent) = log.get_mut(&first.id) else { return first };
+    if std::mem::take(&mut sent.row) != Row::Written { return first; }
+    // Transfer deletion from the send's Accepted effect to the rewrite. A crash
+    // after a cancellation must not make the obsolete ID eligible for replay.
+    let mut update = row::update(sent);
+    update.state = "Accepted".into();
+    let claim = FirstClaim::new(server, first.id.clone());
+    host.with_storage(claim.save(update, 0));
+    first.claim = Some(claim);
+    first
+}
+
 /// Whether a prompt has a row in the database.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Row {
@@ -286,9 +308,9 @@ pub(super) enum Mail {
     /// The transaction saw entries missing from this page's local queue.
     #[cfg(target_arch = "wasm32")]
     Placed { id: String, seq: i64 },
-    /// A different document closed with prompts this page skipped on open.
+    /// A writer exited or a claim found a legacy row missing from the opening read.
     #[cfg(target_arch = "wasm32")]
-    WriterExited,
+    Reload,
     /// Another tab owns the write or has already retired this row.
     #[cfg(target_arch = "wasm32")]
     Superseded { id: String, handoff: u32 },
@@ -369,6 +391,10 @@ fn wake_listeners(server: &str) {
 fn post(server: &str, mail: Mail) {
     let wake: Vec<Waker> = {
         let mut m = mailbox();
+        #[cfg(target_arch = "wasm32")]
+        if matches!(mail, Mail::Reload) && m.mail.iter().any(|(s, e)| s == server && matches!(e, Mail::Reload)) {
+            return;
+        }
         m.mail.push((server.to_owned(), mail));
         HAS_MAIL.store(true, Ordering::Release);
         m.wakers.iter().filter(|(s, _)| s == server).map(|(_, w)| w.clone()).collect()
@@ -461,7 +487,7 @@ fn read_op(server: &str, adopt_urls: &[String], adopt_default_hash: bool, window
     let reply = ReadReply { server: server.clone(), slot, sent: false };
     let op: StorageOp = Box::new(move |st: &Storage| {
         #[cfg(target_arch = "wasm32")]
-        st.outbox().on_writer_exit(|server| post(server, Mail::WriterExited));
+        st.outbox().on_recovery_needed(|server| post(server, Mail::Reload));
         st.outbox().read(
             &server,
             adopt,

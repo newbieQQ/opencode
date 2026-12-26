@@ -292,24 +292,24 @@ pub fn admit_with(host: &mut dyn QueueHost, session: &str, mut prompt: Prompt, d
     if delivery == Delivery::Steer {
         host.on_steered(session, &id);
     } else if first && !journaled {
-        first_queued(host, session, &id, Vec::new(), false);
+        first_queued(host, session, machine::First::new(id, Vec::new()), false);
     }
     true
 }
 
 /// Moves an admitted queued prompt ahead of existing queued prompts (`Alt+Enter`, `#63109`).
-pub fn first_queued(host: &mut dyn QueueHost, session: &str, id: &str, after: Vec<String>, force: bool) {
+pub fn first_queued(host: &mut dyn QueueHost, session: &str, first: machine::First, force: bool) {
     #[cfg(target_arch = "wasm32")]
-    rewrite_bridge::first_queued(host, session, id, after, force);
+    rewrite_bridge::first_queued(host, session, first, force);
     #[cfg(not(target_arch = "wasm32"))]
-    first_queued_impl(host, session, id, after, force);
+    first_queued_impl(host, session, first, force);
 }
 
 #[inline(never)]
-pub(super) fn first_queued_impl(host: &mut dyn QueueHost, session: &str, id: &str, after: Vec<String>, force: bool) {
+pub(super) fn first_queued_impl(host: &mut dyn QueueHost, session: &str, first: machine::First, force: bool) {
     let reverted = host.has_staged_revert(session);
     let now = host.clock();
-    core_ops::step_queue(host, session, Event::FirstRequested { id: id.to_owned(), after, reverted, force, now });
+    core_ops::step_queue(host, session, Event::FirstRequested { first, reverted, force, now });
 }
 
 /// Steers the first queued prompt when the normal-mode composer is empty (`Mod+Enter`, `#63111`).
@@ -508,7 +508,7 @@ pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, resu
                     }
                 }
             }
-            Operation::Edit(_) | Operation::First { .. } | Operation::Reorder { .. } => {}
+            Operation::Edit(_) | Operation::First(_) | Operation::Reorder { .. } => {}
         }
         if let Some(removed) = removed_for_undo { host.offer_undo_removed(session, removed); }
         if let Operation::Remove { id } | Operation::Undo { id, .. } | Operation::Delete { id } = &active {

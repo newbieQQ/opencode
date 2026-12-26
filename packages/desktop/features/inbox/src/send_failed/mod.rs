@@ -141,9 +141,9 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     /// Whether `session`'s queue state machine has a rewrite/mutation in flight; while true,
     /// [`pump_outbox`] waits so new admissions cannot race with an active `rewrite_queue`.
     fn is_queue_busy(&self, _session: &str) -> bool { false }
-    /// Notified when a queue-first prompt (`Alt+Enter`, `#63109`) is admitted after `after`
-    /// anchors; `force` is true when `session`'s inbox has not yet been synced from the server.
-    fn on_admitted_first(&mut self, _session: &str, _id: &str, _after: Vec<String>, _force: bool) {}
+    /// Move an admitted queue-first prompt after its anchors. Force a fresh server
+    /// listing when the local inbox may be missing another writer's admissions.
+    fn on_admitted_first(&mut self, _session: &str, _first: crate::queue::machine::First, _force: bool) {}
 }
 
 /// A prompt's phase without its data, as the timeline asks about it.
@@ -720,18 +720,17 @@ pub fn admitted_send(host: &mut dyn SendFailedHost, id: &str) -> bool {
         // but cannot put it back in the inbox or start a queue-first reorder.
         return accept_send(host, id);
     }
-    let first_op = durable
-        .and_then(|s| s.operation.first_after().map(|after| (s.session.clone(), after.to_vec())));
-    let synced = first_op.as_ref().is_some_and(|(session, _)| host.inboxes().get(session).is_some_and(|i| i.synced));
+    let first_op = durable.and_then(|s| s.operation.first_after().map(|after| (s.session.clone(), after.to_vec())));
     if let Some(s) = host.unsent().durable(id).filter(|s| s.inbox && !host.is_session_deleted(&s.session)).cloned() {
         move_to_inbox(host, &s, true);
     }
+    let Some((session, after)) = first_op else { return accept_send(host, id) };
+    let first = crate::queue::machine::First::new(id.to_owned(), after);
+    #[cfg(target_arch = "wasm32")]
+    let first = store::hold_first(host, first);
     let changed = accept_send(host, id);
-    if let Some((session, after)) = first_op {
-        // A synced Web list can still show this optimistic row ahead of another tab's
-        // admission. Let the server list decide whether the queue needs a rewrite.
-        host.on_admitted_first(&session, id, after, cfg!(target_arch = "wasm32") || !synced);
-    }
+    let force = cfg!(target_arch = "wasm32") || !host.inboxes().get(&session).is_some_and(|i| i.synced);
+    host.on_admitted_first(&session, first, force);
     changed
 }
 

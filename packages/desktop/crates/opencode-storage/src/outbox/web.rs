@@ -614,6 +614,15 @@ fn read(web: &Rc<RefCell<Web>>, server: String, adopt: Vec<String>, done: super:
                     continue;
                 }
                 let StoredRow { mut row, writer } = stored;
+                // An accepted queue-first row is only a rewrite claim. A live owner
+                // releases it when its operation finishes. Retire abandoned claims
+                // here without checking or resubmitting the replaced prompt ID.
+                if row.state == "Accepted" {
+                    if writer != Some(tab_writer()) && !watch_req_or_abort(
+                        store.delete(&key(&row.server, &row.id)), &t, &err_ok, "IndexedDB outbox claim cleanup failed",
+                    ) { return; }
+                    continue;
+                }
                 let adopt = row.server != target;
                 if adopt {
                     if !watch_req_or_abort(

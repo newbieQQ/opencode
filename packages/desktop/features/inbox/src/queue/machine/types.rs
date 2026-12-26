@@ -52,6 +52,22 @@ pub struct EditOp {
     pub admitted: bool,
 }
 
+/// A queue-first request keeps its original admission claim even when an earlier
+/// rewrite remaps the target ID or one of its anchors.
+#[derive(Clone, Debug, PartialEq)]
+pub struct First {
+    pub id: String,
+    pub after: Vec<String>,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) claim: Option<std::sync::Arc<crate::send_failed::store::FirstClaim>>,
+}
+
+impl First {
+    pub fn new(id: String, after: Vec<String>) -> Self {
+        Self { id, after, #[cfg(target_arch = "wasm32")] claim: None }
+    }
+}
+
 /// How a queued-prompt reorder chooses the new order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReorderKind {
@@ -60,7 +76,7 @@ pub enum ReorderKind {
     /// Queue-first (`Alt+Enter`, `#63109`): move `id` ahead of queued prompts, or immediately after
     /// the last still-queued item in `after` when an offline drain queued multiple queue-first
     /// prompts in order.
-    First { id: String, after: Vec<String> },
+    First(First),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,7 +93,7 @@ pub enum Operation {
     Delete { id: String },
     Edit(Box<EditOp>),
     /// A waiting queue-first request (`first` in `queue-machine.ts`); activates into [`Self::Reorder`].
-    First { id: String, after: Vec<String> },
+    First(First),
     /// The queue rewritten in `kind`'s order. Its rows keep their keys and order until the whole
     /// rewrite settles, so admissions and cancellations can't grow or shrink the strip.
     Reorder { kind: ReorderKind, rows: Vec<Row>, moved: Vec<(String, String)> },
@@ -91,7 +107,7 @@ impl Operation {
             | Operation::Undo { id, .. }
             | Operation::Requeue { id }
             | Operation::Delete { id }
-            | Operation::First { id, .. } => id,
+            | Operation::First(First { id, .. }) => id,
             Operation::Edit(e) => &e.original,
             Operation::Reorder { .. } => "",
         }
@@ -110,7 +126,7 @@ impl Operation {
 
     /// Leaves the composer free, so a row can be edited while it runs (`isConcurrent`).
     pub(super) fn concurrent(&self) -> bool {
-        !matches!(self, Operation::Undo { .. } | Operation::First { .. } | Operation::Reorder { .. })
+        !matches!(self, Operation::Undo { .. } | Operation::First(_) | Operation::Reorder { .. })
     }
 
     pub(super) fn moved(&self) -> &[(String, String)] {
@@ -133,9 +149,9 @@ impl Operation {
             | Operation::Requeue { id }
             | Operation::Delete { id }
             | Operation::Undo { id, .. } => map(id),
-            Operation::First { id, after } => {
-                map(id);
-                after.iter_mut().for_each(map);
+            Operation::First(first) => {
+                map(&mut first.id);
+                first.after.iter_mut().for_each(map);
             }
             Operation::Edit(e) => {
                 map(&mut e.original);
@@ -232,7 +248,7 @@ pub enum Event {
     EditConfirm { delivery: Delivery, reverted: bool, prompt: Draft, admission: serde_json::Value, ids: Vec<String>, now: f64 },
     ReorderRequested { ids: Vec<String>, reverted: bool, rows: Vec<Row>, now: f64 },
     /// Queue-first (`first.requested`, `#63109`).
-    FirstRequested { id: String, after: Vec<String>, reverted: bool, force: bool, now: f64 },
+    FirstRequested { first: First, reverted: bool, force: bool, now: f64 },
     /// Steer the first queued prompt (`steer-first.requested`, `#63111`), only when idle.
     SteerFirstRequested { now: f64 },
     Requested { operation: Operation, now: f64 },

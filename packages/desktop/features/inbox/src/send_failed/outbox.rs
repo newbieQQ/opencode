@@ -178,7 +178,7 @@ pub(super) fn take_mail(host: &mut dyn SendFailedHost) -> bool {
         for m in mail {
             match m {
                 #[cfg(target_arch = "wasm32")]
-                Mail::WriterExited => store::reload(host, server.clone()),
+                Mail::Reload => store::reload(host, server.clone()),
                 #[cfg(target_arch = "wasm32")]
                 Mail::Placed { id, seq } => host.unsent_mut().placed(&id, seq),
                 #[cfg(target_arch = "wasm32")]

@@ -243,15 +243,22 @@ extern "C" {
     fn check_writers(server: &str, ids: &js_sys::Array, done: &js_sys::Function);
 }
 
+static RELOAD: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
 impl crate::OutboxStore<'_> {
-    /// Notify the page's outbox mailbox when a document holding deferred rows exits.
-    pub fn on_writer_exit(&self, callback: fn(&str)) {
-        static LISTEN: std::sync::Once = std::sync::Once::new();
-        LISTEN.call_once(|| {
+    /// Notify the outbox mailbox when skipped rows may be recovered.
+    pub fn on_recovery_needed(&self, callback: fn(&str)) {
+        RELOAD.get_or_init(|| {
             let listener = Closure::<dyn Fn(String)>::new(move |server: String| callback(&server));
             on_writer_exit(listener.into_js_value().unchecked_ref());
+            callback
         });
     }
+}
+
+/// A legacy tab can leave a row after the initial read, without an exit marker.
+pub(super) fn recover_legacy(server: &str) {
+    if let Some(reload) = RELOAD.get() { reload(server); }
 }
 
 pub(super) fn watch(server: &str, writer: i64) {

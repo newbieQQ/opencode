@@ -167,7 +167,11 @@ pub async fn execute_rewrite(srv: &Server, task: RewriteTask, on_progress: impl 
     };
     let result = match &operation {
         Operation::Reorder { kind: ReorderKind::Exact(ids), .. } => srv.rewrite_queue(&session, Some(ids), None, &abort, &mut progress).await,
-        Operation::Reorder { kind: ReorderKind::First { id, after }, .. } => srv.rewrite_queue_first(&session, id, after, &abort, &mut progress).await,
+        Operation::Reorder { kind: ReorderKind::First(first), .. } => async {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(claim) = &first.claim { claim.ready().await?; }
+            srv.rewrite_queue_first(&session, &first.id, &first.after, &abort, &mut progress).await
+        }.await,
         Operation::Edit(e) if e.delivery == Delivery::Queue => {
             let replace = Replace { original: e.original.clone(), admission: e.admission.clone(), moved: e.moved.iter().cloned().collect() };
             srv.rewrite_queue(&session, None, Some(&replace), &abort, &mut progress).await
@@ -256,7 +260,7 @@ pub(super) fn item_role(host: &dyn QueueHost, session: &str, id: &str) -> Option
 }
 
 pub(super) fn run_queue_op(host: &mut dyn QueueHost, session: &str, attempt: Attempt, operation: Operation) {
-    if matches!(operation, Operation::Edit(_) | Operation::First { .. } | Operation::Reorder { .. }) {
+    if matches!(operation, Operation::Edit(_) | Operation::First(_) | Operation::Reorder { .. }) {
         #[cfg(target_arch = "wasm32")]
         return super::rewrite_bridge::run_rewrite(host, session, attempt, operation);
         #[cfg(not(target_arch = "wasm32"))]
@@ -266,7 +270,7 @@ pub(super) fn run_queue_op(host: &mut dyn QueueHost, session: &str, attempt: Att
     let expected_role = match &operation {
         Operation::Steer { .. } | Operation::Remove { .. } | Operation::Undo { .. } => Delivery::Queue,
         Operation::Requeue { .. } | Operation::Delete { .. } => Delivery::Steer,
-        Operation::Edit(_) | Operation::First { .. } | Operation::Reorder { .. } => unreachable!(),
+        Operation::Edit(_) | Operation::First(_) | Operation::Reorder { .. } => unreachable!(),
     };
     if item_role(host, session, &id) != Some(expected_role) {
         let now = host.clock();
@@ -277,7 +281,7 @@ pub(super) fn run_queue_op(host: &mut dyn QueueHost, session: &str, attempt: Att
         Operation::Steer { .. } => Write::Deliver { session: s, item: id, delivery: Delivery::Steer },
         Operation::Requeue { .. } => Write::Deliver { session: s, item: id, delivery: Delivery::Queue },
         Operation::Remove { .. } | Operation::Undo { .. } | Operation::Delete { .. } => Write::Cancel { session: s, item: id },
-        Operation::Edit(_) | Operation::First { .. } | Operation::Reorder { .. } => unreachable!(),
+        Operation::Edit(_) | Operation::First(_) | Operation::Reorder { .. } => unreachable!(),
     };
     if host.is_fixture() {
         match &operation {
@@ -358,7 +362,7 @@ pub(super) fn run_rewrite_impl(host: &mut dyn QueueHost, session: &str, attempt:
             }
             return;
         }
-        Operation::Reorder { kind: ReorderKind::First { id, .. }, .. } if super::core_ops::item_role(host, session, id) != Some(Delivery::Queue) => {
+        Operation::Reorder { kind: ReorderKind::First(first), .. } if super::core_ops::item_role(host, session, &first.id) != Some(Delivery::Queue) => {
             let now = host.clock();
             super::core_ops::step_queue(host, session, Event::NoOp { attempt, now });
             return;
@@ -488,16 +492,16 @@ fn fixture_rewrite(host: &mut dyn QueueHost, session: &str, operation: &Operatio
                 ordered.extend(queued);
                 inbox.replace_queued_order(ordered);
             }
-            Operation::Reorder { kind: ReorderKind::First { id, after }, .. } => {
+            Operation::Reorder { kind: ReorderKind::First(first), .. } => {
                 let mut queued: Vec<InboxItem> = inbox
                     .items
                     .extract_if(.., |i| i.delivery == Delivery::Queue)
                     .collect();
-                if let Some(pos) = queued.iter().position(|i| i.id == *id) {
+                if let Some(pos) = queued.iter().position(|i| i.id == first.id) {
                     let target = queued.remove(pos);
                     let insert_at = queued
                         .iter()
-                        .rposition(|i| after.iter().any(|a| a == &i.id))
+                        .rposition(|i| first.after.iter().any(|a| a == &i.id))
                         .map_or(0, |k| k + 1);
                     queued.insert(insert_at, target);
                 }

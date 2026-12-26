@@ -118,7 +118,7 @@ mod imp {
     fn keep_server_entry(s: &App, active: &ServerKey, id: u64, sid: &str, first: Option<&PendingFirst>) -> bool {
         with_origin(id, |o| match o {
             CapturedOrigin::Server { origin, session_known, session_dir } => origin.token_alive()
-                && (!same_peer_key(&origin.server, active) || (origin.matches_checkout_session(s, sid, *session_known, session_dir.as_deref()) && first.is_none_or(|f| first_still_valid(s, &f.session, &f.id, f.was_queued)))),
+                && (!same_peer_key(&origin.server, active) || (origin.matches_checkout_session(s, sid, *session_known, session_dir.as_deref()) && first.is_none_or(|f| first_still_valid(s, &f.session, &f.first.id, f.was_queued)))),
             CapturedOrigin::Foreground { .. } => false,
         }).unwrap_or(false)
     }
@@ -220,11 +220,11 @@ mod imp {
         rewrite_bridge::install();
         let pending = rewrite_bridge::take_pending();
         let mut replayed = false;
-        for PendingFirst { origin_id, session, id, after, force, was_queued } in pending.first {
+        for PendingFirst { origin_id, session, first, force, was_queued } in pending.first {
             replayed |= run_on_server(s, origin_id, &session, |s| {
-                if !first_still_valid(s, &session, &id, was_queued) { return false; }
-                let rest = if split::ready_module(s).is_some() { rewrite_bridge::replay_first(s, &session, &id, after, force).err() } else { Some(after) };
-                if let Some(after) = rest { crate::send_failed::split::first_queued(s, &session, &id, after, force); }
+                if !first_still_valid(s, &session, &first.id, was_queued) { return false; }
+                let rest = if split::ready_module(s).is_some() { rewrite_bridge::replay_first(s, &session, first, force).err() } else { Some(first) };
+                if let Some(first) = rest { crate::send_failed::split::first_queued(s, &session, first, force); }
                 true
             });
         }
@@ -296,12 +296,12 @@ mod imp {
     pub(in super::super) fn on_inbox_event(s: &mut App, sid: &str, ty: &str, data: &serde_json::Value) {
         if rewrite_bridge::is_ready() || !rewrite_bridge::has_pending_first() { return; }
         if matches!(ty, "session.inbox.delivery.changed" | "session.inbox.cancelled" | "session.inbox.delivered") && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty()) {
-            prune_first_matching(s, sid, |_, f| f.id.as_str() != id); return;
+            prune_first_matching(s, sid, |_, f| f.first.id.as_str() != id); return;
         }
-        prune_first_matching(s, sid, |s, f| first_still_valid(s, &f.session, &f.id, f.was_queued));
+        prune_first_matching(s, sid, |s, f| first_still_valid(s, &f.session, &f.first.id, f.was_queued));
     }
     pub(in super::super) fn prune_first_for_session(s: &mut App, sid: &str) {
-        if !rewrite_bridge::is_ready() && rewrite_bridge::has_pending_first() { prune_first_matching(s, sid, |s, f| first_still_valid(s, &f.session, &f.id, f.was_queued)); }
+        if !rewrite_bridge::is_ready() && rewrite_bridge::has_pending_first() { prune_first_matching(s, sid, |s, f| first_still_valid(s, &f.session, &f.first.id, f.was_queued)); }
     }
     pub(in super::super) fn cancel_for_server(s: &mut App, server: &ServerKey) {
         if !rewrite_bridge::is_ready() && server_configured(s, server) {

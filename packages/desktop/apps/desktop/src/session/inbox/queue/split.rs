@@ -41,7 +41,7 @@ pub(crate) struct InboxModule {
     prompt_delivered_landed: fn(&mut App, &str, &str, bool),
     settle_inbox: fn(&mut App, &str, &[String]),
     admit_with: fn(&mut App, &str, Prompt, Delivery, bool) -> bool,
-    first_queued: fn(&mut App, &str, &str, Vec<String>, bool),
+    first_queued: fn(&mut App, &str, machine::First, bool),
     first_steerable: fn(&App, &str) -> Option<machine::Row>,
     steer_first: fn(&mut App, &str),
     steer_queued: fn(&mut App, &str, &str),
@@ -133,7 +133,7 @@ fn build_module() -> InboxModule {
         prompt_delivered_landed: |s, sid, id, had| opencode_feature_inbox::queue::prompt_delivered_landed(s, sid, id, had),
         settle_inbox: |s, sid, fetched| opencode_feature_inbox::queue::settle_inbox(s, sid, fetched),
         admit_with: |s, sid, prompt, delivery, first| opencode_feature_inbox::queue::admit_with(s, sid, prompt, delivery, first),
-        first_queued: |s, sid, id, after, force| opencode_feature_inbox::queue::first_queued(s, sid, id, after, force),
+        first_queued: |s, sid, first, force| opencode_feature_inbox::queue::first_queued(s, sid, first, force),
         first_steerable: |s, sid| opencode_feature_inbox::queue::first_steerable(s, sid),
         steer_first: |s, sid| opencode_feature_inbox::queue::steer_first(s, sid),
         steer_queued: |s, sid, id| opencode_feature_inbox::queue::steer_queued(s, sid, id),
@@ -292,7 +292,7 @@ pub(super) fn inbox_landed(s: &mut App, ty: &str, data: &serde_json::Value, sid:
 pub(super) fn inbox_listed(s: &mut App, sid: &str, rows: &[serde_json::Value], since: u64) { dispatch!(s, inbox_listed(s, sid, rows, since), crate::send_failed::split::inbox_listed(s, sid, rows, since)) }
 pub(super) fn settle_inbox(s: &mut App, sid: &str, fetched: &[String]) { dispatch!(s, settle_inbox(s, sid, fetched), crate::send_failed::split::settle_inbox(s, sid, fetched)) }
 pub(super) fn admit_with(s: &mut App, sid: &str, prompt: Prompt, delivery: Delivery, first: bool) -> bool { dispatch!(s, admit_with(s, sid, prompt, delivery, first), crate::send_failed::split::admit_with(s, sid, prompt, delivery, first)) }
-pub(super) fn first_queued(s: &mut App, sid: &str, id: &str, after: Vec<String>, force: bool) { dispatch!(s, first_queued(s, sid, id, after, force), crate::send_failed::split::first_queued(s, sid, id, after, force)) }
+pub(super) fn first_queued(s: &mut App, sid: &str, first: machine::First, force: bool) { dispatch!(s, first_queued(s, sid, first, force), crate::send_failed::split::first_queued(s, sid, first, force)) }
 pub(super) fn steer_first(s: &mut App, sid: &str) { dispatch!(s, steer_first(s, sid), crate::send_failed::split::steer_first(s, sid)) }
 pub(super) fn steer_queued(s: &mut App, sid: &str, id: &str) { dispatch!(s, steer_queued(s, sid, id), crate::send_failed::split::queue_item_op(s, sid, id, lazy::ItemOp::Steer, None)) }
 pub(super) fn queue_pending(s: &mut App, sid: &str, id: &str, tx: &mut Tx) { dispatch!(s, queue_pending(s, sid, id, tx), crate::send_failed::split::queue_item_op(s, sid, id, lazy::ItemOp::QueuePending, Some(tx))) }
@@ -371,7 +371,7 @@ pub(crate) mod lazy {
     }
     pub(crate) struct PendingFirst {
         pub(crate) origin: ServerOrigin, pub(crate) session: String, pub(crate) session_known: bool,
-        pub(crate) session_dir: Option<String>, pub(crate) id: String, pub(crate) after: Vec<String>,
+        pub(crate) session_dir: Option<String>, pub(crate) first: super::machine::First,
         pub(crate) force: bool,
     }
     pub(crate) struct PendingItem { pub(crate) origin: ActionOrigin, pub(crate) session: String, pub(crate) id: String, pub(crate) op: ItemOp }
@@ -730,10 +730,10 @@ pub(crate) mod lazy {
                 }
             }
             PendingAction::First(f) => {
-                let PendingFirst { origin, session, session_known, session_dir, id, after, force } = *f;
+                let PendingFirst { origin, session, session_known, session_dir, first, force } = *f;
                 with_server_or_active(s, &origin.server, |s| {
                     if origin.matches_checkout_session(s, &session, session_known, session_dir.as_deref()) {
-                        (m.first_queued)(s, &session, &id, after, force);
+                        (m.first_queued)(s, &session, first, force);
                         ran = true;
                     }
                 });

@@ -383,7 +383,7 @@ pub(crate) fn admit_with(s: &mut App, sid: &str, mut prompt: Prompt, delivery: D
     s.inboxes.entry(sid.to_owned()).or_default().upsert(item);
     s.composer.clear();
     if delivery == Delivery::Steer { s.steered(sid, &id); }
-    else if first && !journaled { first_queued(s, sid, &id, Vec::new(), false); }
+    else if first && !journaled { first_queued(s, sid, machine::First::new(id, Vec::new()), false); }
     else if delivery == Delivery::Queue { request_load(s, false, false, None); }
     true
 }
@@ -484,10 +484,10 @@ pub(crate) fn settle_inbox(s: &mut App, sid: &str, fetched: &[String]) {
     if removed && QueueHost::queue_ops(s).contains_key(sid) { crate::rewind::inbox_changed(s, sid); }
 }
 
-pub(crate) fn first_queued(s: &mut App, sid: &str, id: &str, after: Vec<String>, force: bool) {
+pub(crate) fn first_queued(s: &mut App, sid: &str, first: machine::First, force: bool) {
     if is_stale(s) { return; }
     let (session_known, session_dir) = session_meta(s, sid);
-    let entry = PendingFirst { origin: ServerOrigin::capture(s), session: sid.to_owned(), session_known, session_dir, id: id.to_owned(), after, force };
+    let entry = PendingFirst { origin: ServerOrigin::capture(s), session: sid.to_owned(), session_known, session_dir, first, force };
     push_non_send(&mut s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.pending, PendingAction::First(Box::new(entry)));
     request_load(s, false, false, None);
 }

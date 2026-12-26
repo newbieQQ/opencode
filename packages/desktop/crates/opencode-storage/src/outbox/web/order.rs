@@ -41,10 +41,17 @@ pub(super) fn blocked(row: &OutboxRow, others: &[StoredRow]) -> bool {
         let earlier = (other.row.seq, &other.row.id) < (row.seq, &row.id);
         let waits = match other.row.state.as_str() {
             "Sending" | "sending" | "Unconfirmed" | "unconfirmed" | "Preparing" => true,
+            // A queue-first admission retains its claim through the server rewrite.
+            "Accepted" => other.writer.is_some(),
             "Waiting" | "waiting" | "WorktreeReady" => earlier,
             _ => false,
         };
-        if waits && let Some(writer) = other.other_writer() { lock::watch(&row.server, writer); }
-        waits
+        if !waits { return false; }
+        match other.writer {
+            None => lock::recover_legacy(&row.server),
+            Some(writer) if writer != lock::tab_writer() => lock::watch(&row.server, writer),
+            Some(_) => {}
+        }
+        true
     })
 }
