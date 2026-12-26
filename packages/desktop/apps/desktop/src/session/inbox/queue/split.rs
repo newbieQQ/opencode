@@ -350,8 +350,7 @@ pub(crate) mod lazy {
     use crate::send_failed::fallback::{WakeGate, composer_fingerprint, start_target_fingerprint, sync_wake_timer};
     use crate::send_failed::ledger::{
         CancelledEntry, FailedUnjournaled, PersistLedger, RestoredContext, ServerOrigin,
-        StaleJournaled, attach_in_flight_context, clear_committed_ledger, persist_state,
-        remove_in_flight,
+        StaleJournaled, attach_in_flight_context, persist_state, ready_for_replay, remove_in_flight,
     };
     use crate::send_failed::split::{fail_pending_stale, on_persist_failed, with_server_or_active};
     use crate::servers::runtime::same_peer_key;
@@ -620,7 +619,8 @@ pub(crate) mod lazy {
             changed |= polled;
             if let Some(module) = st.slot.value().copied() {
                 let became_ready = st.phase != LoadPhase::Initialized;
-                if became_ready { st.phase = LoadPhase::Initialized; st.lazy.failure_toast_shown = false; st.lazy.retry = RetryState::Idle; st.lazy.wake_gate.disarm(); st.lazy.stale_journaled.clear(); clear_committed_ledger(&st.lazy.in_flight); }
+                if became_ready && !ready_for_replay(&st.lazy.in_flight) { return changed; }
+                if became_ready { st.phase = LoadPhase::Initialized; st.lazy.failure_toast_shown = false; st.lazy.retry = RetryState::Idle; st.lazy.wake_gate.disarm(); st.lazy.stale_journaled.clear(); }
                 st.lazy.explicit_request = false;
                 st.lazy.last_sent_id = None;
                 let pending = std::mem::take(&mut st.lazy.pending);
@@ -702,7 +702,7 @@ pub(crate) mod lazy {
         let mut ran = false;
         match action {
             PendingAction::Send(send) => {
-                let PendingSend { origin, sent, write, admitted, first, durable_base, .. } = *send;
+                let PendingSend { origin, sent, write, admitted, first, durable_base, seq, operation, why, .. } = *send;
                 let (pending, committed, any_failed) = s.kernel.slots.try_untracked(&INBOX_SPLIT)
                     .map_or((0, false, false), |st| persist_state(&st.lazy.in_flight, &origin.server, &sent.id));
                 if any_failed && pending == 0 && !committed { return on_persist_failed(s, &origin.server, &sent.id); }
@@ -715,15 +715,15 @@ pub(crate) mod lazy {
                     }
                     let id = sent.id.clone();
                     let session = sent.session.clone();
-                    let ok = if admitted && first { (m.enqueue_prompt_first)(s, sent, write) } else { (m.enqueue_prompt)(s, sent, write) };
-                    if ok {
-                        handed_off = Some(id.clone());
-                        if admitted && s.unsent.state(&id) == Some(send_failed::State::Waiting) {
-                            if let Some(ib) = s.inboxes.get_mut(&session) { ib.remove(&id); }
-                            (m.show_outbox)(s);
-                        }
+                    ran = if durable_base.is_some() {
+                        s.unsent.resume_waiting(sent, seq, operation, why);
+                        true
+                    } else if admitted && first { (m.enqueue_prompt_first)(s, sent, write) } else { (m.enqueue_prompt)(s, sent, write) };
+                    if ran && admitted && s.unsent.state(&id) == Some(send_failed::State::Waiting) {
+                        if let Some(ib) = s.inboxes.get_mut(&session) { ib.remove(&id); }
+                        (m.show_outbox)(s);
                     }
-                    ran = ok;
+                    if ran { handed_off = Some(id); }
                 });
                 if let Some(id) = handed_off && let Some(st) = s.kernel.slots.try_untracked(&INBOX_SPLIT) {
                     remove_in_flight(&st.lazy.in_flight, &origin.server, &id);

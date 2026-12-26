@@ -10,19 +10,21 @@
 //! mailbox for the next window that polls that server.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use opencode_kit::client::Write;
-use opencode_storage::{self as storage, Storage, StorageOp};
+use opencode_storage::{self as storage, Storage, StorageError, StorageOp};
 use rune::Waker;
 
 use super::{Log, Sent, row};
 
+pub(super) type ReadResult = Result<Vec<Sent>, StorageError>;
+
 struct ReadSlot {
     done: AtomicBool,
-    result: Mutex<Option<Result<Vec<Sent>, String>>>,
+    result: Mutex<Option<ReadResult>>,
 }
 
 /// One in-flight storage read owned by the `Log` that asked for it (`Store::Reading`), so
@@ -42,13 +44,13 @@ impl PendingRead {
         self.slot.done.load(Ordering::Acquire)
     }
 
-    fn take(self) -> Result<Vec<Sent>, String> {
+    fn take(self) -> ReadResult {
         self.slot
             .result
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
-            .unwrap_or_else(|| Err("outbox storage read did not complete".into()))
+            .unwrap_or_else(|| Err(StorageError("outbox storage read did not complete".into())))
     }
 }
 
@@ -61,7 +63,7 @@ struct ReadReply {
 }
 
 impl ReadReply {
-    fn finish(mut self, rows: Result<Vec<Sent>, String>) {
+    fn finish(mut self, rows: ReadResult) {
         self.sent = true;
         *self.slot.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rows);
         self.slot.done.store(true, Ordering::Release);
@@ -73,7 +75,7 @@ impl Drop for ReadReply {
     fn drop(&mut self) {
         if !self.sent {
             *self.slot.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(Err("outbox storage read did not complete".into()));
+                Some(Err(StorageError("outbox storage read did not complete".into())));
             self.slot.done.store(true, Ordering::Release);
             wake_listeners(&self.server);
         }
@@ -81,8 +83,18 @@ impl Drop for ReadReply {
 }
 
 #[derive(Debug)]
+enum ReadPhase {
+    Opening,
+    Refreshing,
+    Retry,
+}
+
+pub(super) enum ReadFailure { Ignore, Retry, UseMemory }
+
+#[derive(Debug)]
 pub(crate) struct Load {
-    pub(super) reads: Vec<PendingRead>,
+    phase: ReadPhase,
+    reads: Vec<PendingRead>,
     cancelled: HashSet<Box<str>>,
     cancelled_sessions: HashSet<Box<str>>,
 }
@@ -102,12 +114,13 @@ pub(crate) enum Store {
 
 impl Store {
     pub(super) fn start_read(&mut self, server: String, adopt_urls: &[String], adopt_default_hash: bool, window: &str) -> StorageOp {
+        let phase = if self.server() == Some(server.as_str()) { ReadPhase::Refreshing } else { ReadPhase::Opening };
         let cancelled_sessions = match self {
             Self::Reading { server: prev, load } if *prev == server => std::mem::take(&mut load.cancelled_sessions),
             _ => HashSet::new(),
         };
         let (pending, op) = read_op(&server, adopt_urls, adopt_default_hash, window);
-        let load = Box::new(Load { reads: vec![pending], cancelled: HashSet::new(), cancelled_sessions });
+        let load = Box::new(Load { phase, reads: vec![pending], cancelled: HashSet::new(), cancelled_sessions });
         *self = Self::Reading { server, load };
         op
     }
@@ -146,6 +159,26 @@ impl Store {
         matches!(self, Store::Memory)
     }
 
+    pub(super) fn retry_server(&self) -> Option<&str> {
+        match self {
+            Self::Reading { server, load } if matches!(load.phase, ReadPhase::Retry) => Some(server),
+            _ => None,
+        }
+    }
+
+    pub(super) fn read_failed(&mut self, server: &str, error: &StorageError) -> ReadFailure {
+        let Self::Reading { server: current, load } = self else { return ReadFailure::Ignore };
+        if current != server || !load.reads.is_empty() { return ReadFailure::Ignore; }
+        // An aborted IndexedDB transaction can hide an older handoff even on first
+        // open. Never let a later send bypass the journal or its receipt check.
+        if matches!(load.phase, ReadPhase::Opening) && (!cfg!(target_arch = "wasm32") || error.is_outbox_memory_only()) {
+            *self = Self::Memory;
+            return ReadFailure::UseMemory;
+        }
+        load.phase = ReadPhase::Retry;
+        ReadFailure::Retry
+    }
+
     pub(super) fn has_ready_read(&self) -> bool {
         match self {
             Store::Reading { load, .. } => load.reads.iter().any(PendingRead::is_ready),
@@ -153,9 +186,9 @@ impl Store {
         }
     }
 
-    pub(super) fn take_ready_reads(&mut self) -> (Vec<Result<Vec<Sent>, String>>, Vec<StorageOp>) {
+    pub(super) fn take_ready_reads(&mut self) -> (Vec<ReadResult>, Vec<StorageOp>) {
         let Store::Reading { server, load } = self else { return (Vec::new(), Vec::new()) };
-        let Load { reads, cancelled, cancelled_sessions } = &mut **load;
+        let Load { reads, cancelled, cancelled_sessions, .. } = &mut **load;
         let mut ready = Vec::new();
         let mut deletes = Vec::new();
         let mut i = 0;
@@ -197,12 +230,16 @@ pub(super) fn cancel_loading(host: &mut dyn super::SendFailedHost, id: &str, del
         host.with_storage(delete_op(server.clone(), id.to_owned()));
     }
     if refresh {
-        let window = host.window_id().to_owned();
-        let can_adopt = server == opencode_kit::servers::ServerKey::SIDECAR || server.starts_with("sidecar:") || server.contains("://");
-        let (adopt_urls, adopt_default_hash) = if can_adopt { host.outbox_sidecar_adopt() } else { (Vec::new(), false) };
-        let op = host.unsent_mut().store.start_read(server, &adopt_urls, adopt_default_hash, &window);
-        host.with_storage(op);
+        reload(host, server);
     }
+}
+
+pub(super) fn reload(host: &mut dyn super::SendFailedHost, server: String) {
+    let window = host.window_id().to_owned();
+    let can_adopt = server == opencode_kit::servers::ServerKey::SIDECAR || server.starts_with("sidecar:") || server.contains("://");
+    let (adopt_urls, adopt_default_hash) = if can_adopt { host.outbox_sidecar_adopt() } else { (Vec::new(), false) };
+    let op = host.unsent_mut().store.start_read(server, &adopt_urls, adopt_default_hash, &window);
+    host.with_storage(op);
 }
 
 /// Fence `session` while `Store::Reading` is in flight so unread rows belonging to a deleted
@@ -246,6 +283,12 @@ pub(crate) enum Row {
 
 /// What the storage thread reports back to the UI thread.
 pub(super) enum Mail {
+    /// The transaction saw entries missing from this page's local queue.
+    #[cfg(target_arch = "wasm32")]
+    Placed { id: String, seq: i64 },
+    /// A different document closed with prompts this page skipped on open.
+    #[cfg(target_arch = "wasm32")]
+    WriterExited,
     /// Another tab owns the write or has already retired this row.
     #[cfg(target_arch = "wasm32")]
     Superseded { id: String, handoff: u32 },
@@ -417,12 +460,13 @@ fn read_op(server: &str, adopt_urls: &[String], adopt_default_hash: bool, window
     let pending = PendingRead { slot: slot.clone() };
     let reply = ReadReply { server: server.clone(), slot, sent: false };
     let op: StorageOp = Box::new(move |st: &Storage| {
+        #[cfg(target_arch = "wasm32")]
+        st.outbox().on_writer_exit(|server| post(server, Mail::WriterExited));
         st.outbox().read(
             &server,
             adopt,
             Box::new(move |rows| {
-                let rows = rows.map(|rows| rows.into_iter().map(row::sent).collect()).map_err(|e| e.to_string());
-                reply.finish(rows);
+                reply.finish(rows.map(|rows| rows.into_iter().map(row::sent).collect()));
             }),
         );
     });
@@ -459,17 +503,24 @@ pub(crate) fn key_after(seq: i64, id: &str, cur_seq: i64, cur_id: &str) -> bool 
 /// while Reading must follow the snapshot too, before any of them can be handed to a writer.
 pub(crate) fn prepare_restored_rows(host: &mut dyn super::SendFailedHost, server: &str, rows: Vec<Sent>) -> Vec<Sent> {
     let mut kept = Vec::with_capacity(rows.len());
+    let mut committed = HashMap::new();
     for s in rows {
         if host.is_session_deleted(&s.session) {
             host.with_storage(delete_op(server.to_owned(), s.id.clone()));
             continue;
         }
-        if host.unsent_untracked().get(&s.id).is_none() { kept.push(s); }
+        if host.unsent_untracked().get(&s.id).is_none() {
+            kept.push(s);
+        } else if cfg!(target_arch = "wasm32") {
+            // A writer-exit refresh can bring in rows both before and after a local
+            // prompt. IndexedDB already ordered that prompt against the other tabs.
+            committed.insert(s.id, s.seq);
+        }
     }
-    if let Some(last) = kept.iter().map(|s| s.seq).max() {
+    if let Some(last) = kept.iter().map(|s| s.seq).chain(committed.values().copied()).max() {
         advance_seq_floor(last);
         if host.unsent_untracked().is_reading() {
-            let changed = host.unsent_mut().rebase_waiting(last);
+            let changed = host.unsent_mut().rebase_waiting(last, &committed);
             for id in changed.into_iter().rev() {
                 if let Some(op) = host.unsent_mut().persist_op(&id, None) { host.with_storage(op); }
             }
@@ -479,21 +530,50 @@ pub(crate) fn prepare_restored_rows(host: &mut dyn super::SendFailedHost, server
 }
 
 impl Log {
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn placed(&mut self, id: &str, seq: i64) {
+        let Some(s) = self.get_mut(id) else { return };
+        if s.seq == seq || !s.journaled || s.phase == super::Phase::Accepted { return; }
+        s.seq = seq;
+        advance_seq_floor(seq);
+        self.sort_by_seq();
+    }
+
+    /// The split loader already saved the row and handed off the draft. Restore
+    /// the local entry for queued actions without re-admitting it. The opening
+    /// read reconciles its position with the sequence assigned by IndexedDB.
+    #[cfg(target_arch = "wasm32")]
+    pub fn resume_waiting(&mut self, mut sent: Sent, seq: i64, operation: super::machine::Operation, why: String) {
+        sent.journaled = true;
+        sent.row = Row::Written;
+        sent.phase = super::Phase::Waiting { why };
+        sent.seq = seq;
+        sent.operation = operation;
+        self.note(sent);
+    }
+
     /// Joining an already open peer supersedes this window's pending snapshot.
     pub(super) fn rebase_against(&mut self, open: &Log) {
         if let Some(last) = open.sent.iter().filter(|s| self.get(&s.id).is_none()).map(|s| s.seq).max() {
             advance_seq_floor(last);
-            for id in self.rebase_waiting(last).into_iter().rev() { self.persist(&id, None); }
+            for id in self.rebase_waiting(last, &HashMap::new()).into_iter().rev() { self.persist(&id, None); }
         }
     }
 
     /// Queue-first rows have an explicit position and `after` anchors. Preserve them and
     /// move only ordinary new submissions, in their original order. Updates omit `seq`.
-    pub(super) fn rebase_waiting(&mut self, mut last: i64) -> Vec<String> {
+    fn rebase_waiting(&mut self, mut last: i64, committed: &HashMap<String, i64>) -> Vec<String> {
         let mut changed = Vec::new();
         for s in &mut self.sent {
-            if !s.journaled || s.operation.first_after().is_some()
-                || !matches!(s.phase, super::Phase::Waiting { .. } | super::Phase::Preparing) { continue; }
+            if !s.journaled || !matches!(s.phase, super::Phase::Waiting { .. } | super::Phase::Preparing) { continue; }
+            if let Some(&seq) = committed.get(&s.id) {
+                s.seq = seq;
+                continue;
+            }
+            // A concurrent Web admission missing from the snapshot already has a
+            // transaction queued behind it. That transaction assigns the position.
+            if cfg!(target_arch = "wasm32") { continue; }
+            if s.operation.first_after().is_some() { continue; }
             if s.seq <= last {
                 s.seq = next_seq();
                 s.row = Row::None;
@@ -535,6 +615,10 @@ impl Log {
             // prompt and try to recreate its journal row as Failed.
             #[cfg(target_arch = "wasm32")]
             (Err(e), _) if e.is_outbox_conflict() => post(&to, Mail::Superseded { id: row_id, handoff: generation }),
+            // Another page has an earlier prompt. Keep our row and retry the handoff
+            // through the ordinary backoff, without reporting a storage failure.
+            #[cfg(target_arch = "wasm32")]
+            (Err(e), Some(f)) if e.is_outbox_blocked() => post(&to, Mail::NotSent { id: row_id, handoff: f.handoff() }),
             (Err(e), forward) => {
                 opencode_kernel::diag_eprintln!("opencode-rune: outbox row {row_id} not saved: {e}");
                 if let Some(f) = forward {
@@ -553,7 +637,15 @@ impl Log {
                 // Its draft goes with its first row only.
                 s.left_draft = super::LeftDraft::None;
                 let (server, s) = (server.clone(), snapshot);
-                Box::new(move || row::build(server, s)) as opencode_storage::OutboxBuild
+                Box::new(move || {
+                    let put = row::build(server, s);
+                    #[cfg(target_arch = "wasm32")]
+                    let put = opencode_storage::OutboxPut {
+                        placed: Some(|r| post(&r.server, Mail::Placed { id: r.id.clone(), seq: r.seq })),
+                        ..put
+                    };
+                    put
+                }) as opencode_storage::OutboxBuild
             };
             return Some(Box::new(move |st: &Storage| st.outbox().put(build, Some(done))));
         }

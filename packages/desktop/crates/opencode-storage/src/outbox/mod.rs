@@ -54,6 +54,10 @@ pub struct OutboxPut {
     pub row: OutboxRow,
     pub blobs: Vec<(String, Arc<[u8]>)>,
     pub clear_documents: Vec<(String, u64)>,
+    /// IndexedDB may place a new row around another tab's entries. Report the
+    /// committed position before releasing the network handoff.
+    #[cfg(target_arch = "wasm32")]
+    pub placed: Option<fn(&OutboxRow)>,
 }
 
 /// Builds a prompt's first row, on the storage thread.
@@ -86,9 +90,16 @@ pub(crate) enum OutboxOp {
     Read { server: String, adopt: Vec<String>, done: OutboxRead },
 }
 
+const MEMORY_ONLY: &str = "storage is in memory: nothing is kept";
+
+impl StorageError {
+    /// No persistent backend was available, as distinct from an aborted transaction.
+    pub fn is_outbox_memory_only(&self) -> bool { self.0 == MEMORY_ONLY }
+}
+
 /// What memory-only storage answers: nothing it holds is durable.
 pub(crate) fn offline(op: OutboxOp, done: Option<Done>) {
-    let error = || StorageError("storage is in memory: nothing is kept".into());
+    let error = || StorageError(MEMORY_ONLY.into());
     match op {
         OutboxOp::Read { done, .. } => done(Err(error())),
         _ => {

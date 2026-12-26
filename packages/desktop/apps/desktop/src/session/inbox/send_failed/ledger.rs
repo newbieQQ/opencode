@@ -152,7 +152,14 @@ pub(crate) fn attach_in_flight_context(ledger: &Mutex<PersistLedger>, server: &S
     if let Some(e) = g.entries.iter_mut().find(|e| same_peer_key(&e.origin.server, server) && e.sent.id == id) { e.context = context; }
 }
 
-pub(crate) fn clear_committed_ledger(ledger: &Mutex<PersistLedger>) { lock(ledger).committed.clear(); }
+/// The loader may finish before IndexedDB. Keep the pending actions and their
+/// failure handlers together until the original admissions settle.
+pub(crate) fn ready_for_replay(ledger: &Mutex<PersistLedger>) -> bool {
+    let mut g = lock(ledger);
+    if g.entries.iter().any(|e| e.pending > 0 && e.origin.token_alive()) { return false; }
+    g.committed.clear();
+    true
+}
 
 pub(crate) fn remove_in_flight(ledger: &Mutex<PersistLedger>, server: &ServerKey, id: &str) {
     let mut g = lock(ledger);

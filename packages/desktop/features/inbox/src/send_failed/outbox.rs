@@ -125,13 +125,10 @@ pub fn open_outbox(host: &mut dyn SendFailedHost) {
     if let Some(prev) = host.unsent_untracked().store.server() { opencode_storage::release_outbox_lease(prev); }
     *host.unsent_mut() = Log::default();
     if !host.persists() { return; }
-    let window = host.window_id().to_owned();
-    let (adopt_urls, adopt_default_hash) = if is_sidecar || base.starts_with("sidecar:") || base.contains("://") { host.outbox_sidecar_adopt() } else { (Vec::new(), false) };
     store::listen(&base, waker);
     if has_waker { note_listened(host.unsent_untracked(), &base, token); }
-    let op = host.unsent_mut().store.start_read(base, &adopt_urls, adopt_default_hash, &window);
+    store::reload(host, base);
     if is_sidecar { host.note_outbox_sidecar_url(&live_base); }
-    host.with_storage(op);
 }
 
 /// This window is woken when the storage thread answers its server's outbox.
@@ -181,6 +178,10 @@ pub(super) fn take_mail(host: &mut dyn SendFailedHost) -> bool {
         for m in mail {
             match m {
                 #[cfg(target_arch = "wasm32")]
+                Mail::WriterExited => store::reload(host, server.clone()),
+                #[cfg(target_arch = "wasm32")]
+                Mail::Placed { id, seq } => host.unsent_mut().placed(&id, seq),
+                #[cfg(target_arch = "wasm32")]
                 Mail::Superseded { id, handoff } => {
                     let Some(s) = host.unsent_mut().get_mut(&id) else { continue };
                     if s.phase == Phase::Accepted || s.handoffs != handoff { continue; }
@@ -202,27 +203,18 @@ pub(super) fn take_mail(host: &mut dyn SendFailedHost) -> bool {
 
 /// The server's stored prompts are in: each takes its place before the ones sent since
 /// (it's older), a write out when the app quit checks first, and the outbox may pump.
-fn stored_prompts(host: &mut dyn SendFailedHost, server: &str, rows: Result<Vec<Sent>, String>) {
+fn stored_prompts(host: &mut dyn SendFailedHost, server: &str, rows: store::ReadResult) {
     let rows = match rows {
         Ok(rows) => rows,
-        Err(e) => {
-            // Storage that can't keep them: fall back to memory only when no other read for this
-            // server is still in flight (never downgrade an already-open store).
-            let fell_back = {
-                let unsent = host.unsent_mut();
-                let can_fallback = matches!(&unsent.store, Store::Reading { server: s, load } if s.as_str() == server && load.reads.is_empty());
-                if can_fallback {
-                    opencode_kernel::diag_eprintln!("opencode-rune: outbox not readable, kept in memory: {e}");
-                    unsent.store = Store::Memory;
-                }
-                can_fallback
-            };
-            if fell_back {
+        Err(e) => return match host.unsent_mut().store.read_failed(server, &e) {
+            store::ReadFailure::Ignore => {}
+            store::ReadFailure::Retry => defer_outbox(host),
+            store::ReadFailure::UseMemory => {
+                opencode_kernel::diag_eprintln!("opencode-rune: outbox not readable, kept in memory: {e}");
                 show_outbox(host);
                 pump_outbox(host);
             }
-            return;
-        }
+        },
     };
     if host.unsent().store.server() != Some(server) {
         return;
@@ -399,12 +391,15 @@ fn seq_before_queued(sent: &mut [Sent], session: &str, exclude: Option<&str>) ->
             && s.session == session
             && s.inbox
             && !matches!(s.phase, Phase::Accepted | Phase::Failed { .. } | Phase::Preparing)
+            && (!cfg!(target_arch = "wasm32") || matches!(s.phase, Phase::Waiting { .. }))
             && s.prompt.as_ref().and_then(|p| p.delivery) == Some(Delivery::Queue)
     });
     let Some(at) = pos else {
         return (store::next_seq(), Vec::new());
     };
     let (seq, bump) = allocate_seq_between(at.checked_sub(1).map(|i| sent[i].seq), sent[at].seq);
+    // IndexedDB chooses the actual gap. Never re-put another row to make room.
+    if cfg!(target_arch = "wasm32") && bump { return (sent[at].seq.saturating_sub(1), Vec::new()); }
     if !bump {
         return (seq, Vec::new());
     }
@@ -582,7 +577,11 @@ pub fn tick_outbox(host: &mut dyn SendFailedHost, tx: &mut rune::Tx) -> bool {
     if !waiting {
         release_lease_if_idle(host);
     } else if now >= match host.unsent().retry { Retry::Ready => now, Retry::Backoff { until, .. } => until } {
-        match pump_outbox_inner(host) {
+        let outcome = if let Some(server) = host.unsent_untracked().store.retry_server().map(str::to_owned) {
+            store::reload(host, server);
+            PumpOutcome::AwaitingAsync
+        } else { pump_outbox_inner(host) };
+        match outcome {
             PumpOutcome::Dispatched => {
                 changed = true;
                 slow_at = host.unsent_untracked().slow_next().1;

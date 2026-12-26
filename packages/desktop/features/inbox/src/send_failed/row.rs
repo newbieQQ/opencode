@@ -168,7 +168,11 @@ pub fn build(server: String, s: Sent) -> OutboxPut {
         super::LeftDraft::None => Vec::new(),
         super::LeftDraft::Pending { key, rev } => vec![(key, rev)],
     };
-    OutboxPut { row, blobs, clear_documents }
+    OutboxPut {
+        row, blobs, clear_documents,
+        #[cfg(target_arch = "wasm32")]
+        placed: None,
+    }
 }
 
 /// The columns a later step changes: where it is, why, and what waits on it.

@@ -241,7 +241,7 @@ pub struct Log {
 impl Log {
     /// A journaled prompt is still on its way: the outbox keeps pumping.
     pub fn waiting_for_link(&self) -> bool {
-        self.sent.iter().any(|s| s.journaled && matches!(s.phase, Phase::Sending { .. } | Phase::Waiting { .. } | Phase::Unconfirmed { .. }))
+        self.store.retry_server().is_some() || self.sent.iter().any(|s| s.journaled && matches!(s.phase, Phase::Sending { .. } | Phase::Waiting { .. } | Phase::Unconfirmed { .. }))
     }
 
     /// Non-mutating O(1) tri-state readiness probe for parked server halves (`inbox.sends` +
@@ -255,7 +255,7 @@ impl Log {
         {
             return OutboxReadiness::ReadyNow;
         }
-        if self.sent.is_empty() {
+        if self.sent.is_empty() && self.store.retry_server().is_none() {
             return OutboxReadiness::Idle;
         }
         if self.slow_writes(now) {
@@ -728,7 +728,9 @@ pub fn admitted_send(host: &mut dyn SendFailedHost, id: &str) -> bool {
     }
     let changed = accept_send(host, id);
     if let Some((session, after)) = first_op {
-        host.on_admitted_first(&session, id, after, !synced);
+        // A synced Web list can still show this optimistic row ahead of another tab's
+        // admission. Let the server list decide whether the queue needs a rewrite.
+        host.on_admitted_first(&session, id, after, cfg!(target_arch = "wasm32") || !synced);
     }
     changed
 }

@@ -6,6 +6,7 @@
 
 #[path = "lock.rs"]
 mod lock;
+mod order;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -14,11 +15,12 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use wasm_bindgen::JsValue;
-use web_sys::{IdbRequest, IdbTransaction, IdbTransactionMode};
+use web_sys::{IdbKeyRange, IdbObjectStore, IdbRequest, IdbTransaction, IdbTransactionMode};
 
 pub(super) use self::lock::{acquire_lease, release_lease};
 pub(crate) use self::lock::{attach_web, release_all_leases};
-use self::lock::{StrictVal, note_claim_finished, note_claim_started};
+use self::lock::{StrictVal, note_claim_finished, note_claim_started, tab_writer};
+use self::order::{blocked, place_new};
 use super::{OutboxEntry, OutboxOp, OutboxPut, Written};
 use crate::cache::OutboxCache;
 use crate::machine::draft_gc::{KeyStr, StrictSkip, strict_map};
@@ -30,17 +32,18 @@ use crate::{Done, Loaded, OutboxAttachment, OutboxRow, StorageError};
 
 const CLAIMED: &str = "outbox row already claimed by another tab";
 const MISSING: &str = "outbox row missing";
+const BLOCKED: &str = "waiting for an earlier prompt in another tab";
 
 impl StorageError {
     /// A stale local snapshot must be retired without putting it back as a failed row.
     pub fn is_outbox_conflict(&self) -> bool {
         matches!(self.0.as_str(), CLAIMED | MISSING)
     }
-}
 
-fn tab_writer() -> i64 {
-    thread_local! { static WRITER: i64 = js_sys::Math::random().to_bits() as i64; }
-    WRITER.with(|id| *id)
+    /// The prompt is durable, but this network handoff must wait.
+    pub fn is_outbox_blocked(&self) -> bool {
+        self.0 == BLOCKED
+    }
 }
 
 fn sending(state: &str) -> bool {
@@ -53,7 +56,14 @@ struct StoredRow {
 }
 
 impl StoredRow {
+    fn other_writer(&self) -> Option<i64> {
+        self.writer.filter(|id| *id != tab_writer())
+    }
+
     fn can_update(&self, state: &str, operation: &str) -> bool {
+        // A stale receipt or retry must not release a newer claim. Only read recovery
+        // may clear a foreign writer, after checking that its document is gone.
+        if self.other_writer().is_some() { return false; }
         let current = self.row.state.as_str();
         // Only inspect the compact operation emitted by row::update. Legacy sends
         // (MovingHome, SendFirst) can change representation when read back.
@@ -76,6 +86,19 @@ impl StoredRow {
             _ => false,
         }
     }
+}
+
+/// A tab's in-memory queue excludes other live writers. Check their rows in the
+/// same transaction that admits a new prompt or promotes a waiting one to Sending.
+fn queue(store: &IdbObjectStore, server: &str) -> Result<IdbRequest, JsValue> {
+    let range = IdbKeyRange::bound_with_lower_open_and_upper_open(
+        &key(server, ""), &JsValue::from_str(&format!("{server}\u{b}")), false, true,
+    )?;
+    store.get_all_with_key(range.as_ref())
+}
+
+fn stored_rows(all: &JsValue) -> impl Iterator<Item = StoredRow> {
+    js_sys::Array::from(all).into_iter().filter_map(|v| outbox_from(&v.as_string()?))
 }
 
 fn finish_load_outbox(
@@ -154,17 +177,16 @@ macro_rules! strict_seq {
 #[derive(Serialize)]
 struct OutboxRowRef<'a> {
     server: &'a str, id: &'a str, seq: i64, session: &'a str, state: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    writer: Option<i64>,
+    writer: i64,
     operation_json: &'a str, draft_json: &'a str, prompt_json: Option<&'a str>,
     attachments: &'a [OutboxAttachment], paths_json: &'a str, inbox: bool, why: &'a str,
     after_check: Option<&'a str>, restored: bool, durable: bool, legacy_json: Option<&'a str>,
 }
 
-fn outbox_json(row: &OutboxRow, writer: Option<i64>) -> String {
+fn outbox_json(row: &OutboxRow) -> String {
     serde_json::to_string(&OutboxRowRef {
         server: &row.server, id: &row.id, seq: row.seq, session: &row.session, state: &row.state,
-        writer,
+        writer: tab_writer(),
         operation_json: &row.operation_json, draft_json: &row.draft_json, prompt_json: row.prompt_json.as_deref(),
         attachments: &row.attachments, paths_json: &row.paths_json, inbox: row.inbox, why: &row.why,
         after_check: row.after_check.as_deref(), restored: row.restored, durable: row.durable, legacy_json: row.legacy_json.as_deref(),
@@ -350,32 +372,39 @@ pub(crate) fn handle_put(web: &Rc<RefCell<Web>>, put: OutboxPut, done: Option<Do
         web.borrow_mut().touched.insert(id.clone(), now);
     }
     let row_key = key(&put.row.server, &put.row.id);
-    let writer = sending(&put.row.state).then(tab_writer);
-    let claim_server = writer.map(|_| put.row.server.clone());
-    let Ok(check_req) = rows.get(&row_key) else {
+    let claim_server = sending(&put.row.state).then(|| put.row.server.clone());
+    let Ok(check_req) = queue(&rows, &put.row.server) else {
         detach_watched(watched);
         let _ = tx.abort();
         return fail_done(done, "IndexedDB outbox claim read failed");
     };
-    let payload = outbox_json(&put.row, writer);
-    let state = put.row.state.clone();
-    let operation = put.row.operation_json.clone();
+    let proposed = put.row.seq;
+    let pending = Rc::new(RefCell::new(put.row));
+    let commit = pending.clone();
     let (t, err_ok, err_read) = (tx.clone(), track.clone(), track.clone());
     wire_req(
         &check_req,
-        move |existing| {
+        move |all| {
+            let mut row = pending.borrow_mut();
+            let others: Vec<_> = stored_rows(&all).filter(|r| r.row.server == row.server).collect();
+            let existing = others.iter().find(|r| r.row.id == row.id);
             // A full put can also be a queue reorder. Don't let a stale copy put an
             // already claimed row back into Waiting, even before its own claim runs.
-            let eligible = existing.is_undefined() || existing.as_string().as_deref().and_then(outbox_from).is_some_and(|stored| {
-                (writer.is_some() || stored.row.state.eq_ignore_ascii_case(&state)) && stored.can_update(&state, &operation)
+            let eligible = existing.is_none_or(|stored| {
+                (sending(&row.state) || stored.row.state.eq_ignore_ascii_case(&row.state))
+                    && stored.can_update(&row.state, &row.operation_json)
             });
             if !eligible {
                 err_ok.set_if_empty((CLAIMED.into(), false));
                 let _ = t.abort();
                 return;
             }
+            if existing.is_none() { place_new(&mut row, &others); }
+            if sending(&row.state) && !existing.is_some_and(|r| sending(&r.row.state)) && blocked(&row, &others) {
+                row.state = if row.operation_json.starts_with(r#"{"Worktree":"#) { "WorktreeReady" } else { "Waiting" }.into();
+            }
             watch_req_or_abort(
-                rows.put_with_key(&JsValue::from_str(&payload), &row_key),
+                rows.put_with_key(&JsValue::from_str(&outbox_json(&row)), &row_key),
                 &t,
                 &err_ok,
                 "IndexedDB outbox put failed",
@@ -383,7 +412,11 @@ pub(crate) fn handle_put(web: &Rc<RefCell<Web>>, put: OutboxPut, done: Option<Do
         },
         move |err| err_read.set_if_empty(err),
     );
-    settle(web, &tx, track, Written::Put(put.row), claim_server, done);
+    settle(web, &tx, track, move || {
+        let row = commit.take();
+        if row.seq != proposed && let Some(placed) = put.placed { placed(&row); }
+        Written::Put(row)
+    }, claim_server, done);
 }
 
 pub(crate) fn handle(web: &Rc<RefCell<Web>>, op: OutboxOp, done: Option<Done>) {
@@ -397,13 +430,15 @@ pub(crate) fn handle(web: &Rc<RefCell<Web>>, op: OutboxOp, done: Option<Done>) {
                 let _ = tx.abort();
                 return fail_done(done, "IndexedDB outbox store unavailable");
             };
-            let Ok(req) = rows.get(&key(&server, &id)) else {
+            let claim = sending(&update.state);
+            let request = if claim { queue(&rows, &server) } else { rows.get(&key(&server, &id)) };
+            let Ok(req) = request else {
                 let _ = tx.abort();
                 return fail_done(done, "IndexedDB outbox read failed");
             };
             let track = TxErrTrack::new();
-            let writer = sending(&update.state).then(tab_writer);
-            let claim_server = writer.map(|_| server.clone());
+            let claim_server = claim.then(|| server.clone());
+            let target = id.clone();
             let (u, k, t, err_ok, err_read) = (
                 update.clone(),
                 key(&server, &id),
@@ -413,30 +448,41 @@ pub(crate) fn handle(web: &Rc<RefCell<Web>>, op: OutboxOp, done: Option<Done>) {
             );
             wire_req(
                 &req,
-                move |v| match v.as_string().as_deref().and_then(outbox_from) {
-                    Some(stored) => {
-                        if !stored.can_update(&u.state, &u.operation_json) {
-                            err_ok.set_if_empty((CLAIMED.into(), false));
-                            let _ = t.abort();
-                            return;
-                        }
-                        let mut row = stored.row;
-                        row.state = u.state;
-                        row.why = u.why;
-                        row.after_check = u.after_check;
-                        row.restored = u.restored;
-                        row.operation_json = u.operation_json;
-                        watch_req_or_abort(
-                            rows.put_with_key(&JsValue::from_str(&outbox_json(&row, writer)), &k),
-                            &t,
-                            &err_ok,
-                            "IndexedDB outbox update failed",
-                        );
-                    }
-                    None => {
+                move |v| {
+                    let mut others = Vec::new();
+                    let current = if claim {
+                        others.extend(stored_rows(&v));
+                        others.iter().position(|r| r.row.id == target).map(|index| others.swap_remove(index))
+                    } else {
+                        v.as_string().as_deref().and_then(outbox_from)
+                    };
+                    let Some(stored) = current else {
                         err_ok.set_if_empty((MISSING.into(), false));
                         let _ = t.abort();
+                        return;
+                    };
+                    if !stored.can_update(&u.state, &u.operation_json) {
+                        err_ok.set_if_empty((CLAIMED.into(), false));
+                        let _ = t.abort();
+                        return;
                     }
+                    if claim && !sending(&stored.row.state) && blocked(&stored.row, &others) {
+                        err_ok.set_if_empty((BLOCKED.into(), false));
+                        let _ = t.abort();
+                        return;
+                    }
+                    let mut row = stored.row;
+                    row.state = u.state;
+                    row.why = u.why;
+                    row.after_check = u.after_check;
+                    row.restored = u.restored;
+                    row.operation_json = u.operation_json;
+                    watch_req_or_abort(
+                        rows.put_with_key(&JsValue::from_str(&outbox_json(&row)), &k),
+                        &t,
+                        &err_ok,
+                        "IndexedDB outbox update failed",
+                    );
                 },
                 move |err| err_read.set_if_empty(err),
             );
@@ -444,7 +490,7 @@ pub(crate) fn handle(web: &Rc<RefCell<Web>>, op: OutboxOp, done: Option<Done>) {
                 web,
                 &tx,
                 track,
-                Written::Update { server, id, update },
+                move || Written::Update { server, id, update },
                 claim_server,
                 done,
             );
@@ -466,13 +512,13 @@ pub(crate) fn handle(web: &Rc<RefCell<Web>>, op: OutboxOp, done: Option<Done>) {
                     return fail_done(done, msg);
                 }
             }
-            settle(web, &tx, track, Written::Delete { server, id }, None, done);
+            settle(web, &tx, track, move || Written::Delete { server, id }, None, done);
         }
         OutboxOp::Read {
             server,
             adopt,
             done,
-        } => read(web, server, adopt, done),
+        } => read(web, server, adopt, done, None),
     }
 }
 
@@ -481,7 +527,7 @@ fn settle(
     web: &Rc<RefCell<Web>>,
     tx: &IdbTransaction,
     track: TxErrTrack,
-    written: Written,
+    written: impl FnOnce() -> Written + 'static,
     claim_server: Option<String>,
     done: Option<Done>,
 ) {
@@ -496,7 +542,11 @@ fn settle(
         match res {
             Ok(()) => {
                 crate::note_write(None);
+                let written = written();
                 super::cached(&mut lock_cache(&cache).outbox, &written);
+                if claim_server.is_some() && matches!(&written, Written::Put(row) if !sending(&row.state)) {
+                    return fail_done(done, BLOCKED);
+                }
                 if let Some(done) = done {
                     done(Ok(()));
                 }
@@ -513,7 +563,7 @@ fn settle(
     });
 }
 
-fn read(web: &Rc<RefCell<Web>>, server: String, adopt: Vec<String>, done: super::OutboxRead) {
+fn read(web: &Rc<RefCell<Web>>, server: String, adopt: Vec<String>, done: super::OutboxRead, abandoned: Option<HashSet<i64>>) {
     let Some(tx) = transaction(web, &["outbox"], IdbTransactionMode::Readwrite) else {
         return done(Err(StorageError("IndexedDB is unavailable".into())));
     };
@@ -527,52 +577,68 @@ fn read(web: &Rc<RefCell<Web>>, server: String, adopt: Vec<String>, done: super:
     };
     let found: Rc<RefCell<Vec<OutboxRow>>> = Rc::default();
     let into = found.clone();
+    let writers = Rc::new(RefCell::new(HashSet::new()));
+    let check = writers.clone();
+    let aliases = adopt.clone();
     let target = server.clone();
     let track = TxErrTrack::new();
     let (t, err_ok, err_read) = (tx.clone(), track.clone(), track.clone());
     wire_req(
         &req,
         move |all| {
-            let rows: Vec<StoredRow> = js_sys::Array::from(&all)
-                .iter()
-                .filter_map(|v| v.as_string())
-                .filter_map(|t| outbox_from(&t))
+            let rows: Vec<StoredRow> = stored_rows(&all)
+                .filter(|r| r.row.server == target || aliases.contains(&r.row.server))
                 .collect();
+            // Presence is asynchronous. Re-read under a fresh transaction after probing,
+            // so a new claim or a receipt that arrived meanwhile always wins.
+            if abandoned.is_none() {
+                let mut writers = check.borrow_mut();
+                writers.extend(rows.iter().filter_map(StoredRow::other_writer));
+                if !writers.is_empty() { return; }
+                // Exited writers may already have retired their last row.
+                lock::consume_exits(&target);
+            }
             let mut mine: HashSet<String> = rows
                 .iter()
                 .filter(|r| r.row.server == target)
                 .map(|r| r.row.id.clone())
                 .collect();
-            for StoredRow { mut row, writer } in rows {
-                if row.server != target && adopt.contains(&row.server) {
-                    let old_key = key(&row.server, &row.id);
-                    if mine.insert(row.id.clone()) {
-                        row.server.clone_from(&target);
-                        let res = store.put_with_key(
-                            &JsValue::from_str(&outbox_json(&row, writer)),
-                            &key(&target, &row.id),
-                        );
-                        if !watch_req_or_abort(
-                            res,
-                            &t,
-                            &err_ok,
-                            "IndexedDB outbox adopt write failed",
-                        ) {
-                            return;
-                        }
-                    }
+            // Reserve the whole queue in this transaction, before either tab can pump.
+            // Otherwise a tab losing the first row can send the second ahead of it.
+            for stored in rows {
+                // A surviving writer may have its own later prompt for this session.
+                // Recover the abandoned prefix even then. The claim checks the order.
+                if let Some(id) = stored.other_writer()
+                    && !abandoned.as_ref().is_some_and(|gone| gone.contains(&id)) {
+                    lock::watch(&target, id);
+                    continue;
+                }
+                let StoredRow { mut row, writer } = stored;
+                let adopt = row.server != target;
+                if adopt {
                     if !watch_req_or_abort(
-                        store.delete(&old_key),
+                        store.delete(&key(&row.server, &row.id)),
                         &t,
                         &err_ok,
                         "IndexedDB outbox adopt delete failed",
                     ) {
                         return;
                     }
+                    if !mine.insert(row.id.clone()) { continue; }
+                    row.server.clone_from(&target);
                 }
-                if row.server == target {
-                    into.borrow_mut().push(row);
+                if adopt || writer != Some(tab_writer()) {
+                    // Older tabs left no presence marker. Even Waiting may already
+                    // be committing a rewind or creating a worktree in that tab.
+                    let uncertain = writer.is_none() && row.state.eq_ignore_ascii_case("Waiting")
+                        && (row.operation_json == r#""Revert""# || row.operation_json.starts_with(r#"{"Worktree":"#));
+                    if sending(&row.state) || uncertain { row.state = "Unconfirmed".into(); }
+                    if !watch_req_or_abort(
+                        store.put_with_key(&JsValue::from_str(&outbox_json(&row)), &key(&target, &row.id)),
+                        &t, &err_ok, "IndexedDB outbox recovery failed",
+                    ) { return; }
                 }
+                into.borrow_mut().push(row);
             }
         },
         move |err| err_read.set_if_empty(err),
@@ -584,6 +650,10 @@ fn read(web: &Rc<RefCell<Web>>, server: String, adopt: Vec<String>, done: super:
                 crate::note_write(Some((msg.clone(), true)));
             }
             return done(Err(StorageError(msg)));
+        }
+        let owners = std::mem::take(&mut *writers.borrow_mut());
+        if !owners.is_empty() {
+            return lock::abandoned(&server.clone(), owners, Box::new(move |gone| read(&web, server, adopt, done, Some(gone))));
         }
         let mut rows = std::mem::take(&mut *found.borrow_mut());
         rows.sort_unstable_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));

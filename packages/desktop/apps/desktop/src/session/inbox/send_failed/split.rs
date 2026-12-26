@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use opencode_feature_inbox::queue::{Removed, machine};
 use opencode_feature_inbox::send_failed::outbox::{allocate_seq_between, record_first_after};
-use opencode_feature_inbox::send_failed::store::{self, next_seq};
+use opencode_feature_inbox::send_failed::store::next_seq;
 use opencode_feature_inbox::send_failed::{Phase, SendFailedHost, Sent, reason};
 use opencode_i18n::t;
 use opencode_kit::client::{Prompt, Write};
@@ -38,7 +38,7 @@ use crate::queue::split::lazy::{
 use crate::queue::split::{INBOX_SPLIT, ready_module};
 use crate::queue::{QUEUE_OPS, QueueHost};
 use crate::send_failed::ledger::{
-    CancelledEntry, FailedUnjournaled, InFlightPersist, RestoredContext, ServerOrigin,
+    CancelledEntry, FailedUnjournaled, RestoredContext, ServerOrigin,
     StaleJournaled, begin_persist, persist_state, remove_in_flight, settle_persist_err,
     settle_persist_ok, take_failed_in_flight,
 };
@@ -55,10 +55,9 @@ use crate::{App, Route, Source};
 
 struct PersistSpec { base: String, seq: i64, op: Operation, clear_documents: Vec<(String, u64)> }
 
-struct ReputRow { origin: ServerOrigin, base: String, seq: i64, sent: Sent, context: Vec<ContextFile>, op: Operation, why: String }
-
-fn start_persist(s: &mut App, origin: &ServerOrigin, snapshot: Sent, context: Vec<ContextFile>, spec: PersistSpec) -> (PersistHandle, Option<InFlightPersist>) {
-    let ledger = Arc::clone(&s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy.in_flight);
+fn start_persist(s: &mut App, origin: &ServerOrigin, snapshot: Sent, context: Vec<ContextFile>, spec: PersistSpec) -> PersistHandle {
+    let lazy = &s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT).lazy;
+    let (ledger, schedule) = (Arc::clone(&lazy.in_flight), lazy.schedule_poll.clone());
     let id_check = snapshot.id.clone();
     begin_persist(&ledger, origin, snapshot.clone(), context, spec.base.clone());
     let in_call = Arc::new(AtomicBool::new(true));
@@ -66,15 +65,16 @@ fn start_persist(s: &mut App, origin: &ServerOrigin, snapshot: Sent, context: Ve
     let (server_cb, id_cb) = (origin.server.clone(), id_check.clone());
     let deliver = Mutex::new(s.deliverer());
     let handle = persist_outbox_row(spec.base, spec.seq, snapshot, spec.op, spec.clear_documents, move |ok| {
-        if ok { settle_persist_ok(&ledger_cb, &server_cb, &id_cb); return; }
-        let exhausted = settle_persist_err(&ledger_cb, &server_cb, &id_cb);
-        if in_call_cb.load(Ordering::Acquire) || !exhausted { return; }
+        if ok { settle_persist_ok(&ledger_cb, &server_cb, &id_cb); }
+        let failed = !ok && settle_persist_err(&ledger_cb, &server_cb, &id_cb);
+        if in_call_cb.load(Ordering::Acquire) { return; }
+        if !failed { if let Some(wake) = schedule { wake(); } return; }
         let job: Apply = Box::new(move |app: &mut App, _tx: &mut Tx| { let _ = on_persist_failed(app, &server_cb, &id_cb); });
         match deliver.lock() { Ok(send) => send(job), Err(poisoned) => (poisoned.into_inner())(job) }
     });
     in_call.store(false, Ordering::Release);
-    let sync_exhausted = if handle.persist_failed.load(Ordering::Acquire) { take_failed_in_flight(&ledger, &origin.server, &id_check) } else { None };
-    (handle, sync_exhausted)
+    if handle.persist_failed.load(Ordering::Acquire) { let _ = take_failed_in_flight(&ledger, &origin.server, &id_check); }
+    handle
 }
 
 /// Recovers an unjournaled failure once all outstanding writes fail with zero prior commits.
@@ -216,8 +216,8 @@ fn record_cancelled(s: &mut App, sid: &str, id: &str) {
     delete_and_fence_cancelled(s, &server, base, sid, id);
 }
 
-fn place_pending_send(s: &mut App, server: &ServerKey, session: &str, new_id: &str, first: bool) -> (i64, Vec<ReputRow>) {
-    if !first { return (next_seq(), Vec::new()); }
+fn place_pending_send(s: &mut App, server: &ServerKey, session: &str, new_id: &str, first: bool) -> i64 {
+    if !first { return next_seq(); }
     let st = s.kernel.slots.get_or_default_mut_untracked(&INBOX_SPLIT);
     let mut sorted: Vec<(i64, usize)> = st.lazy.pending.iter().enumerate().filter_map(|(idx, a)| match a {
         PendingAction::Send(x) if same_peer_key(&x.origin.server, server) && { let (p, c, af) = persist_state(&st.lazy.in_flight, &x.origin.server, &x.sent.id); c || p > 0 || !af } => Some((x.seq, idx)),
@@ -229,31 +229,27 @@ fn place_pending_send(s: &mut App, server: &ServerKey, session: &str, new_id: &s
     });
     let at = sorted.iter().position(|&(_, idx)| matches!(&st.lazy.pending[idx], PendingAction::Send(x)
         if x.sent.session == session && x.admitted && x.sent.prompt.as_ref().and_then(|p| p.delivery) == Some(Delivery::Queue)));
-    let Some(at) = at else { return (next_seq(), Vec::new()) };
+    let Some(at) = at else { return next_seq() };
     let prev = at.checked_sub(1).map(|i| sorted[i].0);
     let (seq, bump) = allocate_seq_between(prev, sorted[at].0);
-    let mut dirty = Vec::new();
-    if bump {
-        for &(_, idx) in sorted[at..].iter().rev() {
-            if let PendingAction::Send(x) = &mut st.lazy.pending[idx] { x.seq = x.seq.saturating_add(1024); store::advance_seq_floor(x.seq); dirty.push(idx); }
-        }
-    }
+    let seq = if bump { sorted[at].0.saturating_sub(1) } else { seq };
     for &(_, idx) in &sorted {
         if let PendingAction::Send(x) = &mut st.lazy.pending[idx]
             && x.sent.session == session
             && record_first_after(&mut x.operation, x.seq, seq, new_id)
-            && !dirty.contains(&idx)
+            && let Some(base) = x.durable_base.clone()
+            && let Ok(operation_json) = serde_json::to_string(&x.operation)
         {
-            dirty.push(idx);
+            // The first put owns the draft and may still fail. Update only a row
+            // it committed, keeping the sequence assigned against other tabs.
+            let id = x.sent.id.clone();
+            let update = opencode_storage::OutboxUpdate {
+                state: "Waiting".into(), why: x.why.clone(), operation_json, ..Default::default()
+            };
+            crate::storage::with_storage(move |storage| storage.outbox().update(&base, &id, update, None));
         }
     }
-    let reput = dirty.into_iter().filter_map(|idx| match &st.lazy.pending[idx] {
-        PendingAction::Send(x) => x.durable_base.clone().map(|base| ReputRow {
-            origin: x.origin.clone(), base, seq: x.seq, sent: x.sent.clone(), context: x.context.clone(), op: x.operation.clone(), why: x.why.clone(),
-        }),
-        _ => None,
-    }).collect();
-    (seq, reput)
+    seq
 }
 
 pub(crate) fn open_outbox(s: &mut App) {
@@ -322,21 +318,7 @@ fn queue_send(s: &mut App, sent: Sent, write: Write, admitted: bool, first: bool
     let origin = ServerOrigin::capture(s);
     let offline = crate::reconnect::down(s) || !matches!(Tracked::untracked(&s.source), Source::Live { writes: Some(_), .. });
     let why = if offline { reason::WAITING_FOR_CONNECTION.to_owned() } else { String::new() };
-    let (seq, reput) = place_pending_send(s, &origin.server, &sent.session, &sent.id, admitted && first);
-    for row in reput {
-        let ReputRow { origin: row_origin, base, seq: rseq, sent: rsent, context: rctx, op, why: rwhy } = row;
-        let row_id = rsent.id.clone();
-        let mut snap = rsent;
-        snap.phase = Phase::Waiting { why: rwhy };
-        let (handle, sync_exhausted) = start_persist(s, &row_origin, snap, rctx, PersistSpec { base, seq: rseq, op, clear_documents: Vec::new() });
-        if let Some(failed) = sync_exhausted {
-            recover_unjournaled_failure(s, failed.origin, failed.sent, failed.context);
-        } else if let Some(st) = s.kernel.slots.try_get_mut_untracked(&INBOX_SPLIT)
-            && let Some(PendingAction::Send(x)) = st.lazy.pending.iter_mut().find(|a| matches!(a, PendingAction::Send(x) if same_peer_key(&x.origin.server, &row_origin.server) && x.sent.id == row_id))
-        {
-            x.persist_failed = handle.persist_failed;
-        }
-    }
+    let seq = place_pending_send(s, &origin.server, &sent.session, &sent.id, admitted && first);
     let mut placeholder = sent.clone();
     placeholder.phase = Phase::Waiting { why: why.clone() };
     let base = if s.persists() { SendFailedHost::outbox_server(s) } else { None };
@@ -351,7 +333,7 @@ fn queue_send(s: &mut App, sent: Sent, write: Write, admitted: bool, first: bool
         } else {
             Vec::new()
         };
-        let (handle, _) = start_persist(s, &origin, placeholder.clone(), Vec::new(), PersistSpec { base, seq, op: operation.clone(), clear_documents });
+        let handle = start_persist(s, &origin, placeholder.clone(), Vec::new(), PersistSpec { base, seq, op: operation.clone(), clear_documents });
         if handle.persist_failed.load(Ordering::Acquire) {
             request_load(s, true, true, None);
             crate::status_toast::fail(s, t!("prompt.toast.promptSendFailed.title").to_owned(), t!("rune.sendFailed.reason.couldNotSave").to_owned());
@@ -764,7 +746,7 @@ pub(crate) fn fail_pending_stale(s: &mut App, pending: VecDeque<PendingAction>) 
             if needs_put && s.persists() && let Some(base) = SendFailedHost::outbox_server(s) {
                 let mut snap = sent.clone();
                 snap.phase = Phase::Waiting { why };
-                let (handle, _) = start_persist(s, &origin, snap, context.clone(), PersistSpec { base, seq, op: operation, clear_documents: Vec::new() });
+                let handle = start_persist(s, &origin, snap, context.clone(), PersistSpec { base, seq, op: operation, clear_documents: Vec::new() });
                 let (p2, c2, _) = persist_state(&ledger, &origin.server, &sent.id);
                 if !handle.persist_failed.load(Ordering::Acquire) || c2 || p2 > 0 {
                     is_durable = true;
