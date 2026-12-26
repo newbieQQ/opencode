@@ -53,7 +53,8 @@ impl FirstClaim {
     /// original ID still exists on the server for recovery to find.
     pub(crate) async fn ready(&self) -> Result<(), String> {
         std::future::poll_fn(|cx| {
-            match &mut *self.save.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            let mut save = self.save.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match &mut *save {
                 Save::Pending(waker) => {
                     *waker = Some(cx.waker().clone());
                     Poll::Pending
