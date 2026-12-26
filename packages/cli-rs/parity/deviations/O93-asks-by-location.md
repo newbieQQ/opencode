@@ -11,8 +11,9 @@ ancestors of a session that asks for permission or creates a form.
 connection, for what was asked between a read and the first event stream.
 
 - A connection uses the permission list directly. After a user interruption the store refreshes the affected
-  location's permission list and discards a read that started before the interruption. F.7 records the different
-  request paths for `server.connected@empty` and `session.execution.interrupted@loaded` while comparing all state.
+  location's permission list and discards a read that started before the interruption. If neither the event nor
+  the store can place the session, only permission lists already in flight need refreshing. F.7 checks the exact
+  request substitutions for `server.connected@empty` and `session.execution.interrupted@loaded` and all state.
 - TS finds out about a child deleted while the connection was down when its permission read fails. Rust reads the info of
   a known child that the list of children lacks.
 

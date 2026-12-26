@@ -66,6 +66,21 @@ impl State {
     ) {
         let owner = event.data.session_id.as_str();
         let pending = self.permissions.of(owner).next();
+        // A terminal event can precede the child's info. Any outstanding location list
+        // could include it. Leave completed lists and unrelated reads alone.
+        if pending.is_none() && event.location.is_none() && self.session(owner).is_none() {
+            let mut loading = Vec::new();
+            for (key, read) in &mut self.reads {
+                if let ReadKey::Permissions(at) = key
+                    && matches!(read, ReadState::Loading { .. })
+                {
+                    read.forget();
+                    loading.push(*at);
+                }
+            }
+            effects.extend(loading.into_iter().map(|at| Effect::Permissions(self.read_location(at))));
+            return;
+        }
         let location =
             pending.map(|item| item.location.clone()).unwrap_or_else(|| self.asked_at(event.location.as_ref(), owner));
         let read = self.location_key(&location).and_then(|at| self.reads.get_mut(&ReadKey::Permissions(at)));

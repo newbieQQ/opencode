@@ -578,9 +578,10 @@ fn held(path: &'static str) -> (Data, Slot<Value>) {
 /// nor the replacement read can overwrite a request arriving after the interruption.
 #[tokio::test(flavor = "local")]
 async fn interrupted_permission_refresh_ignores_the_old_read_and_keeps_new_requests() {
-    let project = Location::new("/project");
     let ask = |id: &str| json!({ "id": id, "sessionID": "ses_p", "action": "bash", "resources": [] });
-    for pending in [false, true] {
+    // An interruption can arrive before the child session is loaded, without a location.
+    for (directory, pending) in [("/project", false), ("/project", true), ("/other", false)] {
+        let project = Location::new(directory);
         let first = Slot::<Value>::default();
         let second = Slot::<Value>::default();
         let replies = [first.clone(), second.clone()];
@@ -592,13 +593,20 @@ async fn interrupted_permission_refresh_ignores_the_old_read_and_keeps_new_reque
                 log.push(req.path.clone());
                 let reply = (req.path == path).then(|| replies[reads(&log, path) - 1].clone());
                 async move {
-                    let Some(reply) = reply else { return ok(json!({ "data": session("ses_p", None, 0.0) })) };
-                    ok(json!({ "location": { "directory": "/project" }, "data": reply.wait().await }))
+                    let Some(reply) = reply else {
+                        let mut info = session("ses_p", None, 0.0);
+                        info["location"]["directory"] = directory.into();
+                        return ok(json!({ "data": info }));
+                    };
+                    assert_eq!(req.param("location[directory]"), Some(directory));
+                    ok(json!({ "location": { "directory": directory }, "data": reply.wait().await }))
                 }
             }),
             Options::default(),
         );
-        data.session_sync(&id("ses_p"), false).await.unwrap();
+        if directory == "/project" {
+            data.session_sync(&id("ses_p"), false).await.unwrap();
+        }
         let before = data.permission_sync(&project);
         wait(|| reads(&paths, path) == 1).await;
         if pending {
@@ -609,7 +617,12 @@ async fn interrupted_permission_refresh_ignores_the_old_read_and_keeps_new_reque
         emit(&data, durable("session.execution.interrupted", "evt_stop", json!({"sessionID":"ses_p","reason":"user"})));
         wait(|| reads(&paths, path) == 2).await;
         let after = data.permission_sync(&project);
-        emit(&data, json!({"id":"evt_ask","created":2,"type":"permission.asked","data":ask("per_new")}));
+        emit(
+            &data,
+            json!({
+                "id":"evt_ask","created":2,"type":"permission.asked","location":{"directory":directory},"data":ask("per_new")
+            }),
+        );
         second.resolve(json!([]));
         after.await.unwrap();
         if !pending {
