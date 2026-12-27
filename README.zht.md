@@ -1,13 +1,13 @@
 <p align="center">
-  <a href="https://opencode.ai">
+  <a href="https://github.com/newbieQQ/opencode">
     <picture>
-      <source srcset=".github/assets/logo-ornate-dark.svg" media="(prefers-color-scheme: dark)">
-      <source srcset=".github/assets/logo-ornate-light.svg" media="(prefers-color-scheme: light)">
-      <img src=".github/assets/logo-ornate-light.svg" alt="OpenCode logo">
+      <source srcset=".github/assets/myoc-logo-dark.svg" media="(prefers-color-scheme: dark)">
+      <source srcset=".github/assets/myoc-logo-light.svg" media="(prefers-color-scheme: light)">
+      <img src=".github/assets/myoc-logo-light.svg" alt="MYOC">
     </picture>
   </a>
 </p>
-<p align="center">開源的 AI Coding Agent。</p>
+<p align="center">MYOC 是基於 OpenCode 的開源 AI 程式設計助手。</p>
 <p align="center">
   <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
   <a href="https://www.npmjs.com/package/@opencode/cli"><img alt="npm" src="https://img.shields.io/npm/v/@opencode/cli?style=flat-square" /></a>
@@ -43,7 +43,11 @@
 
 ---
 
-### 安裝
+### 執行 MYOC 桌面版
+
+依照[原始碼執行指南](packages/desktop/README.md#run-from-source)啟動 MYOC。在「設定 → 外掛程式管理」中選擇「浮岛模式 · Islands」即可使用專案側邊欄和頂部分頁。新建工作階段時，MYOC 標誌下方的熱圖會彙整目前伺服器上所有專案每天的模型呼叫次數。將游標移到日期上可查看次數和統計時區。
+
+### 安裝上游 OpenCode CLI
 
 ```bash
 # 直接安裝 (YOLO)
@@ -62,7 +66,7 @@ nix run github:anomalyco/opencode  # Nix
 > [!TIP]
 > 安裝前請先移除 0.1.x 以前的舊版本。
 
-### 桌面應用程式 (BETA)
+### 下載上游 OpenCode 桌面版 (BETA)
 
 OpenCode 也提供桌面版應用程式。您可以從 [opencode.ai/download](https://opencode.ai/download) 下載。
 
@@ -84,7 +88,7 @@ brew install --cask opencode-desktop
 
 ### Agents
 
-OpenCode 內建了兩種 Agent，您可以使用 `Tab` 鍵快速切換。
+MYOC 內建了兩種 Agent，您可以使用 `Tab` 鍵快速切換。
 
 - **build** - 預設模式，具備完整權限的 Agent，適用於開發工作。
 - **plan** - 唯讀模式，適用於程式碼分析與探索。
@@ -92,17 +96,17 @@ OpenCode 內建了兩種 Agent，您可以使用 `Tab` 鍵快速切換。
   - 執行 bash 指令前會詢問權限。
   - 非常適合用來探索陌生的程式碼庫或規劃變更。
 
-此外，OpenCode 還包含一個 **general** 子 Agent，用於處理複雜搜尋與多步驟任務。此 Agent 供系統內部使用，亦可透過在訊息中輸入 `@general` 來呼叫。
+此外，MYOC 還包含一個 **general** 子 Agent，用於處理複雜搜尋與多步驟任務。此 Agent 供系統內部使用，亦可透過在訊息中輸入 `@general` 來呼叫。
 
 了解更多關於 [Agents](https://opencode.ai/docs/agents) 的資訊。
 
 ### 線上文件
 
-關於如何設定 OpenCode 的詳細資訊，請參閱我們的 [**官方文件**](https://opencode.ai/docs)。
+請參閱 [MYOC 桌面外掛程式開發指南](packages/desktop/crates/opencode-plugin-spec/docs/writing-a-plugin.md#navigation-layouts)和[上游 OpenCode 設定文件](https://opencode.ai/docs)。
 
 ### 參與貢獻
 
-如果您有興趣參與 OpenCode 的開發，請在提交 Pull Request 前先閱讀我們的 [貢獻指南 (Contributing Docs)](./CONTRIBUTING.md)。
+如果您有興趣參與 MYOC 的開發，請在提交 Pull Request 前先閱讀[貢獻指南](./CONTRIBUTING.md)。
 
 ### 基於 OpenCode 進行開發
 

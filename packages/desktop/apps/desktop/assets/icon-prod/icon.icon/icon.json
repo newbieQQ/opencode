@@ -1,10 +1,10 @@
 {
   "groups": [
     {
-      "name": "OpenCode",
+      "name": "MYOC",
       "layers": [
         {
-          "name": "OpenCode",
+          "name": "MYOC",
           "image-name": "icon.png",
           "glass": false
         }

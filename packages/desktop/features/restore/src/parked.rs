@@ -641,7 +641,8 @@ pub(crate) fn put_composer_draft(host: &mut dyn RestoreHost, key: Option<&str>) 
     }
 }
 
-fn has_staged_for_draft(host: &dyn RestoreHost, key: &str) -> bool {
+/// Includes attachments whose uploads or inline reads completed while another tab was shown.
+pub fn has_staged_for_draft(host: &dyn RestoreHost, key: &str) -> bool {
     if key.starts_with("draft_") {
         has_staged_any_server(host.window_id(), key)
     } else {

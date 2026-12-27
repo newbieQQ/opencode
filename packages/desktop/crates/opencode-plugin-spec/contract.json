@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.23",
+  "contract": "1.24",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -138,6 +138,13 @@
       { "value": "window", "doc": "Window." },
       { "value": "help", "doc": "Help." }
     ] },
+    { "name": "RailAction", "rust": true, "doc": "A native action a navigation plugin can place in its leading rail, in display order.", "values": [
+      { "value": "home", "since": "1.24", "doc": "Open Home." },
+      { "value": "search", "since": "1.24", "doc": "Search sessions." },
+      { "value": "automations", "since": "1.24", "doc": "Show automations." },
+      { "value": "spacer", "since": "1.24", "doc": "Push the following actions to the bottom." },
+      { "value": "settings", "since": "1.24", "doc": "Open Settings." }
+    ] },
     { "name": "SlotName", "rust": true, "doc": "A fixed place in the app's shell that a slot fills.", "values": [
       { "value": "window.bottom", "doc": "A full-width strip under the window content, above toasts. Receives `{ server?, directory?, sessionId?, width?, height? }`." },
       { "value": "window.right", "since": "1.17", "doc": "A full-height column at the logical trailing edge of the window content (left edge in RTL), clear of native titlebar/caption chrome and above window.bottom. Receives `{ server?, directory?, sessionId?, width?, height? }`." },
@@ -148,6 +155,7 @@
       { "value": "session.panel.new.list", "doc": "Below the launchers of the side panel's New tab view, before Recently closed." },
       { "value": "home.main", "since": "1.14", "doc": "Rendered in the Home view above the session list. Receives `{ server?, directory? }`." },
       { "value": "new-session.composer.after", "since": "1.14", "doc": "Rendered directly below the new-session (draft) composer. Receives `{ server?, directory? }`." },
+      { "value": "new-session.header", "since": "1.24", "doc": "Below the new-session wordmark, above the composer. Receives the active server, directory, available width, panel height and current minute. Navigation providers contribute here only while selected." },
       { "value": "session.message.footer", "since": "1.14", "doc": "Rendered beneath each assistant turn in the session timeline. Receives `{ sessionId, messageId, model?, provider?, inputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheWriteTokens, cost, steps, completed }`." },
       { "value": "session.message.menu", "since": "1.14", "doc": "Custom rows appended to a timeline message's action and context menu. Receives `{ sessionId, messageId, role, text }`." },
       { "value": "sidebar.section", "since": "1.14", "doc": "Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`." },
@@ -2399,8 +2407,9 @@
       { "name": "compact", "type": "boolean?", "doc": "`session.header`: the title needs the room, so draw the compact form." },
       { "name": "shown", "type": "boolean?", "doc": "`session.location.menu`: the menu is open." },
       { "name": "pane", "type": "string?", "doc": "New tab slots: the pane (`side`, `split`, or `bottom`)." },
-      { "name": "width", "type": "number?", "doc": "New tab, `window.bottom`, and `window.right` slots: the available width in points." },
-      { "name": "height", "type": "number?", "since": "1.17", "doc": "`window.bottom` and `window.right` slots: the available height in points." },
+      { "name": "width", "type": "number?", "doc": "New tab, window edge and `new-session.header` slots receive available width in points." },
+      { "name": "height", "type": "number?", "since": "1.17", "doc": "Window edge and `new-session.header` slots receive the panel height in points." },
+      { "name": "minute", "type": "integer?", "since": "1.24", "doc": "`new-session.header` receives Unix milliseconds rounded down to the current minute." },
       { "name": "focusToken", "type": "integer?", "doc": "New tab slots: incremented when the user explicitly asked for this New tab, so its first field takes focus once." },
       { "name": "server", "type": "string?", "since": "1.14", "doc": "Home, draft, sidebar, and overlay slots: the active server key." },
       { "name": "messageId", "type": "string?", "since": "1.14", "doc": "`session.message.footer` and `session.message.menu`: the message id." },
@@ -3560,6 +3569,13 @@
       { "name": "authors", "type": "string[]", "doc": "Its authors." },
       { "name": "homepage", "type": "string", "format": "uri", "doc": "Its homepage." },
       { "name": "license", "type": "string", "doc": "An SPDX license expression." },
+      { "name": "navigation", "type": "table", "doc": "Optional desktop navigation layout, selected in Settings > Plugins. Available since 1.24. Disabling the provider restores the built-in layout.", "fields": [
+        { "name": "project_sidebar", "type": "boolean", "doc": "Combine horizontal tabs with a compact project tree grouped by folder." },
+        { "name": "rail", "type": "enum[]", "enum": "RailAction", "doc": "Move navigation actions into a leading rail in this order." },
+        { "name": "tab_min_width", "type": "integer", "doc": "Minimum width of ordinary horizontal tabs in points, clamped to 28–224 before scrolling." },
+        { "name": "panel_tools", "type": "string[]", "doc": "Order available side panel tools by plugin.action. Remaining tools follow in provider order. Omit for the default launcher." },
+        { "name": "composer_usage", "type": "boolean", "doc": "Place the context usage indicator in the composer toolbar." }
+      ] },
       { "name": "stores", "type": "table[]", "doc": "The stores it uses, by name and scope. Every store of a plugin is in memory before its setup runs, declared or not; the list documents them.", "fields": [
         { "name": "name", "type": "string", "required": true, "doc": "The name passed to `Store.Value` or `Store.SessionValue`." },
         { "name": "scope", "type": "enum", "enum": "StoreScope", "default": "global", "doc": "One value for the app, or one per session." }

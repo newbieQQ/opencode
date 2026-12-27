@@ -18,15 +18,30 @@ const fn wordmark_entry(x: u8, y: u8, w: u8, h: u8, counter: bool) -> [u8; 4] {
 /// Shared 40-rect `234×42` OpenCode wordmark in `[x, y, w, h | counter_bit]` layout (`160 B`),
 /// pinned in `.rodata` for the `wasm32` draft wordmark and `connect_screen` (which lives in the
 /// lazy `connect_servers` split chunk).
-pub(crate) static WORDMARK_RECTS: [[u8; 4]; 40] = [
-    wordmark_entry(0, 6, 24, 6, false), wordmark_entry(0, 12, 6, 24, false), wordmark_entry(18, 12, 6, 24, false), wordmark_entry(6, 30, 12, 6, false), wordmark_entry(6, 18, 12, 12, true),
-    wordmark_entry(30, 6, 24, 6, false), wordmark_entry(30, 12, 6, 30, false), wordmark_entry(48, 12, 6, 24, false), wordmark_entry(36, 30, 12, 6, false), wordmark_entry(36, 18, 12, 12, true),
-    wordmark_entry(60, 6, 24, 6, false), wordmark_entry(60, 12, 6, 24, false), wordmark_entry(78, 12, 6, 12, false), wordmark_entry(66, 18, 12, 6, false), wordmark_entry(66, 30, 18, 6, false), wordmark_entry(66, 24, 18, 6, true),
-    wordmark_entry(90, 6, 18, 6, false), wordmark_entry(90, 12, 6, 24, false), wordmark_entry(108, 12, 6, 24, false), wordmark_entry(96, 18, 12, 18, true),
-    wordmark_entry(120, 6, 24, 6, false), wordmark_entry(120, 12, 6, 18, false), wordmark_entry(120, 30, 24, 6, false), wordmark_entry(126, 18, 18, 12, true),
-    wordmark_entry(150, 6, 24, 6, false), wordmark_entry(150, 12, 6, 24, false), wordmark_entry(168, 12, 6, 24, false), wordmark_entry(156, 30, 12, 6, false), wordmark_entry(156, 18, 12, 12, true),
-    wordmark_entry(180, 6, 18, 6, false), wordmark_entry(198, 0, 6, 36, false), wordmark_entry(180, 12, 6, 24, false), wordmark_entry(186, 30, 12, 6, false), wordmark_entry(186, 18, 12, 12, true),
-    wordmark_entry(210, 6, 24, 6, false), wordmark_entry(210, 12, 6, 24, false), wordmark_entry(228, 12, 6, 12, false), wordmark_entry(216, 18, 12, 6, false), wordmark_entry(216, 30, 18, 6, false), wordmark_entry(216, 24, 18, 6, true),
+pub(crate) static WORDMARK_RECTS: [[u8; 4]; 67] = [
+    wordmark_entry(14, 6, 9, 1, false), wordmark_entry(14, 7, 10, 1, false), wordmark_entry(14, 8, 11, 1, false),
+    wordmark_entry(14, 9, 12, 1, false), wordmark_entry(14, 10, 13, 1, false), wordmark_entry(14, 11, 14, 2, false),
+    wordmark_entry(14, 13, 15, 1, false), wordmark_entry(14, 14, 16, 1, false), wordmark_entry(14, 15, 17, 1, false),
+    wordmark_entry(14, 16, 18, 1, false), wordmark_entry(14, 17, 7, 19, false), wordmark_entry(21, 17, 22, 1, false),
+    wordmark_entry(22, 18, 20, 1, false), wordmark_entry(23, 19, 18, 1, false), wordmark_entry(24, 20, 16, 1, false),
+    wordmark_entry(25, 21, 14, 1, false), wordmark_entry(26, 22, 12, 2, false), wordmark_entry(27, 24, 10, 1, false),
+    wordmark_entry(28, 25, 8, 1, false), wordmark_entry(29, 26, 6, 1, false), wordmark_entry(30, 27, 4, 1, false),
+    wordmark_entry(31, 28, 2, 1, false), wordmark_entry(32, 16, 18, 1, false), wordmark_entry(33, 15, 17, 1, false),
+    wordmark_entry(34, 14, 16, 1, false), wordmark_entry(35, 13, 15, 1, false), wordmark_entry(36, 11, 14, 2, false),
+    wordmark_entry(37, 10, 13, 1, false), wordmark_entry(38, 9, 12, 1, false), wordmark_entry(39, 8, 11, 1, false),
+    wordmark_entry(40, 7, 10, 1, false), wordmark_entry(41, 6, 9, 1, false), wordmark_entry(43, 17, 7, 19, false),
+    wordmark_entry(75, 6, 8, 1, false), wordmark_entry(76, 7, 8, 1, false), wordmark_entry(77, 8, 8, 1, false),
+    wordmark_entry(77, 9, 9, 1, false), wordmark_entry(78, 10, 8, 1, false), wordmark_entry(79, 11, 8, 1, false),
+    wordmark_entry(80, 12, 8, 2, false), wordmark_entry(81, 14, 8, 1, false), wordmark_entry(82, 15, 8, 1, false),
+    wordmark_entry(82, 16, 9, 1, false), wordmark_entry(83, 17, 16, 1, false), wordmark_entry(84, 18, 14, 1, false),
+    wordmark_entry(85, 19, 12, 2, false), wordmark_entry(86, 21, 10, 1, false), wordmark_entry(87, 22, 8, 14, false),
+    wordmark_entry(91, 16, 9, 1, false), wordmark_entry(92, 15, 8, 1, false), wordmark_entry(93, 14, 8, 1, false),
+    wordmark_entry(94, 12, 8, 2, false), wordmark_entry(95, 11, 8, 1, false), wordmark_entry(96, 9, 9, 1, false),
+    wordmark_entry(96, 10, 8, 1, false), wordmark_entry(97, 8, 8, 1, false), wordmark_entry(98, 7, 8, 1, false),
+    wordmark_entry(99, 6, 8, 1, false), wordmark_entry(140, 6, 24, 6, false), wordmark_entry(140, 12, 6, 24, false),
+    wordmark_entry(158, 12, 6, 24, false), wordmark_entry(146, 30, 12, 6, false), wordmark_entry(146, 18, 12, 12, true),
+    wordmark_entry(196, 6, 24, 6, false), wordmark_entry(196, 12, 6, 24, false), wordmark_entry(196, 30, 24, 6, false),
+    wordmark_entry(202, 18, 18, 12, true),
 ];
 
 /// Unpacks one [`WORDMARK_RECTS`] entry into `(x, y, w, h, counter)` in `234×42` units.
@@ -168,10 +183,9 @@ mod web {
 
         fn letter_colors(p: &Pal) -> (rune::Color, rune::Color) {
             let hex = |h: &str| rune::color::hex(h).unwrap_or(rune::Color::BLACK);
-            match (p.theme, p.dark) {
-                (0, true) => (hex("#7e7e7e"), hex("#343434")),
-                (0, false) => (hex("#8f8f8f"), hex("#8f8f8f").alpha(0.3)),
-                (_, _) => (p.standard.icon, p.standard.icon.alpha(0.3)),
+            match p.dark {
+                true => (hex("#60A5FA"), hex("#93C5FD")),
+                false => (hex("#2563EB"), hex("#172554")),
             }
         }
     }

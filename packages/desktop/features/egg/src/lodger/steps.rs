@@ -50,7 +50,7 @@ impl Lodger {
         c.pin_rot = (c.x - REST[0]) * 2.5;
         c.pin_scale = 1.0 + stress * 0.35;
         let (x, y) = (c.x, c.y);
-        let p = &mut self.poses[7];
+        let p = &mut self.poses[3];
         p.x = (x - REST[0]) * 0.12;
         p.y = (y - REST[1]) * 0.12;
         p.sx = 1.0 + stress * 0.05;
@@ -143,8 +143,9 @@ impl Lodger {
         c.eyes = 1.0;
         c.notch = if t < 1.35 { 1.0 } else { 0.0 };
         c.pin_opacity = if t < 1.35 { 1.0 } else { 0.0 };
+        let last_i = self.poses.len() - 1;
         for (i, p) in self.poses.iter_mut().enumerate() {
-            let start = (7 - i) as f64 * 0.08;
+            let start = (last_i - i) as f64 * 0.08;
             p.opacity = 1.0 - seg(t, start, start + 0.28);
             p.x = 0.0;
             p.y = 0.0;
@@ -296,8 +297,9 @@ impl Lodger {
             s.send(Event::Settled { phase: Phase::Pack });
             return self.rest_hidden();
         }
+        let denom = (self.poses.len() - 1).max(1) as f64;
         for (i, p) in self.poses.iter_mut().enumerate() {
-            let start = 0.32 + (i as f64 / 7.0) * 0.48;
+            let start = 0.32 + (i as f64 / denom) * 0.48;
             p.opacity = seg(t, start, start + 0.32);
             p.x = 0.0;
             p.y = 0.0;

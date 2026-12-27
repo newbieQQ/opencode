@@ -16,7 +16,7 @@
   "remote.error": "تعذّر تحديث الوصول عن بُعد. حاول مرة أخرى.",
   "remote.title": "الوصول عن بُعد",
   "retry": "إعادة المحاولة",
-  "screenActive.description": "منع شاشة هذا الكمبيوتر من الدخول في وضع السكون أثناء تشغيل OpenCode.",
+  "screenActive.description": "منع شاشة هذا الكمبيوتر من الدخول في وضع السكون أثناء تشغيل MYOC.",
   "screenActive.error": "تعذّر تحديث إعداد نشاط الشاشة. حاول مرة أخرى.",
   "screenActive.title": "إبقاء الشاشة نشطة",
   "setup.description": "قد يستغرق ذلك دقيقة.",

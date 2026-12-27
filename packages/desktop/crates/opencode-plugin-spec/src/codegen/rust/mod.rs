@@ -525,7 +525,7 @@ fn manifest(c: &Contract) -> Result<String, String> {
     o.blank();
     o.line("use super::*;");
     manifest_struct(&mut o, c, "Manifest", &c.manifest.doc, &c.manifest.fields)?;
-    for f in c.manifest.fields.iter().filter(|f| f.ty == "table[]") {
+    for f in c.manifest.fields.iter().filter(|f| matches!(f.ty.as_str(), "table[]" | "table")) {
         manifest_struct(&mut o, c, &manifest_table(&f.name), &f.doc, &f.fields)?;
     }
     Ok(o.finish())
@@ -542,6 +542,9 @@ fn manifest_struct(o: &mut Out, c: &Contract, name: &str, doc: &str, fields: &[s
         let ty = match (f.ty.as_str(), &f.enum_name) {
             ("string", _) => "String".to_owned(),
             ("string[]", _) => "Vec<String>".to_owned(),
+            ("boolean", _) => "bool".to_owned(),
+            ("integer", _) => "i64".to_owned(),
+            ("table", _) => format!("Box<{}>", manifest_table(&f.name)),
             ("enum", Some(e)) => e.clone(),
             ("enum[]", Some(e)) => format!("Vec<{e}>"),
             ("table[]", _) => format!("Vec<{}>", manifest_table(&f.name)),

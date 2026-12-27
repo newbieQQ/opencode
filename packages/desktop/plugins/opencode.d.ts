@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.23: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.24: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -99,8 +99,11 @@ type MenuName = "session.panel" | "server.add" | "server.row" | "session.message
 /** A submenu of the app menu bar. */
 type MenubarMenu = "app" | "file" | "edit" | "view" | "go" | "window" | "help";
 
+/** A native action a navigation plugin can place in its leading rail, in display order. */
+type RailAction = "home" | "search" | "automations" | "spacer" | "settings";
+
 /** A fixed place in the app's shell that a slot fills. */
-type SlotName = "window.bottom" | "window.right" | "session.header" | "session.location.menu" | "session.panel.end" | "session.panel.new" | "session.panel.new.list" | "home.main" | "new-session.composer.after" | "session.message.footer" | "session.message.menu" | "sidebar.section" | "sidebar.header" | "sidebar.footer" | "window.overlay" | "window.top" | "composer.before" | "composer.toolbar" | "titlebar.end";
+type SlotName = "window.bottom" | "window.right" | "session.header" | "session.location.menu" | "session.panel.end" | "session.panel.new" | "session.panel.new.list" | "home.main" | "new-session.composer.after" | "new-session.header" | "session.message.footer" | "session.message.menu" | "sidebar.section" | "sidebar.header" | "sidebar.footer" | "window.overlay" | "window.top" | "composer.before" | "composer.toolbar" | "titlebar.end";
 
 /** A host settings page a settings page can add a section to. */
 type HostSettingsPage = "general" | "servers";
@@ -10226,13 +10229,18 @@ interface SlotProps {
     shown?: boolean;
     /** New tab slots: the pane (`side`, `split`, or `bottom`). */
     pane?: string;
-    /** New tab, `window.bottom`, and `window.right` slots: the available width in points. */
+    /** New tab, window edge and `new-session.header` slots receive available width in points. */
     width?: number;
     /**
-     * `window.bottom` and `window.right` slots: the available height in points.
+     * Window edge and `new-session.header` slots receive the panel height in points.
      * @since 1.17
      */
     height?: number;
+    /**
+     * `new-session.header` receives Unix milliseconds rounded down to the current minute.
+     * @since 1.24
+     */
+    minute?: number;
     /** New tab slots: incremented when the user explicitly asked for this New tab, so its first field takes focus once. */
     focusToken?: number;
     /**
@@ -10322,6 +10330,7 @@ interface HomeSlotProps { server?: string; directory?: string; }
 interface DraftSlotProps { server?: string; directory?: string; }
 interface MessageFooterSlotProps { sessionId: string; messageId: string; model?: string; provider?: string; inputTokens: number; outputTokens: number; reasoningTokens: number; cacheReadTokens: number; cacheWriteTokens: number; cost: number; steps: number; completed: boolean; }
 interface MessageMenuSlotProps { sessionId: string; messageId: string; role: string; text: string; }
+interface DraftHeaderSlotProps { server?: string; directory?: string; width: number; height: number; minute: number; }
 interface SidebarSlotProps { server?: string; directory?: string; }
 interface ComposerBeforeSlotProps { server?: string; directory?: string; sessionId?: string; draft: boolean; }
 interface ComposerToolbarSlotProps { server?: string; directory?: string; sessionId?: string; compact: boolean; }
@@ -10337,6 +10346,7 @@ interface SlotPropsMap {
     "session.panel.new.list": SessionPanelNewSlotProps;
     "home.main": HomeSlotProps;
     "new-session.composer.after": DraftSlotProps;
+    "new-session.header": DraftHeaderSlotProps;
     "session.message.footer": MessageFooterSlotProps;
     "session.message.menu": MessageMenuSlotProps;
     "sidebar.section": SidebarSlotProps;

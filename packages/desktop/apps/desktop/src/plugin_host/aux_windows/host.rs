@@ -512,7 +512,7 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
         generation,
     } = params;
     let initial_title: &'static str = if title.is_empty() {
-        "OpenCode"
+        crate::launch::window_title()
     } else {
         crate::plugin_host::icons::intern(&title)
     };

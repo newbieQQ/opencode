@@ -1,4 +1,4 @@
-//! Navigation settings (Tabs, Sidebar or Islands)
+//! Built-in navigation preferences and the active desktop layout contribution.
 //! (`packages/app/src/shell/navigation/{contract,seed}.ts`, `settings/model.tsx`, `opencode#67793`).
 
 use serde_json::{Value, json};
@@ -10,8 +10,24 @@ named_enum! {
     NavMode {
         Tabs => "tabs", "navigation.setting.mode.tabs",
         Sessions => "sessions", "rune.navigation.mode.sidebar",
-        Islands => "islands", "rune.navigation.mode.islands",
-    } default Islands
+    } default Tabs
+}
+
+/// The choice persists even if the plugin is unavailable in this window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Provider {
+    #[default]
+    Automatic,
+    Native,
+    Plugin(Box<str>),
+}
+
+/// Resolved from the local plugin lifecycle. Never written to settings.v3.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    pub id: Box<str>,
+    pub title: Box<str>,
+    pub spec: opencode_plugin_spec::ManifestNavigation,
 }
 
 named_enum! {
@@ -116,9 +132,11 @@ pub fn toggle_row_action(list: &[RowAction], action: RowAction, on: bool) -> Vec
 }
 
 /// Persisted under `settings.v3` -> `navigation` (`NavigationSettings`, `model.ts:81-109`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NavigationSettings {
     pub mode: NavMode,
+    pub provider: Provider,
+    pub layout: Option<std::sync::Arc<Layout>>,
     /// Only read in Sidebar mode; Tabs are always at the top.
     pub sidebar_sort: SidebarSort,
     pub project_sort: ProjectSort,
@@ -143,11 +161,13 @@ pub struct NavigationSettings {
     pub running_at_bottom: bool,
 }
 
-/// Islands shows top tabs and a project tree without overwriting the Sidebar preferences.
+/// A layout can combine top tabs and a project tree without overwriting Sidebar preferences.
 impl Default for NavigationSettings {
     fn default() -> Self {
         Self {
             mode: NavMode::default(),
+            provider: Provider::Automatic,
+            layout: None,
             sidebar_sort: SidebarSort::Recent,
             project_sort: ProjectSort::Manual,
             group_by: GroupBy::None,
@@ -168,22 +188,44 @@ impl Default for NavigationSettings {
 }
 
 impl NavigationSettings {
-    pub fn islands(&self) -> bool {
-        self.mode == NavMode::Islands
+    pub fn select_native(&mut self, mode: NavMode) {
+        self.mode = mode;
+        self.provider = Provider::Native;
+        self.layout = None;
+    }
+
+    pub fn contribution(&self) -> Option<&opencode_plugin_spec::ManifestNavigation> {
+        self.layout.as_ref().map(|layout| &layout.spec)
+    }
+
+    pub fn project_sidebar(&self) -> bool {
+        self.contribution().is_some_and(|spec| spec.project_sidebar == Some(true))
+    }
+
+    pub fn composer_usage(&self) -> bool {
+        self.contribution().is_some_and(|spec| spec.composer_usage == Some(true))
+    }
+
+    pub fn rail(&self) -> &[opencode_plugin_spec::RailAction] {
+        self.contribution().map_or(&[], |spec| &spec.rail)
+    }
+
+    pub fn panel_tools(&self) -> &[String] {
+        self.contribution().map_or(&[], |spec| &spec.panel_tools)
     }
 
     pub fn list_group(&self) -> GroupBy {
-        if self.islands() { GroupBy::Project } else { self.group_by }
+        if self.project_sidebar() { GroupBy::Project } else { self.group_by }
     }
 
     /// The Sidebar sorted by Recent: every session, with the List options.
     pub fn recent_list(&self) -> bool {
-        self.islands() || (self.mode == NavMode::Sessions && self.sidebar_sort == SidebarSort::Recent)
+        self.project_sidebar() || (self.mode == NavMode::Sessions && self.sidebar_sort == SidebarSort::Recent)
     }
 
     /// The Sidebar sorted by Manual: the open tabs down the side, in their sections.
     pub fn manual_list(&self) -> bool {
-        self.mode == NavMode::Sessions && self.sidebar_sort == SidebarSort::Manual
+        !self.project_sidebar() && self.mode == NavMode::Sessions && self.sidebar_sort == SidebarSort::Manual
     }
 
     /// Running sessions move to the tray pinned to the bottom of the sidebar. Off: under Group by
@@ -244,6 +286,11 @@ impl NavigationSettings {
         if let Some(layout) = &self.row_layout {
             obj["rowLayout"] = layout.to_json();
         }
+        match &self.provider {
+            Provider::Automatic => obj["provider"] = Value::Null,
+            Provider::Native => {}
+            Provider::Plugin(id) => obj["provider"] = json!(id),
+        }
         obj
     }
 
@@ -262,6 +309,15 @@ impl NavigationSettings {
         let side_tabs = v["mode"].as_str() == Some("tabs") && v["tabPosition"].as_str() == Some("side");
         Self {
             mode: if side_tabs { NavMode::Sessions } else { NavMode::parse(v["mode"].as_str()) },
+            provider: match v.get("provider") {
+                Some(Value::String(id)) => Provider::Plugin(id.as_str().into()),
+                Some(Value::Null) => Provider::Automatic,
+                // Migrate the former built-in mode to the plugin with the same id.
+                _ if v["mode"] == "islands" => Provider::Plugin("islands".into()),
+                _ if v["mode"].is_string() => Provider::Native,
+                _ => Provider::Automatic,
+            },
+            layout: None,
             sidebar_sort: if side_tabs { SidebarSort::Manual } else { SidebarSort::parse(v["sidebarSort"].as_str()) },
             project_sort: ProjectSort::parse(v["projectSort"].as_str()),
             group_by: GroupBy::parse(v["groupBy"].as_str()),

@@ -38,7 +38,7 @@ pub(crate) fn busy_scene(s: &mut App) {
 /// Shows the scene in side tabs (the Sidebar sorted by Manual) rather than Desktop's default top tabs.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn side_tabs(s: &mut App) {
-    s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
+    s.settings.new_navigation.select_native(crate::settings::new_navigation::NavMode::Sessions);
     s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Manual;
     *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
 }
@@ -58,7 +58,6 @@ fn sidebar_rows(s: &mut App, time: bool, project: bool, server: bool) {
     busy_scene(s);
     side_tabs(s);
     let nav = &mut s.settings.new_navigation;
-    nav.mode = crate::settings::new_navigation::NavMode::Sessions;
     nav.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
     nav.group_by = crate::settings::new_navigation::GroupBy::Status;
     (nav.show_time, nav.show_project, nav.show_server) = (time, project, server);
@@ -210,7 +209,6 @@ fn home_folder(s: &mut App) {
     side_tabs(s);
     *s.home = "/Users/demo".into();
     s.settings.home_folder = Some(true);
-    s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
     s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
     s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Project;
 }
@@ -266,7 +264,6 @@ rune_register::register!(SCENE_LIST: Scene = [
     ("new-navigation-busy", |s| {
         busy_scene(s);
         side_tabs(s);
-        s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
         s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
         let srv = crate::servers::runtime::active(s).clone();
         for id in ["ses_fx0003aaaaaaaaaaaaaaaaaa", "ses_fx0006aaaaaaaaaaaaaaaaaa"] {

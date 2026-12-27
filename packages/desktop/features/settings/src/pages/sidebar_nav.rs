@@ -14,7 +14,7 @@ use crate::preferences::PreferenceRow;
 use crate::{change_settings, setting_at};
 
 fn pick_mode(host: &mut dyn SettingsHost, mode: NavMode, tx: &mut Tx) {
-    change_settings(host, |x| x.new_navigation.mode = mode);
+    change_settings(host, |x| x.new_navigation.select_native(mode));
     host.sync_tab_layout(tx);
 }
 
@@ -28,23 +28,23 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
         |r, mode| {
             let (key, sketch) = match mode {
                 NavMode::Tabs => ("new-nav-mode-tabs", Sketch::Top),
-                NavMode::Islands => ("new-nav-mode-islands", Sketch::Islands),
                 NavMode::Sessions if nav.sidebar_sort == SidebarSort::Manual => ("new-nav-mode-sessions", Sketch::Side),
                 NavMode::Sessions => ("new-nav-mode-sessions", Sketch::List),
             };
             r.child(
-                card(p, key, mode.label(), sketch, mode == nav.mode)
+                card(p, key, mode.label(), sketch, nav.layout.is_none() && mode == nav.mode)
                     .on_press(move |s: &mut H, tx: &mut Tx| pick_mode(s, mode, tx)),
             )
         },
     );
+    let current = nav.layout.as_ref().map(|layout| format!("{} · {}", super::Page::Plugins.label(), layout.title));
     vec![(
         "settings-navigation-mode",
         setting_at(
             p,
             "settings-navigation-mode",
             t!("navigation.setting.mode.title"),
-            t!("navigation.setting.mode.description"),
+            current.as_deref().unwrap_or(t!("navigation.setting.mode.description")),
             cards,
             false,
         ),

@@ -35,7 +35,7 @@ fn plugin_matches_settings_page(
             c.settings_pages.iter().any(|s| s.spec.page.map(|hp| hp.as_str()) == Some("servers"))
                 || (!c.server_sources.is_empty() && source_active(host, id))
         }
-        SettingsPage::Extensions => !c.settings.is_empty(),
+        SettingsPage::Plugins => !c.settings.is_empty(),
         other => {
             let page_id = other.id();
             c.settings_pages.iter().any(|s| s.spec.page.map(|hp| hp.as_str()) == Some(page_id))
@@ -67,7 +67,7 @@ pub fn record_matches_active_settings_page(
                 || (record.window.get("server_sources").is_some_and(|es| !es.is_empty())
                     && source_active(host, id))
         }
-        SettingsPage::Extensions => record.window.get("settings").is_some_and(|es| !es.is_empty()),
+        SettingsPage::Plugins => record.window.get("settings").is_some_and(|es| !es.is_empty()),
         other => {
             let page_id = other.id();
             pages
@@ -106,7 +106,7 @@ fn errored_matches_page(host: &dyn PluginDormancyHost, id: &str, page: SettingsP
     let contribs = host.source_contributions(id);
     match page {
         SettingsPage::General => id == "updater",
-        SettingsPage::Extensions => contribs.contains(&"Setting"),
+        SettingsPage::Plugins => contribs.contains(&"Setting"),
         SettingsPage::Servers => contribs.contains(&"ServerSource") && source_active(host, id),
         SettingsPage::Plugin(key) => {
             contribs.contains(&"SettingsPage")

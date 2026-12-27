@@ -16,7 +16,7 @@
   "remote.error": "לא ניתן היה לעדכן את הגישה מרחוק. נסה שוב.",
   "remote.title": "גישה מרחוק",
   "retry": "ניסיון חוזר",
-  "screenActive.description": "מניעת מעבר של צג המחשב למצב שינה בזמן ש-OpenCode פועל.",
+  "screenActive.description": "מניעת מעבר של צג המחשב למצב שינה בזמן ש-MYOC פועל.",
   "screenActive.error": "לא ניתן היה לעדכן את הגדרת פעילות המסך. נסה שוב.",
   "screenActive.title": "השארת המסך פעיל",
   "setup.description": "זה עשוי להימשך דקה.",

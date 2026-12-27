@@ -84,7 +84,7 @@ impl ToolbarModelMeta {
                 (has_effort, badge_stamp)
             })
         };
-        let usage = rune::Tracked::untracked(&s.settings).new_navigation.islands().then(|| {
+        let usage = rune::Tracked::untracked(&s.settings).new_navigation.composer_usage().then(|| {
             // Dictation in progress and Exit Shell cannot fold away with the other pickers.
             let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
             let reserve = shell_exit_w(s).unwrap_or_default() + if dictating { 28.0 + MIC_GAP } else { 0.0 };

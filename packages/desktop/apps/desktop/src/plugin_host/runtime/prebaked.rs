@@ -11,7 +11,7 @@ use opencode_plugin_runtime::dormant::{Record, parse_records};
 use opencode_plugin_spec::Channel;
 use serde_json::Value;
 
-/// Pre-baked English `dormant::Record`s (`dormant::VERSION == 4`) for all 18 bundled desktop
+/// Pre-baked English `dormant::Record`s (`dormant::VERSION == 4`) for the bundled desktop
 /// plugins (including `browser`, whose cross-platform `local`/`dev` engine-enabled base record is
 /// patched in [`apply_browser_patches`] and `apply_platform_binds`). Entries are accepted only
 /// when `locale == "en"` and `record.hash` matches `sources::embedded_hash(id)`; stale entries

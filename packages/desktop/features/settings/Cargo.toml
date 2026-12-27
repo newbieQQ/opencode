@@ -12,6 +12,7 @@ opencode-i18n = { path = "../../crates/opencode-i18n" }
 opencode-kernel = { path = "../../crates/opencode-kernel" }
 opencode-kit = { path = "../../crates/opencode-kit" }
 opencode-platform = { path = "../../crates/opencode-platform" }
+opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
 opencode-runtime = { path = "../../crates/opencode-runtime" }
 opencode-search = { path = "../../crates/opencode-search" }
 opencode-servers = { path = "../../crates/opencode-servers" }

@@ -24,7 +24,7 @@ fn show_dev(app: &App) -> bool {
 }
 
 fn listed_in_settings(lp: &Plugin, dev: bool) -> bool {
-    if dev || lp.tier != Tier::Bundled {
+    if dev || lp.tier != Tier::Bundled || lp.manifest.navigation.is_some() {
         return true;
     }
     // Keep broken built-ins visible for recovery and previously-disabled built-ins restorable.
@@ -33,7 +33,7 @@ fn listed_in_settings(lp: &Plugin, dev: bool) -> bool {
 
 /// Scoped plugin surface version for the inline Settings `rune::region_with` boundary.
 /// Tracks plugin lifecycle, settings pages/rows/tooltips, server auth actions on `Page::Servers`,
-/// and rounded VM memory / console counts only while `Page::Extensions` is open.
+/// and rounded VM memory / console counts only while `Page::Plugins` is open.
 pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
     use std::hash::{Hash, Hasher};
     use crate::settings::pages::Page;
@@ -41,7 +41,7 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let pages = app.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES);
     let page = &pages.page;
-    let on_extensions = matches!(page, Page::Extensions);
+    let on_plugins = matches!(page, Page::Plugins);
     let on_servers = matches!(page, Page::Servers);
     let on_local_server = pages.server.key.is_sidecar();
     let on_active_server = crate::servers::runtime::same_peer_key(&pages.server.key, crate::servers::runtime::active(app));
@@ -53,7 +53,7 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
         rune::Tracked::version(&app.plugins),
         super::tooltip::slot_version_any(app, &["page:", "page-actions:", "setting:", "server:"]),
         crate::plugin_host::server_sources::version(),
-        on_extensions.then(crate::plugin_host::console::version),
+        on_plugins.then(crate::plugin_host::console::version),
         on_local_server,
         on_active_server,
         dev,
@@ -64,10 +64,10 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
         let has_settings = !c.settings_pages.is_empty() || !c.settings.is_empty() || !c.menu_items.is_empty();
         drop(c);
         (pl.half.id.as_ref(), pl.life.listed(), pl.running(), pl.life.label(), pl.life.why()).hash(&mut h);
-        if on_extensions && dev {
+        if on_plugins && dev {
             pl.memory_bytes_split().hash(&mut h);
         }
-        if has_settings || on_extensions || on_servers {
+        if has_settings || on_plugins || on_servers {
             pl.half.surface_version(pl.script()).hash(&mut h);
             for (key, deps) in pl.half.reads.borrow().iter() {
                 if key.starts_with("page:")
@@ -101,58 +101,49 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
     h.finish()
 }
 
-/// Settings › Plugins (`packages/app/src/runtime/plugin/extension-plugins.tsx`): shown only when
-/// Settings is viewing the own local server. On `stable` (outside developer/knobs mode), healthy
-/// built-in plugins stay hidden so users cannot disable core features (`Updater`, `Terminal`,
-/// `Browser`, `Review`), and raw developer telemetry (`Inspect`, VM KB memory) stays hidden.
+/// Client-wide management. A selected server on the Extensions page never hides desktop plugins.
+/// Stable builds keep core services protected and expose optional layout providers.
 pub fn settings_section(s: &App, p: &Pal) -> Option<El> {
-    let server = &s.kernel.slots.get(&crate::settings::SETTINGS_PAGES).server.key;
-    let is_own = server.is_sidecar();
-    let is_active = crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s));
-    if !is_own && !is_active {
-        return None;
-    }
     let plugins = &rune::Tracked::untracked(&s.plugins).list;
-    if plugins.is_empty() {
-        return None;
-    }
-    let own_base = crate::servers::runtime::own_server().map(|srv| srv.base.trim_end_matches('/').to_owned());
-    let target = server.as_str().trim_end_matches('/');
-    let belongs = |lp: &Plugin| match lp.tier {
-        Tier::Package => match lp.half.server.as_deref() {
-            None => is_own,
-            Some(srv) if is_own => own_base.as_deref() == Some(srv.trim_end_matches('/')),
-            Some(srv) => srv.trim_end_matches('/') == target,
-        },
-        _ => true,
-    };
     let dev = show_dev(s);
-    let visible: Vec<&Plugin> = plugins.iter().filter(|lp| listed_in_settings(lp, dev) && belongs(lp)).collect();
-    let own: Vec<El> = (0..plugins.len()).filter(|&i| belongs(&plugins[i])).filter_map(|i| plugin_rows(s, p, i)).collect();
+    let visible: Vec<&Plugin> = plugins.iter().filter(|lp| listed_in_settings(lp, dev)).collect();
+    let own: Vec<El> = (0..plugins.len()).filter_map(|i| plugin_rows(s, p, i)).collect();
     if visible.is_empty() && own.is_empty() {
         return None;
     }
     let mut root = col().key("plugins-settings").w_full().gap(32.0);
-    if !visible.is_empty() {
-        let titles: Vec<String> = visible.iter().map(|lp| format!("{} {}", lp.manifest.name, lp.manifest.version)).collect();
-        let rows = visible.iter().zip(&titles).map(|(lp, title)| {
-            (format!("plugin-{}", lp.manifest.id), title.as_str(), status(lp, dev), controls(p, lp, dev))
-        });
-        let list = crate::settings::settings_card(p, "plugins-list", rows);
-        root = root.child(crate::settings::section(p, "Plugins", list));
+    let selected = s.settings.new_navigation.layout.as_deref().map(|x| x.id.as_ref());
+    for (layouts, key, label) in [
+        (true, "plugins-layouts", opencode_i18n::t!("navigation.setting.mode.title")),
+        (false, "plugins-list", opencode_i18n::t!("settings.extensions.tab.plugins")),
+    ] {
+        let group: Vec<_> = visible.iter().copied().filter(|lp| lp.manifest.navigation.is_some() == layouts).collect();
+        if group.is_empty() { continue; }
+        let rows = group.into_iter().map(|lp| {
+            let active = selected == Some(lp.manifest.id.as_str());
+            let title = format!("{} {}", lp.manifest.name, lp.manifest.version);
+            let about = crate::settings::about(p, &status(p, lp, dev)).wrap_anywhere();
+            crate::settings::setting_with(p, &format!("plugin-{}", lp.manifest.id), &title, about, controls(p, lp, dev, active), true)
+        }).collect();
+        root = root.child(crate::settings::section(p, label, crate::settings::list(p, key, rows)));
     }
     Some(root.children(own))
 }
 
-fn status(lp: &Plugin, dev: bool) -> String {
+fn status(p: &Pal, lp: &Plugin, dev: bool) -> String {
+    let tier = match lp.tier {
+        Tier::Bundled => opencode_i18n::t!("settings.plugins.builtin"),
+        tier => tier.label(),
+    };
+    let state = super::inspector::status_meta(p, &lp.life).1;
     let source = match lp.half.provenance.borrow().as_deref().filter(|s| !s.is_empty()) {
-        Some(prov) => format!("{} ({prov})", lp.tier.label()),
-        None => lp.tier.label().to_owned(),
+        Some(prov) => format!("{tier} ({prov})"),
+        None => tier.to_owned(),
     };
     let mut meta = if dev {
-        format!("{source} · JS {} · {}", lp.manifest.contract, lp.life.label())
+        format!("{source} · JS {} · {state}", lp.manifest.contract)
     } else {
-        format!("{source} · {}", lp.life.label())
+        format!("{source} · {state}")
     };
     if dev {
         let mem = lp.memory_bytes();
@@ -162,7 +153,12 @@ fn status(lp: &Plugin, dev: bool) -> String {
         }
     }
     let mut parts = vec![meta];
-    parts.extend(lp.manifest.description.clone().filter(|d| !d.is_empty()));
+    // A layout can be off or dormant when the user browses the available choices.
+    let description = lp.manifest.navigation.as_ref().and_then(|_| {
+        let catalogs = if lp.running() { lp.half.catalogs.borrow().clone() } else { lp.origin.own_catalogs() };
+        catalogs.get(opencode_i18n::locale().id(), "manifest.description").map(|s| s.into_owned())
+    });
+    parts.extend(description.or_else(|| lp.manifest.description.clone()).filter(|d| !d.is_empty()));
     if !opencode_plugin_runtime::capabilities::is_privileged_tier(lp.tier) {
         let declared = opencode_plugin_runtime::capabilities::CapabilitySet::declared(&lp.manifest);
         if declared.is_empty() {
@@ -173,8 +169,9 @@ fn status(lp: &Plugin, dev: bool) -> String {
         }
     }
     parts.extend(lp.life.why().map(str::to_owned));
-    if dev || lp.tier != Tier::Bundled {
-        parts.push(lp.origin.describe());
+    // The inspector shows bundled sources. Only external plugins need their path in the list.
+    if lp.tier != Tier::Bundled {
+        parts.push(format!("\u{2066}{}\u{2069}", lp.origin.describe()));
     }
     parts.join("\n")
 }
@@ -188,18 +185,33 @@ fn format_memory(bytes: usize) -> String {
     }
 }
 
-fn controls(p: &Pal, lp: &Plugin, dev: bool) -> El {
+fn controls(p: &Pal, lp: &Plugin, dev: bool, active: bool) -> El {
     let id = lp.manifest.id.clone();
-    // On stable outside dev mode, built-ins cannot be disabled, but a previously-disabled one keeps
-    // its OFF switch so the user can restore it.
-    let allow_toggle = dev || lp.tier != Tier::Bundled || matches!(lp.life, Life::Disabled);
+    let layout = lp.manifest.navigation.is_some();
+    let allow_toggle = dev || layout || lp.tier != Tier::Bundled || matches!(lp.life, Life::Disabled);
     let switchable = allow_toggle
         && matches!(lp.life, Life::Running(_) | Life::Reloading(_) | Life::Disabled | Life::Errored { .. } | Life::AwaitingTrust | Life::Dormant);
     let toggle = switchable.then(|| {
         let id = id.clone();
         // Enabled-but-failed plugins show ON so the switch disables them while Reload retries.
         let on = lp.life.listed() || matches!(lp.life, Life::Errored { .. });
-        crate::settings::switch(p, &format!("plugin-switch-{id}"), on).on_press(move |app: &mut App, tx: &mut Tx| toggle(app, &id, tx))
+        crate::settings::switch(p, &format!("plugin-switch-{id}"), on).on_press(move |app: &mut App, tx: &mut Tx| {
+            toggle(app, &id, tx);
+            if layout && !on && app.plugins.listed().any(|(_, p)| p.manifest.id == id) {
+                crate::plugin_host::navigation::select(app, &id, tx);
+            }
+        })
+    });
+    let select = (layout && lp.life.listed()).then(|| {
+        if active {
+            return rune::icon(&rune_theme_opencode::icons::CHECK_SMALL, 16.0).color(p.text);
+        }
+        let id = id.clone();
+        let label = opencode_i18n::t!("dialog.model.hint.select");
+        row().key(format!("plugin-select-{id}")).role("button").label(label)
+            .h(28.0).px(10.0).center().radius(6.0).border(0.5, p.border).hover(p.hover).press(p.pressed)
+            .on_press(move |app: &mut App, tx: &mut Tx| crate::plugin_host::navigation::select(app, &id, tx))
+            .child(text(label).font(UI_MED).color(p.text))
     });
     let inspect = dev.then(|| {
         let id = id.clone();
@@ -246,7 +258,7 @@ fn controls(p: &Pal, lp: &Plugin, dev: bool) -> El {
             })
             .child(text(label).font(UI_MED).color(p.text))
     });
-    row().gap(8.0).center_y().children(inspect).children(reload).children(toggle)
+    row().gap(8.0).center_y().children(select).children(inspect).children(reload).children(toggle)
 }
 
 /// The settings rows plugin `i` registered, under its name.

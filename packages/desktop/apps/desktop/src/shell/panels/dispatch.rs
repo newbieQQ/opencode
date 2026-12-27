@@ -80,17 +80,17 @@ pub(super) fn launchers(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLaunch
 fn source_prompt(app: &App, session: &str) -> Option<String> {
     if !app.settings.sources() { return None; }
     let info = app.session_untracked(session)?;
-    let transcript = app.transcripts.get(session)?;
+    let transcript = rune::Tracked::untracked(&app.transcripts).get(session)?;
     session_view::sources_chip::latest(transcript, info.revert(), app.busy(session)).map(|chip| chip.prompt)
 }
 
 /// Read labels and capabilities from registered contributions, including dormant records.
-/// The Sources scan belongs to the open menu, never the per-frame panel resolver.
+/// Resolve Sources only when building the menu or launcher, outside the per-frame resolver.
 pub(super) fn session_menu_tools(app: &App, session: &str) -> Vec<(&'static str, PanelLauncherDesc)> {
     use crate::plugin_host::{Tier, icons};
     let Some(info) = app.session_untracked(session) else { return Vec::new() };
     let mut entries = Vec::new();
-    for (_, plugin) in app.plugins.listed() {
+    for (_, plugin) in rune::Tracked::untracked(&app.plugins).listed() {
         if !matches!(plugin.tier, Tier::Bundled | Tier::Dev) { continue; }
         let c = plugin.half.contribs.borrow();
         let (name, panel, action, command) = match plugin.manifest.id.as_str() {
@@ -111,7 +111,7 @@ pub(super) fn session_menu_tools(app: &App, session: &str) -> Vec<(&'static str,
 }
 
 pub(super) fn open_entry(app: &mut App, plugin: &str, id: &str, pane: SessionPane, tx: &mut Tx) {
-    if !cfg!(target_arch = "wasm32") && app.settings.new_navigation.islands() && !app.narrow() && pane != SessionPane::Bottom {
+    if !cfg!(target_arch = "wasm32") && !app.settings.new_navigation.panel_tools().is_empty() && !app.narrow() && pane != SessionPane::Bottom {
         match (plugin, id) {
             ("details", "toggle") => {
                 crate::plugin_host::run_command(app, "details.toggle", tx);

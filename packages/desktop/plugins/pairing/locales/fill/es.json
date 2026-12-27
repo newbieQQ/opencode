@@ -16,7 +16,7 @@
   "remote.error": "No se pudo actualizar el acceso remoto. Vuelve a intentarlo.",
   "remote.title": "Acceso remoto",
   "retry": "Vuelve a intentarlo",
-  "screenActive.description": "Evita que la pantalla de este equipo se apague mientras OpenCode está en ejecución.",
+  "screenActive.description": "Evita que la pantalla de este equipo se apague mientras MYOC está en ejecución.",
   "screenActive.error": "No se pudo actualizar el ajuste de pantalla activa. Vuelve a intentarlo.",
   "screenActive.title": "Mantener la pantalla activa",
   "setup.description": "Esto puede tardar un minuto.",

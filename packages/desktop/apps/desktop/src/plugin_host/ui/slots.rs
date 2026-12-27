@@ -1,6 +1,6 @@
 //! Plugin shell slots rendered into Desktop chrome: `window.bottom`, `window.right`, `window.overlay`,
 //! `session.header`, `session.location.menu`, `session.panel.*`, `home.main`,
-//! `new-session.composer.after`, `session.message.footer`, `session.message.menu`,
+//! `new-session.header`, `new-session.composer.after`, `session.message.footer`, `session.message.menu`,
 //! `sidebar.section`, `sidebar.header`, and `sidebar.footer`, plus dependency-memoized `titlebar_items` and
 //! `composer_pills`. Every slot goes through [`surfaces::render_opt_lazy`](super::surfaces::render_opt_lazy),
 //! so idle frames enter zero JS VMs and construct zero `Data::Map` props on memo hits.
@@ -70,11 +70,16 @@ fn slot_id(plugin_id: &str, key: &'static str, spec_id: &str) -> Cow<'static, st
     }
 }
 
+pub(in crate::plugin_host) fn shows_header(app: &App, owner: &crate::plugin_host::Plugin) -> bool {
+    owner.manifest.navigation.is_none() || rune::Tracked::untracked(&app.settings).new_navigation.layout.as_deref()
+        .is_some_and(|layout| &*layout.id == owner.manifest.id)
+}
+
 /// True when any listed plugin contributes a slot at `at`.
 pub fn has_slot(app: &App, at: SlotName) -> bool {
     rune::Tracked::untracked(&app.plugins)
         .listed()
-        .any(|(_, p)| p.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at))
+        .any(|(_, p)| (at != SlotName::NewSessionHeader || shows_header(app, p)) && p.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at))
 }
 
 /// True when at least one currently running plugin contributes a slot at `at`.
@@ -82,7 +87,7 @@ pub fn has_slot(app: &App, at: SlotName) -> bool {
 pub fn has_running_slot(app: &App, at: SlotName) -> bool {
     rune::Tracked::untracked(&app.plugins)
         .running()
-        .any(|(_, p)| p.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at))
+        .any(|(_, p)| (at != SlotName::NewSessionHeader || shows_header(app, p)) && p.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at))
 }
 
 #[inline]
@@ -106,7 +111,7 @@ fn with_slot_prefix<R>(at: SlotName, f: impl FnOnce(&str) -> R) -> R {
     f(&owned)
 }
 
-/// Scoped surface version for a single page-level slot (`home.main`, `new-session.composer.after`):
+/// Scoped surface version for a single page-level slot (`home.main` or `new-session.*`):
 /// `0` when no listed plugin contributes `at`, matching `message_footer_version` with zero heap
 /// prefix allocation.
 pub(crate) fn slot_surfaces_version(app: &App, at: SlotName) -> u64 {
@@ -118,6 +123,7 @@ pub(crate) fn slot_surfaces_version(app: &App, at: SlotName) -> u64 {
         let mut h = std::hash::DefaultHasher::new();
         (slot_scope_epoch(at), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion, super::tooltip::slot_version(app, prefix)).hash(&mut h);
         for (_, pl) in plugins.listed() {
+            if at == SlotName::NewSessionHeader && !shows_header(app, pl) { continue; }
             if !pl.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at) { continue; }
             (pl.half.id.as_ref(), pl.running(), pl.half.adopted_vm.get(), pl.half.surface_version(pl.script())).hash(&mut h);
             for (key, deps) in pl.half.reads.borrow().iter().filter(|(k, _)| k.starts_with(prefix)) {
@@ -162,6 +168,7 @@ pub(super) fn find_slots(app: &App, name: &str) -> Vec<SlotHit> {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let mut found = Vec::new();
     for (i, p) in plugins.listed() {
+        if name == SlotName::NewSessionHeader.as_str() && !shows_header(app, p) { continue; }
         let c = p.half.contribs.borrow();
         let mut matched = false;
         for s in c.slots.iter().filter(|s| s.spec.at.as_str() == name) {
@@ -310,6 +317,20 @@ pub fn home_main_slots(app: &App, p: &Pal) -> Vec<El> {
     let ph = hash_of(&(server, dir));
     render_ordered(app, p, found, |id| format!("slot:home.main:{id}"), ph, || {
         map([("server", opt_str(server)), ("directory", opt_str(dir))])
+    })
+}
+
+/// Use the actual draft server even when its tab belongs to a different project.
+pub(crate) fn draft_header(app: &App, p: &Pal, width: f32, height: f32) -> Vec<El> {
+    let name = SlotName::NewSessionHeader.as_str();
+    let Some(found) = some_slots(app, name) else { return Vec::new() };
+    let (server, dir) = active_context(app);
+    let minute = app.now_minute_ms();
+    let hash = hash_of(&(server, &dir, width.to_bits(), height.to_bits(), minute));
+    render_ordered(app, p, found, |id| format!("slot:{name}:{id}"), hash, || {
+        map([("server", opt_str(Some(server))), ("directory", opt_str(dir.as_deref())),
+            ("width", Data::Number(width.into())), ("height", Data::Number(height.into())),
+            ("minute", Data::Number(minute as f64))])
     })
 }
 

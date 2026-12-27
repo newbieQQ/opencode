@@ -439,13 +439,14 @@ impl Settings {
     /// Search lives on Home and the sidebar has no Search button: the Sidebar's list
     /// (`settings/model.tsx:659`, `opencode#67795`).
     pub fn home_search(&self) -> bool {
-        !self.new_navigation.islands() && self.new_navigation.recent_list()
+        !self.new_navigation.project_sidebar() && self.new_navigation.recent_list()
     }
 
     /// The shell layout: top tabs for Tabs, the side column for the Sidebar.
     pub fn effective_tab_layout(&self) -> TabLayout {
+        if self.new_navigation.project_sidebar() { return TabLayout::Horizontal; }
         match self.new_navigation.mode {
-            new_navigation::NavMode::Tabs | new_navigation::NavMode::Islands => TabLayout::Horizontal,
+            new_navigation::NavMode::Tabs => TabLayout::Horizontal,
             new_navigation::NavMode::Sessions => TabLayout::Vertical,
         }
     }

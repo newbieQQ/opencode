@@ -90,8 +90,10 @@ pub(super) fn home_region(s: &App, p: &Pal, panel_sz: [f32; 2], win_sz: [f32; 2]
 
 /// Top-level `Route::Draft` cached region.
 pub(super) fn draft_region(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
+    let header = crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::NewSessionHeader);
     let inputs = (
         draft::composer_stamp(s, p),
+        (header, (header != 0).then(|| s.now_minute_ms())),
         [panel_sz.0.to_bits(), panel_sz.1.to_bits()],
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::NewSessionComposerAfter),
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::ComposerBefore),

@@ -2,7 +2,6 @@
 //! OpenCode Desktop's v2 styles (`packages/app`, `packages/session-ui`, `packages/ui` tokens).
 
 use crate::pickers::PickerHost as _;
-
 use rune::{
     Color, Cursor, Cx, Drag, El, Icon, Key, Phase,
     Align, Side, Spring, TextStyle, Tx, col, el, icon, row, spacer, text,
@@ -425,9 +424,10 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     let sidebar_dragging = matches!(sidebar_drag, sidebar::Resize::Dragging(_));
     let side_tabs = s.shows_sidebar();
     // A narrow window's panel runs edge to edge, 1 pt clear for its outline (`--shell-inline-inset`).
-    let islands = s.settings.new_navigation.islands() && !s.narrow();
-    let inset = if s.narrow() { 1.0 } else if islands { 5.0 } else { 8.0 };
-    let radius = if islands { 14.0 } else { 10.0 };
+    let tree = s.settings.new_navigation.project_sidebar() && !s.narrow();
+    let rail = !s.settings.new_navigation.rail().is_empty() && !s.narrow();
+    let inset = if s.narrow() { 1.0 } else if tree { 5.0 } else { 8.0 };
+    let radius = if tree { 14.0 } else { 10.0 };
     let open = *s.sidebar_open && side_tabs;
     // The side region's width comes from the row's while it's open or sliding shut (it keeps the
     // last as the far end of a close's travel); shut, nothing reads it, so a resize runs no view.
@@ -453,10 +453,10 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     .filter(|cached| cached.is_finite() && *cached > 0.0);
     let measured_w = if let Some(cached) = chat_drag_cached {
         cached
-    } else if islands || side_mounted || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
+    } else if tree || rail || side_mounted || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
         let measured = cx
             .layout_with("window-main", |r| r[2])
-            .or_else(|| cx.layout_with("zoom", move |r| r[2] - if islands { titlebar::rail_width(open) } else { 0.0 }))
+            .or_else(|| cx.layout_with("zoom", move |r| r[2] - if rail { titlebar::rail_width(open) } else { 0.0 }))
             .unwrap_or(0.0);
         if measured.is_finite() && measured > 0.0 {
             s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.set(measured);
@@ -528,7 +528,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
             if switching { frame.raise() } else { frame }
         } else if switching { frame.motion(GLIDE).raise() } else { frame.motion(crate::panels::view::SIDE_SPRING).motion_snaps() }
     };
-    let top_r = if !islands && !s.narrow() && !s.settings_open() && session::pose::timeline_owns_pose(s).is_some() { 0.0 } else { radius };
+    let top_r = if !tree && !s.narrow() && !s.settings_open() && session::pose::timeline_owns_pose(s).is_some() { 0.0 } else { radius };
     let bottom_switcher_shown = chrome().bottom && kb <= 0.0 && !kb_resizes;
     let drop_bot_r = if sb.narrow_bleed_x { 0.0 } else { radius };
     let bot_r = if sb.narrow_bleed_x || (!bottom_switcher_shown && crate::surfaces::files::narrow_owns_pose(s)) { 0.0 } else { radius };
@@ -690,7 +690,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         })
         // The titlebar row before the page, as in Desktop's DOM, so Tab reaches it first.
         .children(band)
-        .children(islands.then(|| titlebar::rail(s, p).mr(if open { 5.0 } else { 0.0 })))
+        .children(rail.then(|| titlebar::rail(s, p).mr(if open { 5.0 } else { 0.0 })))
         .child(crate::plugin_host::services::shaders::apply(s, opencode_plugin_spec::ShaderTarget::Content, el().key("window-main").grow(1.0).shrink().min_w(0.0).h_full().child(root)))
         .children(right.elements);
     let top_slot = window_slots::resolve_window_top(s, p, cx, true);
@@ -777,14 +777,14 @@ fn active_main_tab_key(s: &App) -> Option<String> {
     if s.settings_open() || s.narrow() {
         return None;
     }
-    let side = s.shows_sidebar() && !s.settings.new_navigation.islands();
+    let side = s.shows_sidebar() && !s.settings.new_navigation.project_sidebar();
     if side
         && ((!*s.sidebar_open && !s.peek_state().open())
             || s.nav_surface() != crate::tabs::actions::NavSurface::Tabs)
     {
         return None;
     }
-    if !s.settings.new_navigation.islands() && let Route::Session { server, id } = &*s.route {
+    if !s.settings.new_navigation.project_sidebar() && let Route::Session { server, id } = &*s.route {
         let root = s.root_of(id);
         if crate::tabs::pins::is_visible_pin(s, server, root) {
             let prefix = if side { "pin-" } else { "pin-h-" };

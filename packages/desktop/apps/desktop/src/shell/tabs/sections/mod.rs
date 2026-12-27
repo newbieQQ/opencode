@@ -237,7 +237,7 @@ pub fn naming_step(s: &mut App, event: naming::Event<'_>, tx: &mut Tx) {
 
 /// A new section of `uids` in place where the first of them stands, resetting the arming deadline.
 pub fn create(s: &mut App, uids: &[String], tx: &mut Tx) {
-    if s.settings.new_navigation.islands() { return; }
+    if s.settings.new_navigation.project_sidebar() { return; }
     let prev = s.kernel.slots.version(&SECTIONS);
     ops::create(s, uids, tx);
     if s.kernel.slots.version(&SECTIONS) != prev
@@ -250,7 +250,7 @@ pub fn create(s: &mut App, uids: &[String], tx: &mut Tx) {
 
 /// Rename section `id` in place, resetting the arming deadline.
 pub fn start_rename(s: &mut App, id: &str, tx: &mut Tx) {
-    if s.settings.new_navigation.islands() { return; }
+    if s.settings.new_navigation.project_sidebar() { return; }
     let prev = s.kernel.slots.version(&SECTIONS);
     ops::start_rename(s, id, tx);
     if s.kernel.slots.version(&SECTIONS) != prev
@@ -281,7 +281,7 @@ pub fn on(s: &App) -> bool {
 
 /// Whether the Recent sidebar lists the sections now (names are edited in its headers too).
 pub fn in_recent(s: &App) -> bool {
-    s.nav_surface() == crate::tabs::actions::NavSurface::Sessions && !s.settings.new_navigation.islands()
+    s.nav_surface() == crate::tabs::actions::NavSurface::Sessions && !s.settings.new_navigation.project_sidebar()
 }
 
 /// Borrowed pin lookup over `pins::PINS`: reads the reactive slot at most once on the first

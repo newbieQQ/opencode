@@ -21,7 +21,8 @@ use opencode_i18n::t;
 use rune::{Cursor, El, Icon, Link, LinkPaint, TextStyle, Tx, WakeKey, col, el, icon, row, text};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use opencode_ui::virtual_key::{format_u64, with_stack_key_parts};
+use rune::{Path, Shape, canvas};
+use rune::shape::FillRule;
 
 pub use self::notices::NoticesState;
 #[cfg(not(target_arch = "wasm32"))]
@@ -266,7 +267,8 @@ fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], 
     writer_links.push((others_label, "https://github.com/anomalyco/opencode/graphs/contributors".to_owned()));
     let illustrator_links: Vec<(String, String)> = ILLUSTRATORS.iter().map(|w| ((*w).to_owned(), profile(w))).collect();
     let ink = p.muted;
-    let (stem, weak) = (ink.alpha(ink.a * 0.2), ink.alpha(ink.a * 0.2 * 0.3));
+    let hex = |h: &str| rune::color::hex(h).unwrap_or(ink);
+    let (stem, weak) = if p.dark { (hex("#60A5FA"), hex("#E0EDFF")) } else { (hex("#2563EB"), hex("#172554")) };
     let wordmark = wordmark(&s.settings_pages().wordmark.letters, 178.0 / 234.0, stem, weak).key("settings-about-wordmark");
     let clipped = |key: &str, glyph: rune::IconSource, w: f32, h: f32| el().key(key.to_owned()).size(w, h).clip_soft(0.0).child(icon(glyph, w));
     #[cfg(not(target_arch = "wasm32"))]
@@ -333,21 +335,19 @@ fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], 
     col().key("settings-about").w_full().px(24.0).items_center().child(content)
 }
 
-/// The wordmark's letters, as `AnimatedWordmark` spells it: o p e n c o d e.
-const TARGET: [u8; 8] = [0, 1, 2, 3, 4, 0, 5, 2];
-/// The letters a scramble draws from: o, p, e, n, c, d.
-const CHOICES: u8 = 6;
-/// Each letter's rects in its 24 by 42 cell (`settings-about-letter-*`), `true` for its shadow.
-type LetterRect = (u8, u8, u8, u8, bool);
-
-const LETTERS: [&[LetterRect]; 6] = [
-    &[(0, 6, 24, 6, false), (0, 12, 6, 24, false), (18, 12, 6, 24, false), (6, 30, 12, 6, false), (6, 18, 12, 12, true)],
-    &[(0, 6, 24, 6, false), (0, 12, 6, 30, false), (18, 12, 6, 24, false), (6, 30, 12, 6, false), (6, 18, 12, 12, true)],
-    &[(0, 6, 24, 6, false), (0, 12, 6, 24, false), (18, 12, 6, 12, false), (6, 18, 12, 6, false), (6, 30, 18, 6, false), (6, 24, 18, 6, true)],
-    &[(0, 6, 18, 6, false), (0, 12, 6, 24, false), (18, 12, 6, 24, false), (6, 18, 12, 18, true)],
-    &[(0, 6, 24, 6, false), (0, 12, 6, 18, false), (0, 30, 24, 6, false), (6, 18, 18, 12, true)],
-    &[(0, 6, 18, 6, false), (18, 0, 6, 36, false), (0, 12, 6, 24, false), (6, 30, 12, 6, false), (6, 18, 12, 12, true)],
+/// The wordmark's letters spell M Y O C.
+const TARGET: [u8; 4] = [0, 1, 2, 3];
+/// The letters a scramble draws from: M, Y, O, C.
+const CHOICES: u8 = 4;
+/// Each letter's local SVG outline (top-left x at 0) and width in the 234x42 wordmark grid.
+const LETTER_PATHS: [(f32, &str); 4] = [
+    (36.0, "M0 6L9 6L18 17L27 6L36 6L36 36L29 36L29 17L18 30L7 17L7 36L0 36Z"),
+    (32.0, "M0 6L8 6L16 17L24 6L32 6L20 23L20 36L12 36L12 23Z"),
+    (24.0, "M24 6H0V36H24V6ZM18 12H6V30H18V12Z"),
+    (24.0, "M24 12H6V30H24V36H0V6H24V12Z"),
 ];
+/// Horizontal centres of the four wordmark slots in the 234x42 grid.
+const CENTERS: [f32; 4] = [32.0, 91.0, 152.0, 208.0];
 /// A scramble's step (`tick * 75` ms).
 const TICK: f64 = 0.075;
 
@@ -359,7 +359,7 @@ static NEXT_ABOUT_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0A00_0000_0000);
 /// 6 to 13, then stays right. Under Reduce Motion it is spelled at once.
 #[derive(Clone)]
 pub struct Wordmark {
-    pub letters: [u8; 8],
+    pub letters: [u8; 4],
     scramble: Scramble,
     /// Interior-mutable so idle `poll` frames update the clock without dirtying `SETTINGS_PAGES`.
     clock: Cell<f64>,
@@ -374,7 +374,7 @@ pub struct Wordmark {
 enum Scramble {
     Still,
     Pending { since: f64 },
-    Running { start: f64, settles: [u8; 8], drawn: u8 },
+    Running { start: f64, settles: [u8; 4], drawn: u8 },
 }
 
 #[derive(Default)]
@@ -405,9 +405,9 @@ impl Wordmark {
         self.letters = TARGET;
     }
 
-    /// Formats the current 8 letters as a string (for diagnostic traces).
+    /// Formats the current letters as a string for diagnostic traces.
     pub fn letters_string(&self) -> String {
-        const NAMES: [char; 6] = ['o', 'p', 'e', 'n', 'c', 'd'];
+        const NAMES: [char; 4] = ['M', 'Y', 'O', 'C'];
         self.letters.iter().map(|&l| NAMES[usize::from(l) % NAMES.len()]).collect()
     }
 
@@ -422,8 +422,8 @@ impl Wordmark {
             }
             Scramble::Pending { since } => {
                 let seed = now.to_bits();
-                let starts: [u8; 8] = std::array::from_fn(|_| pick(&mut next_unit, seed, CHOICES));
-                let settles: [u8; 8] = std::array::from_fn(|_| 6 + pick(&mut next_unit, seed, 8));
+                let starts: [u8; 4] = std::array::from_fn(|_| pick(&mut next_unit, seed, CHOICES));
+                let settles: [u8; 4] = std::array::from_fn(|_| 6 + pick(&mut next_unit, seed, 8));
                 self.letters = starts;
                 self.scramble = Scramble::Running { start: since, settles, drawn: 0 };
                 let fx = self.step(now, false, next_unit);
@@ -435,7 +435,7 @@ impl Wordmark {
                 let tick = tick.min(last);
                 let seed = now.to_bits();
                 for at in drawn + 1..=tick {
-                    for i in 0..8 {
+                    for i in 0..4 {
                         self.letters[i] = if at >= settles[i] { TARGET[i] } else { pick(&mut next_unit, seed, CHOICES) };
                     }
                 }
@@ -689,37 +689,23 @@ mod brush_web {
     }
 }
 
-/// The wordmark spelling `letters`, `k` points a unit of its 234 by 42 grid, each letter 30 on.
-/// Matches `.settings-about-wordmark { width: 178px; height: 32px; }` (avoiding `42 * 178/234 = 31.95`
-/// flooring by 1 px at 1.5x scale).
-fn wordmark(letters: &[u8; 8], k: f32, stem: rune::Color, weak: rune::Color) -> El {
-    let mut logo = el().size((234.0 * k).round(), (42.0 * k).round()).dir(rune::Direction::Ltr).pixel_snap(false);
-    let (mut ib, mut xb, mut yb, mut wb, mut hb) =
-        ([0u8; 20], [0u8; 20], [0u8; 20], [0u8; 20], [0u8; 20]);
+/// Keep the same two-tone letter positions as the new-session wordmark during the scramble.
+fn wordmark(letters: &[u8; 4], k: f32, stem: rune::Color, weak: rune::Color) -> El {
+    let h = (42.0 * k).round();
+    let mut logo = el().size((234.0 * k).round(), h).dir(rune::Direction::Ltr).pixel_snap(false);
     for (i, &letter) in letters.iter().enumerate() {
-        let idx = format_u64(i as u64, &mut ib);
-        for &(x, y, w, h, shadow) in LETTERS[usize::from(letter) % LETTERS.len()] {
-            logo = logo.child(
-                with_stack_key_parts(
-                    &[
-                        "l",
-                        idx,
-                        "-",
-                        format_u64(u64::from(x), &mut xb),
-                        "-",
-                        format_u64(u64::from(y), &mut yb),
-                        "-",
-                        format_u64(u64::from(w), &mut wb),
-                        "-",
-                        format_u64(u64::from(h), &mut hb),
-                    ],
-                    |key| el().key(key),
-                )
-                .absolute((f32::from(x) + i as f32 * 30.0) * k, f32::from(y) * k)
-                .size(f32::from(w) * k, f32::from(h) * k)
-                .fill(if shadow { weak } else { stem }),
-            );
-        }
+        let (w, d) = LETTER_PATHS[usize::from(letter) % LETTER_PATHS.len()];
+        let left = (CENTERS[i] - w / 2.0) * k;
+        let width = (w * k).round();
+        let path = Path::from_svg(d);
+        let color = if i < 2 { stem } else { weak };
+        let shape = Shape::new().view_box(w, 42.0).fill_path_with(&path, FillRule::EvenOdd, color);
+        logo = logo.child(
+            el().key(format!("settings-about-letter-{i}"))
+                .absolute(left, 0.0)
+                .size(width, h)
+                .child(canvas(shape).absolute(0.0, 0.0).size(width, h).dir(rune::Direction::Ltr).unmirrored()),
+        );
     }
     logo
 }

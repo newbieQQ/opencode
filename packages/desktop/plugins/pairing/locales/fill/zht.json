@@ -16,7 +16,7 @@
   "remote.error": "無法更新遠端存取。請再試一次。",
   "remote.title": "遠端存取",
   "retry": "重試",
-  "screenActive.description": "在 OpenCode 執行時，防止這台電腦的顯示器進入睡眠。",
+  "screenActive.description": "在 MYOC 執行時，防止這台電腦的顯示器進入睡眠。",
   "screenActive.error": "無法更新螢幕活動設定。請再試一次。",
   "screenActive.title": "保持螢幕開啟",
   "setup.description": "這可能需要一分鐘。",

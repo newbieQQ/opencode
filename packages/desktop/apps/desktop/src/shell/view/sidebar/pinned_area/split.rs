@@ -82,7 +82,7 @@ fn borrow_shortcuts<'a>(owned: &'a [String], out: &mut [&'a str; SHORTCUT_LIMIT]
 /// without cloning the full session or tab list in [`App::nav_order`].
 fn owned_shortcut_uids(s: &App) -> Vec<String> {
     let _ = s.kernel.slots.get(&crate::tabs::strip_motion::STRIP_MOTION);
-    if s.settings.new_navigation.islands() {
+    if s.settings.new_navigation.project_sidebar() {
         return s.nav_order().into_iter().take(SHORTCUT_LIMIT).collect();
     }
     let mut out = Vec::new();
@@ -312,7 +312,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
     let d = resolve_session(s, r, nav_order, ctx.tabs, ctx.marks);
     let target = Target::on(&r.server, &r.session_id, Spot::Row);
     let marked = ctx.menu_on == Some(&target);
-    let prefix = if s.settings.new_navigation.islands() { "nav:" } else { "pinned:" };
+    let prefix = if s.settings.new_navigation.project_sidebar() { "nav:" } else { "pinned:" };
     let multi_selected = with_stack_key_parts(&[prefix, r.server.as_str(), "\0", r.session_id.as_str()], |k| {
         super::super::selection::is_selected(s, k)
     });
@@ -368,7 +368,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
                     return;
                 }
                 pins::open_pin(s, &pin_click, tx);
-                if s.settings.new_navigation.islands() {
+                if s.settings.new_navigation.project_sidebar() {
                     crate::shell::navigation::list::locate_pin(s, &pin_click.uid(), false, tx);
                 }
             })
@@ -656,7 +656,7 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
         crate::session_menu::Line::Extra(Item::new("rename", t!("common.rename")).enabled(!regenerating)),
     ];
     let pinned = pins::state(s).doc.is_pinned_on(&server, &id);
-    if vertical && s.settings.new_navigation.islands() {
+    if vertical && s.settings.new_navigation.project_sidebar() {
         lines.push(crate::session_menu::Line::Extra(Item::new("locate-project", t!("dialog.server.menu.show"))));
     }
     lines.push(crate::session_menu::Line::Extra(Item::new(

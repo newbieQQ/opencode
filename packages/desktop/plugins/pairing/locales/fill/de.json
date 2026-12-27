@@ -16,7 +16,7 @@
   "remote.error": "Fernzugriff konnte nicht aktualisiert werden. Versuchen Sie es erneut.",
   "remote.title": "Fernzugriff",
   "retry": "Erneut versuchen",
-  "screenActive.description": "Verhindern, dass der Bildschirm dieses Computers in den Ruhezustand wechselt, solange OpenCode läuft.",
+  "screenActive.description": "Verhindern, dass der Bildschirm dieses Computers in den Ruhezustand wechselt, solange MYOC läuft.",
   "screenActive.error": "Die Einstellung für die Bildschirmaktivität konnte nicht aktualisiert werden. Versuchen Sie es erneut.",
   "screenActive.title": "Bildschirm aktiv lassen",
   "setup.description": "Das kann eine Minute dauern.",

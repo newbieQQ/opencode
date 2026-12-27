@@ -111,7 +111,7 @@ fn tab_item(tab: &crate::tabs::Tab, current: Option<&str>) -> SelectableItem {
 }
 
 fn push_pinned_area(s: &App, push: &mut impl FnMut(SelectableItem)) {
-    let prefix = if s.settings.new_navigation.islands() { "nav:" } else { "pinned:" };
+    let prefix = if s.settings.new_navigation.project_sidebar() { "nav:" } else { "pinned:" };
     for r in pins::visible_refs(s) {
         push(SelectableItem {
             server: Some(r.server.clone()),
@@ -160,8 +160,8 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
         NavSurface::Sessions => {
             use crate::shell::navigation::model::{Row, SectionKind};
             let (input, view) = crate::shell::navigation::cached_view(s);
-            let islands = s.settings.new_navigation.islands();
-            if islands && !input.collapsed.contains("pinned") {
+            let tree = s.settings.new_navigation.project_sidebar();
+            if tree && !input.collapsed.contains("pinned") {
                 push_pinned_area(s, &mut push);
             }
             let selected = input.selected.as_deref();
@@ -172,7 +172,7 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
             }
             order_sections.extend(shelf_sections);
             for si in order_sections {
-                if islands && input.collapsed.contains("projects") && view.sections[si].id.starts_with("project:") {
+                if tree && input.collapsed.contains("projects") && view.sections[si].id.starts_with("project:") {
                     continue;
                 }
                 for r in &view.sections[si].rows {

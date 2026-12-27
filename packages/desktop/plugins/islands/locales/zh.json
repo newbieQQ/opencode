@@ -1,0 +1,9 @@
+{
+  "manifest.description": "项目侧栏、顶部标签、工具面板和新会话活动热力图",
+  "calls.other": "{{count}} 次模型调用",
+  "days": "近 {{count}} 天",
+  "scope": "所有项目",
+  "loading": "正在加载所有项目的活动…",
+  "offline": "连接服务器后可查看项目活动",
+  "unavailable": "暂时无法获取项目活动"
+}

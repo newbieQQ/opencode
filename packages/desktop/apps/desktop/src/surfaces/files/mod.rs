@@ -703,7 +703,7 @@ fn visit_plugin_tree_sessions(s: &App, filter: Option<&str>, mut visit: impl FnM
                 !settings_open && (active_sid.is_some() || on_draft)
             } else if surface.starts_with("slot:home.main:") {
                 !settings_open && on_home
-            } else if surface.starts_with("slot:new-session.composer.after:") {
+            } else if surface.starts_with("slot:new-session.") {
                 !settings_open && on_draft
             } else if surface.starts_with("slot:session.message.menu:") {
                 popup_open && session_active()

@@ -31,7 +31,7 @@ const FIFTH: &str = "ses_fx0005aaaaaaaaaaaaaaaaaa";
 fn start(s: &mut App, tx: &mut Play<App>) {
     tx.instant();
     crate::stories::scenes::open_settled(s);
-    s.settings.new_navigation.mode = NavMode::Sessions;
+    s.settings.new_navigation.select_native(NavMode::Sessions);
     s.settings.new_navigation.running_at_bottom = false;
     let variant = *s.fixture_run.variant;
     s.settings.new_navigation.group_by = if matches!(variant, 0 | 2 | 4) { GroupBy::None } else { GroupBy::Status };

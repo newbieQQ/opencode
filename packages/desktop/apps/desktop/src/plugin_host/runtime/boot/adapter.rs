@@ -552,7 +552,9 @@ impl PluginBootHost for App {
     }
 
     fn plan_first_screen(&self, builtins: &[Found]) -> FirstScreenPlan {
-        let first_screen::Plan { full, app_only } = first_screen::plan(self, builtins);
+        let default = builtins.iter().find(|f| f.manifest.navigation.is_some()).map(|f| f.manifest.id.as_str());
+        let layout = crate::plugin_host::navigation::preferred(self, default);
+        let first_screen::Plan { full, app_only } = first_screen::plan(self, builtins, layout);
         let plan = FirstScreenPlan { full, app_only };
         #[cfg(not(target_arch = "wasm32"))]
         let plan = headless::finalize_plan(self, builtins, plan);

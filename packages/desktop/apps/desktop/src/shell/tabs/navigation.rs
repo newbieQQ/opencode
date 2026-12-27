@@ -115,7 +115,7 @@ impl App {
     }
 
     pub(super) fn keyboard_surface(&self) -> NavSurface {
-        if self.settings.new_navigation.islands() && !self.narrow() { NavSurface::Tabs } else { self.nav_surface() }
+        if self.settings.new_navigation.project_sidebar() && !self.narrow() { NavSurface::Tabs } else { self.nav_surface() }
     }
 
     fn visit_nav_uids<R>(&self, mut visit: impl FnMut(&str) -> ControlFlow<R>) -> Option<R> {

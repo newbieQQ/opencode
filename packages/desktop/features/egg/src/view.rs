@@ -3,7 +3,8 @@
 //! what the egg does to the composer. At rest it's the plain wordmark and two invisible hit areas
 //! in the "e"; the rest exists only while the egg is out.
 
-use rune::{Anim, Curve, Cursor, El, Easing, PointerEvent, Transition, Tx, el, row, text};
+use rune::{Anim, Curve, Cursor, El, Easing, Path, PointerEvent, Shape, Transition, Tx, canvas, el, row, text};
+use rune::shape::FillRule;
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::with_u64_key;
 
@@ -37,7 +38,6 @@ fn wordmark_parts(s: &dyn EggHost, p: &Pal, width: f32, top: Option<f32>, dark: 
     // The egg's parts come and go at once: their motion is the egg's own.
     let mut boxed = el().key("wordmark-box").w(bw as f32).h(bh as f32).instant_changes();
     let (stem, weak) = letter_colors(p);
-    let (stem, weak) = (stem.alpha(stem.a * 0.16), weak.alpha(weak.a * 0.16));
     let still = logo_at(k, stem, weak).key("wordmark").absolute(at[0], at[1]);
     // While the egg draws the letters (or the board stands in for them), the page's own hide at
     // once, in the frame the egg's show: never both, never a fade between.
@@ -62,7 +62,7 @@ fn wordmark_parts(s: &dyn EggHost, p: &Pal, width: f32, top: Option<f32>, dark: 
     });
     let grip = wordmark::grip(state);
     let grip = (grip != Grip::None).then(|| {
-        let (gx, gy, gw, gh) = if grip == Grip::Hidden { (213.0, 8.0, 18.0, 14.0) } else { (234.0, 18.0, 24.0, 24.0) };
+        let (gx, gy, gw, gh) = if grip == Grip::Hidden { (196.0, 10.0, 24.0, 22.0) } else { (234.0, 18.0, 24.0, 24.0) };
         let el = el()
             .key("egg-grip")
             .absolute(at[0] + gx as f32 * k, at[1] + gy as f32 * k)
@@ -132,28 +132,26 @@ pub fn wordmark<H: EggHost + 'static>(s: &H, p: &Pal, width: f32, top: Option<f3
     wordmark_row(boxed, lifted)
 }
 
-/// The logo's blocks at `k` points a unit (234 x 42 units): letters in `stem`, the counters'
-/// lower halves in `weak`.
-pub fn logo_at(k: f32, stem: rune::Color, weak: rune::Color) -> El {
-    // x, y, w, h in the logo's 234x42 units; `true` for a counter's lower half.
-    const RECTS: [(f32, f32, f32, f32, bool); 40] = [
-        (0., 6., 24., 6., false), (0., 12., 6., 24., false), (18., 12., 6., 24., false), (6., 30., 12., 6., false), (6., 18., 12., 12., true),
-        (30., 6., 24., 6., false), (30., 12., 6., 30., false), (48., 12., 6., 24., false), (36., 30., 12., 6., false), (36., 18., 12., 12., true),
-        (60., 6., 24., 6., false), (60., 12., 6., 24., false), (78., 12., 6., 12., false), (66., 18., 12., 6., false), (66., 30., 18., 6., false), (66., 24., 18., 6., true),
-        (90., 6., 18., 6., false), (90., 12., 6., 24., false), (108., 12., 6., 24., false), (96., 18., 12., 18., true),
-        (120., 6., 24., 6., false), (120., 12., 6., 18., false), (120., 30., 24., 6., false), (126., 18., 18., 12., true),
-        (150., 6., 24., 6., false), (150., 12., 6., 24., false), (168., 12., 6., 24., false), (156., 30., 12., 6., false), (156., 18., 12., 12., true),
-        (180., 6., 18., 6., false), (198., 0., 6., 36., false), (180., 12., 6., 24., false), (186., 30., 12., 6., false), (186., 18., 12., 12., true),
-        (210., 6., 24., 6., false), (210., 12., 6., 24., false), (228., 12., 6., 12., false), (216., 18., 12., 6., false), (216., 30., 18., 6., false), (216., 24., 18., 6., true),
-    ];
-    // A picture, as Desktop's SVG and canvas are: right to left doesn't mirror it.
-    let mut logo = el().size(78.0 * 3.0 * k, 14.0 * 3.0 * k).dir(rune::Direction::Ltr);
-    for (x, y, w, h, counter) in RECTS {
-        logo = logo.child(el().absolute(x * k, y * k).size(w * k, h * k).fill(if counter { weak } else { stem }));
-    }
-    logo
-}
+/// The MYOC wordmark at `k` points a unit (234 x 42 units): `MY` in `stem`, `OC` in `weak`.
+/// Vector paths (O uses the icon's 24x30 block outline with a 6-unit wall) avoid seams between blocks.
+const MYOC_PATHS: [&str; 4] = [
+    "M14 6L23 6L32 17L41 6L50 6L50 36L43 36L43 17L32 30L21 17L21 36L14 36Z",
+    "M75 6L83 6L91 17L99 6L107 6L95 23L95 36L87 36L87 23Z",
+    "M164 6H140V36H164V6ZM158 12H146V30H158V12Z",
+    "M220 12H202V30H220V36H196V6H220V12Z",
+];
 
+pub fn logo_at(k: f32, stem: rune::Color, weak: rune::Color) -> El {
+    let mut shape = Shape::new().view_box(234.0, 42.0);
+    for (i, d) in MYOC_PATHS.iter().enumerate() {
+        let path = Path::from_svg(d);
+        let color = if i < 2 { stem } else { weak };
+        shape = shape.fill_path_with(&path, FillRule::EvenOdd, color);
+    }
+    el().size(234.0 * k, 42.0 * k).dir(rune::Direction::Ltr).unmirrored().child(
+        canvas(shape).absolute(0.0, 0.0).size(234.0 * k, 42.0 * k).dir(rune::Direction::Ltr).unmirrored(),
+    )
+}
 /// The panel's geometry from arithmetic on its size, as the draft page lays it out: what the egg
 /// starts from before a layout of its own has been read.
 fn rest_geo(width: f32, top: Option<f32>, dark: bool) -> Geo {
@@ -290,14 +288,8 @@ pub fn over<H: EggHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
 /// The score (`font-mono text-[11px] leading-[16px] tabular-nums`).
 const SCORE: rune::TextStyle = rune::TextStyle::new(11.0, 400.0).mono().lh(16.0).features("\"tnum\"");
 
-/// The flat wordmark's ink (`wordmark.tsx:240-242`, `wordmark.css:44-46`): Desktop's v1
-/// `--icon-base` for the letters and `--icon-weak-base` for the counters' lower halves (in
-/// light, the letters' at 30%); a chosen theme's nearest tokens.
+/// MYOC's two letter colors, with a lighter pair on dark backgrounds.
 pub fn letter_colors(p: &Pal) -> (rune::Color, rune::Color) {
     let hex = |h: &str| rune::color::hex(h).unwrap_or(rune::Color::BLACK);
-    match (p.theme, p.dark) {
-        (0, true) => (hex("#7e7e7e"), hex("#343434")),
-        (0, false) => (hex("#8f8f8f"), hex("#8f8f8f").alpha(0.3)),
-        (_, _) => (p.standard.icon, p.standard.icon.alpha(0.3)),
-    }
+    if p.dark { (hex("#60A5FA"), hex("#E0EDFF")) } else { (hex("#2563EB"), hex("#172554")) }
 }

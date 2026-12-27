@@ -14,6 +14,7 @@ pub enum Page {
     Models,
     Roles,
     Extensions,
+    Plugins,
     Projects,
     Worktrees,
     /// Preferences (`general`).
@@ -39,6 +40,7 @@ impl Page {
             Page::Models => "models",
             Page::Roles => "roles",
             Page::Extensions => "extensions",
+            Page::Plugins => "plugins",
             Page::Projects => "projects",
             Page::Worktrees => "workspaces",
             Page::General => "general",
@@ -53,14 +55,14 @@ impl Page {
         }
     }
 
-    /// The page tab `id` names; a plugin's page otherwise. `plugins` for the old Plugins page,
-    /// which is Extensions' Plugins tab now.
+    /// The page tab `id` names, or a plugin's own page.
     pub fn parse(id: &str) -> Page {
         match id {
             "providers" => Page::Providers,
             "models" => Page::Models,
             "roles" => Page::Roles,
-            "extensions" | "plugins" => Page::Extensions,
+            "extensions" => Page::Extensions,
+            "plugins" => Page::Plugins,
             "projects" => Page::Projects,
             "workspaces" | "worktrees" => Page::Worktrees,
             "general" | "preferences" | "" => Page::General,
@@ -83,6 +85,7 @@ impl Page {
             Page::Models => t!("settings.models.title"),
             Page::Roles => t!("settings.roles.title"),
             Page::Extensions => t!("settings.tab.extensions"),
+            Page::Plugins => t!("rune.plugins.title"),
             Page::Projects => t!("settings.tab.projects"),
             Page::Worktrees => t!("settings.tab.workspaces"),
             Page::General => t!("settings.tab.preferences"),
@@ -121,6 +124,7 @@ impl Page {
             Page::Models => &ic::MODELS,
             Page::Roles => &ic::OUTLINE_BRAIN,
             Page::Extensions | Page::Plugin(_) => &ic::EXTENSIONS,
+            Page::Plugins => &ic::CUBE,
             Page::Projects => &ic::FOLDER,
             Page::Worktrees => &ic::OUTLINE_WORKTREE,
             Page::General => &ic::SLIDERS,

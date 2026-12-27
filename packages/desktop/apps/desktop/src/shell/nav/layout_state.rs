@@ -333,8 +333,8 @@ impl App {
         crate::model_prefs::ensure_layout_stores(self);
         let layout = self.settings.effective_tab_layout();
         if !self.layout.motion.switch(layout, *self.clock) {
-            // Tabs and Islands share a horizontal strip but only Tabs has an edge-to-edge page.
-            if !self.shows_sidebar() || self.settings.new_navigation.islands() {
+            // A project sidebar can share the horizontal strip. Neither layout uses peek.
+            if !self.shows_sidebar() || self.settings.new_navigation.project_sidebar() {
                 self.peek_event(PeekEvent::Disabled, *self.clock);
             }
             return;

@@ -298,7 +298,7 @@ fn visit_visible_diff_sessions(s: &App, mut visit: impl FnMut(&str) -> bool) -> 
                 !settings_open
             } else if surface.starts_with("slot:home.main:") {
                 !settings_open && on_home
-            } else if surface.starts_with("slot:new-session.composer.after:") {
+            } else if surface.starts_with("slot:new-session.") {
                 !settings_open && on_draft
             } else if surface.starts_with("slot:session.message.menu:") {
                 popup_open && session_active()

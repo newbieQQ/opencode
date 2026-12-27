@@ -141,7 +141,7 @@ impl Insets {
         let panel_inset_x = if narrow_bleed_x { 0.0 } else { inset };
         let panel_mb = if narrow_bleed_x {
             0.0
-        } else if !s.narrow() && s.settings.new_navigation.islands() {
+        } else if !s.narrow() && s.settings.new_navigation.project_sidebar() {
             5.0
         } else if chrome.bottom {
             8.0 + chrome.foot()

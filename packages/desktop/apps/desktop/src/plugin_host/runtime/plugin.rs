@@ -567,6 +567,13 @@ impl Half {
     }
 }
 
+/// The running VM keeps its folder snapshot if the replacement fails during setup.
+pub(super) struct DirSnapshot {
+    origin: Origin,
+    manifest: Manifest,
+    catalogs: crate::plugin_host::Catalogs,
+}
+
 /// One plugin in this window.
 pub struct Plugin {
     pub manifest: Manifest,
@@ -619,14 +626,14 @@ impl Plugin {
     /// Validates the candidate `plugin.toml` and ID for a folder snapshot, then atomically
     /// adopts `files`, `manifest`, and `half.capabilities` together (leaving the current
     /// snapshot untouched on error).
-    pub fn adopt_dir_snapshot(
+    pub(super) fn adopt_dir_snapshot(
         &mut self,
         files: Arc<[(String, String)]>,
         manifest: Option<Manifest>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Box<DirSnapshot>>, String> {
         let dir = match &self.origin {
             Origin::Dir { dir, .. } => dir.clone(),
-            Origin::Embedded { .. } => return Ok(()),
+            Origin::Embedded { .. } => return Ok(None),
         };
         #[cfg(not(target_arch = "wasm32"))]
         let next_manifest = match manifest {
@@ -646,10 +653,20 @@ impl Plugin {
         };
         #[cfg(target_arch = "wasm32")]
         let next_manifest = manifest.unwrap_or_else(|| self.manifest.clone());
-        self.origin = Origin::Dir { dir, files };
         self.half.set_capabilities(&next_manifest);
-        self.manifest = next_manifest;
-        Ok(())
+        Ok(Some(Box::new(DirSnapshot {
+            origin: std::mem::replace(&mut self.origin, Origin::Dir { dir, files }),
+            manifest: std::mem::replace(&mut self.manifest, next_manifest),
+            catalogs: self.half.catalogs.borrow().clone(),
+        })))
+    }
+
+    pub(super) fn restore_dir_snapshot(&mut self, previous: DirSnapshot) {
+        self.origin = previous.origin;
+        self.manifest = previous.manifest;
+        self.half.set_capabilities(&self.manifest);
+        self.half.catalogs.replace(previous.catalogs);
+        super::sources::intern_origin_icons(&self.manifest.id, &self.origin);
     }
 }
 

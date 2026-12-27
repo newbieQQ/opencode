@@ -631,7 +631,7 @@ impl PluginDormancyHost for App {
         let page = &self.kernel.slots.try_untracked(&crate::settings::SETTINGS_PAGES)?.page;
         Some(match page {
             Page::General => SettingsPage::General,
-            Page::Extensions => SettingsPage::Extensions,
+            Page::Plugins => SettingsPage::Plugins,
             Page::Shortcuts => SettingsPage::Shortcuts,
             Page::Servers => SettingsPage::Servers,
             Page::Plugin(key) => SettingsPage::Plugin(key.as_str()),

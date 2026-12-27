@@ -201,11 +201,11 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             zones.push(None);
             continue;
         }
-        // Islands renders the native pin stack separately. Keep the project copy in the
+        // The project tree renders the native pin stack separately. Keep the project copy in the
         // normal list so keyboard navigation visits each session exactly once.
         let z = if in_hidden {
             Zone::Hidden
-        } else if !settings.islands() && pin_set.contains(&*s.key) && (is_active || is_sel) {
+        } else if !settings.project_sidebar() && pin_set.contains(&*s.key) && (is_active || is_sel) {
             Zone::Pinned
         } else {
             Zone::Active
@@ -315,7 +315,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
 
     // A person's own sections sit right under the pins, above the automatic ones; a session in one
     // shows only there.
-    if !settings.islands() && !input.user_sections.is_empty() {
+    if !settings.project_sidebar() && !input.user_sections.is_empty() {
         let in_user: FxHashMap<&str, usize> =
             input.user_sections.iter().enumerate().flat_map(|(i, u)| u.members.iter().map(move |m| (m.as_str(), i))).collect();
         let mut lists: Vec<Vec<usize>> = vec![Vec::new(); input.user_sections.len()];
@@ -365,23 +365,22 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             specs.push(Spec::sessions("status:idle", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Idle)), build_entries(idle, &cmp_recent)));
         }
         GroupBy::Project => {
-            struct ProjectBucket {
+            struct ProjectBucket<'a> {
                 rank: usize,
                 server: Option<opencode_kit::servers::ServerKey>,
                 project_id: Option<String>,
-                name: String,
+                name: &'a str,
                 list: Vec<usize>,
                 updated: Option<i64>,
                 shelf: Option<RunningLink>,
             }
-            // Buckets borrow `(server, project)`: the section id, server key, owned project id and
-            // name are built once per bucket (its first session) instead of once per session.
-            let mut buckets: FxHashMap<Option<(&str, &str)>, ProjectBucket> = FxHashMap::default();
-            if settings.islands() {
+            // Borrow the name until the visible groups are known. Only the heading needs a label.
+            let mut buckets: FxHashMap<Option<(&str, &str)>, ProjectBucket<'_>> = FxHashMap::default();
+            if settings.project_sidebar() {
                 for p in input.projects.iter().filter(|p| !p.id.is_empty() && p.id.as_ref() != "global") {
                     buckets.insert(Some((p.server.as_str(), &p.id)), ProjectBucket {
                         rank: 0, server: Some(p.server.clone()), project_id: Some(p.id.to_string()),
-                        name: p.name.to_string(), list: Vec::new(), updated: None, shelf: None,
+                        name: &p.name, list: Vec::new(), updated: None, shelf: None,
                     });
                 }
             }
@@ -397,10 +396,10 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                     .or_insert_with(|| match pid {
                         Some(pid) => {
                             let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
-                                .map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
+                                .map_or(s.project_name.as_ref(), |p| p.name.as_ref());
                             ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new(), updated: None, shelf: None }
                         }
-                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new(), updated: None, shelf: None },
+                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: "", list: Vec::new(), updated: None, shelf: None },
                     });
                 bucket.updated = bucket.updated.max(Some(s.activity));
                 if on_shelf {
@@ -409,7 +408,16 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                     bucket.list.push(idx);
                 }
             }
-            let mut ordered: Vec<(String, ProjectBucket)> = buckets
+            // A folder can have the same path and project ID on two connected servers.
+            let mut origins = FxHashMap::default();
+            if settings.project_sidebar() && input.servers.len() > 1 {
+                for (&key, bucket) in &buckets {
+                    let Some((server, _)) = key else { continue };
+                    let (first, shared) = origins.entry(bucket.name).or_insert((server, false));
+                    *shared |= *first != server;
+                }
+            }
+            let mut ordered: Vec<(String, ProjectBucket<'_>)> = buckets
                 .into_iter()
                 .map(|(key, bucket)| {
                     let id = match key {
@@ -427,7 +435,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 let id = if id == NO_PROJECT { crate::tabs::sections::model::GROUP } else { id };
                 dragged.get(id).copied().unwrap_or(usize::MAX)
             };
-            let sort = if settings.islands() { settings.project_sort } else { ProjectSort::Manual };
+            let sort = if settings.project_sidebar() { settings.project_sort } else { ProjectSort::Manual };
             ordered.sort_unstable_by(|a, b| {
                 match sort {
                     ProjectSort::Manual => at(&a.0).cmp(&at(&b.0)),
@@ -435,15 +443,22 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                     ProjectSort::Name => Ordering::Equal,
                 }
                     .then_with(|| a.1.rank.cmp(&b.1.rank))
-                    .then_with(|| rune::text::compare_names(&a.1.name, &b.1.name))
+                    .then_with(|| rune::text::compare_names(a.1.name, b.1.name))
                     .then_with(|| a.0.cmp(&b.0))
             });
             let by_pin = |a: &usize, b: &usize| {
-                let pinned = |i: usize| settings.islands() && pin_set.contains(&*input.sessions[i].key);
+                let pinned = |i: usize| settings.project_sidebar() && pin_set.contains(&*input.sessions[i].key);
                 pinned(*b).cmp(&pinned(*a)).then_with(|| cmp_recent(a, b))
             };
             for (id, b) in ordered {
-                let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
+                let name = if matches!(origins.get(b.name), Some((_, true)))
+                    && let Some(server) = input.servers.iter().find(|s| Some(&s.key) == b.server.as_ref())
+                {
+                    format!("{} · \u{2068}{}\u{2069}", b.name, server.name)
+                } else {
+                    b.name.to_owned()
+                };
+                let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name, shelf: b.shelf };
                 specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &by_pin)));
             }
         }
@@ -505,7 +520,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         .into_iter()
         .filter_map(|item| {
             let empty = item.entries.is_empty();
-            let keep_project = matches!(&item.heading, Some(SectionHeading::Project { shelf, .. }) if settings.islands() || shelf.is_some());
+            let keep_project = matches!(&item.heading, Some(SectionHeading::Project { shelf, .. }) if settings.project_sidebar() || shelf.is_some());
             if empty && !keep_project {
                 return None;
             }
@@ -527,7 +542,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             order.push(r.uid().to_owned());
         }
     }
-    let empty = base_count == 0 && input.drafts.is_empty() && !(settings.islands() && !sections.is_empty());
+    let empty = base_count == 0 && input.drafts.is_empty() && !(settings.project_sidebar() && !sections.is_empty());
     let shelf_idx = (!empty).then(|| sections.iter().position(|sec| sec.kind == SectionKind::Working)).flatten();
     let (lines_inline, lines_shelf) = if empty {
         let empty_lines: Rc<[NavLine]> = Rc::from([]);

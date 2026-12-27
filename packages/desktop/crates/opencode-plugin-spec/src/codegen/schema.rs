@@ -41,6 +41,8 @@ fn property(c: &Contract, f: &ManifestField) -> Result<Value, String> {
     };
     let mut p = match f.ty.as_str() {
         "string" => json!({ "type": "string" }),
+        "boolean" | "integer" => json!({ "type": f.ty }),
+        "table" => object(c, &f.fields)?,
         "string[]" => json!({ "type": "array", "items": { "type": "string" } }),
         "enum" => json!({ "type": "string", "enum": enum_values(&f.enum_name)? }),
         "enum[]" => json!({ "type": "array", "uniqueItems": true, "items": { "type": "string", "enum": enum_values(&f.enum_name)? } }),

@@ -43,7 +43,7 @@ fn open(s: &mut App, play: &mut rune::Play<'_, App>) {
 }
 
 fn set_mode(s: &mut App, mode: crate::settings::new_navigation::NavMode, tx: &mut Tx) {
-    s.change_settings(|x| x.new_navigation.mode = mode);
+    s.change_settings(|x| x.new_navigation.select_native(mode));
     s.sync_tab_layout(tx);
 }
 
@@ -71,12 +71,12 @@ fn scroll_lists(s: &mut App, play: &mut rune::Play<'_, App>) {
     }
     play.after(0.5, |_, tx| tx.scroll_to_instant(crate::tabs::sections::SCROLL_KEY, 0.0, 160.0));
     play.after(1.2, |s, tx| {
-        s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
+        s.settings.new_navigation.select_native(crate::settings::new_navigation::NavMode::Sessions);
         tx.animated();
     });
     play.after(1.7, |_, tx| tx.scroll_to_instant(crate::shell::navigation::list::SCROLL_KEY, 0.0, 80.0));
     play.after(2.4, |s, tx| {
-        s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
+        s.settings.new_navigation.select_native(crate::settings::new_navigation::NavMode::Tabs);
         tx.animated();
     });
     play.after(2.9, |_, tx| tx.scroll_to_instant(crate::tabs::sections::SCROLL_KEY, 0.0, 240.0));

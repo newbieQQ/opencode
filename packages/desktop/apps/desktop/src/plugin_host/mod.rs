@@ -20,6 +20,7 @@
 
 pub mod aux_windows;
 mod feature;
+mod navigation;
 pub(crate) mod bridge;
 pub mod native;
 pub(crate) mod runtime;

@@ -105,11 +105,9 @@ fn draft_heading() -> El {
         .child(rune::text(label).color(rune::Color::TRANSPARENT).nowrap())
 }
 
-/// The new-session page, as Desktop's `new-session/view.tsx`: the wordmark about a quarter of
-/// the way down, the composer 32 below it with where the session will start under that, and the
-/// wordmark's Easter egg (`egg`) about them while it's out.
+/// The new-session page keeps the wordmark, contributed header and composer in the same column.
 /// `panel_sz`: the panel's `(width, height)` last frame, so Frame 1 positions the wordmark at
-/// exact `25.375%` without waiting a frame for `layout_with("draft")` (preventing any mid-fade jump).
+/// `draft_logo_top` without waiting a frame for `layout_with("draft")` (preventing any mid-fade jump).
 pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     let (width, panel_h) = panel_sz;
     // A server that refused our credentials or runs an incompatible version covers the draft
@@ -132,12 +130,12 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
             .children(crate::speech::listening(s).then(draft_heading))
             .child(super::server_unavailable::panel(p, cover, &tab.server, Some(id)));
     }
-    // The wordmark's top is 25.375% down the panel (`view.tsx:105`), under the 48 pt header;
+    // Place the wordmark up to 25.375% down the panel, under the 48 pt header.
     // fall back to the already-laid-out `panel` height (minus 28 pt debug status bar when visible)
     // on Frame 1 so there is zero vertical jump.
     let fallback_h = (panel_h > 0.0).then(|| if *s.diag.debug { (panel_h - 28.0).max(0.0) } else { panel_h });
     let draft_h = rune::memo::layout_with("draft", |r| r[3]).or(fallback_h);
-    let above_h = draft_h.map(|h| (0.25375 * h - 48.0).max(0.0));
+    let above_h = draft_h.map(|h| (draft_logo_top(h) - 48.0).max(0.0));
     // Isolate `draft-composer` from raw `panel_sz`: only the folder path visibility
     // (`width > 560.0`) depends on panel width, so wide-window sidebar toggles still update
     // `egg::view::wordmark` with exact `width` (preserving `#3720` splash alignment and egg
@@ -214,6 +212,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         .w_full()
         .max_w(880.0)
         .child(crate::egg::view::wordmark(s, p, width, above_h.map(|a| 48.0 + a), p.dark))
+        .children(crate::plugin_host::ui::slots::draft_header(s, p, (width - 48.0).clamp(0.0, 880.0), draft_h.unwrap_or(panel_h)))
         .children((!draft_pills.is_empty()).then(|| {
             row().key("activity-lane").w_full().mt(16.0).mb(-24.0).gap(6.0).center_y().children(draft_pills)
         }))
@@ -247,4 +246,9 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     #[cfg(not(target_arch = "wasm32"))]
     let root = root.children(crate::egg::view::over(s, p));
     root
+}
+
+/// Reserve space for the header, editor and location tray on short windows.
+pub(super) fn draft_logo_top(height: f32) -> f32 {
+    (0.25375 * height).min(height - 395.0).max(48.0)
 }

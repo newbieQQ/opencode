@@ -1,0 +1,10 @@
+{
+  "manifest.description": "Project sidebar, top tabs, panel tools and an activity heatmap for new sessions.",
+  "calls.one": "{{count}} model call",
+  "calls.other": "{{count}} model calls",
+  "days": "Last {{count}} days",
+  "scope": "All projects",
+  "loading": "Loading activity across all projects…",
+  "offline": "Connect to a server to see project activity",
+  "unavailable": "Project activity is unavailable"
+}

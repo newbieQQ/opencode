@@ -1,13 +1,13 @@
 <p align="center">
-  <a href="https://opencode.ai">
+  <a href="https://github.com/newbieQQ/opencode">
     <picture>
-      <source srcset=".github/assets/logo-ornate-dark.svg" media="(prefers-color-scheme: dark)">
-      <source srcset=".github/assets/logo-ornate-light.svg" media="(prefers-color-scheme: light)">
-      <img src=".github/assets/logo-ornate-light.svg" alt="OpenCode logo">
+      <source srcset=".github/assets/myoc-logo-dark.svg" media="(prefers-color-scheme: dark)">
+      <source srcset=".github/assets/myoc-logo-light.svg" media="(prefers-color-scheme: light)">
+      <img src=".github/assets/myoc-logo-light.svg" alt="MYOC">
     </picture>
   </a>
 </p>
-<p align="center">开源的 AI Coding Agent。</p>
+<p align="center">MYOC 是基于 OpenCode 的开源 AI 编程助手。</p>
 <p align="center">
   <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
   <a href="https://www.npmjs.com/package/@opencode/cli"><img alt="npm" src="https://img.shields.io/npm/v/@opencode/cli?style=flat-square" /></a>
@@ -43,7 +43,11 @@
 
 ---
 
-### 安装
+### 运行 MYOC 桌面版
+
+按[源码运行指南](packages/desktop/README.md#run-from-source)启动 MYOC。在「设置 → 插件管理」中选择「浮岛模式 · Islands」即可使用项目侧栏和顶部标签。新建会话时，MYOC 标志下方的热力图会汇总当前服务器所有项目每天的模型调用次数。悬停可查看日期、次数和统计时区。
+
+### 安装上游 OpenCode CLI
 
 ```bash
 # 直接安装 (YOLO)
@@ -62,7 +66,7 @@ nix run github:anomalyco/opencode  # Nix
 > [!TIP]
 > 安装前请先移除 0.1.x 之前的旧版本。
 
-### 桌面应用程序 (BETA)
+### 下载上游 OpenCode 桌面版 (BETA)
 
 OpenCode 也提供桌面版应用。可从 [opencode.ai/download](https://opencode.ai/download) 下载。
 
@@ -84,7 +88,7 @@ brew install --cask opencode-desktop
 
 ### Agents
 
-OpenCode 内置两种 Agent，可用 `Tab` 键快速切换：
+MYOC 内置两种 Agent，可用 `Tab` 键快速切换。
 
 - **build** - 默认模式，具备完整权限，适合开发工作
 - **plan** - 只读模式，适合代码分析与探索
@@ -98,7 +102,7 @@ OpenCode 内置两种 Agent，可用 `Tab` 键快速切换：
 
 ### 文档
 
-更多配置说明请查看我们的 [**官方文档**](https://opencode.ai/docs)。
+参阅 [MYOC 桌面插件开发指南](packages/desktop/crates/opencode-plugin-spec/docs/writing-a-plugin.md#navigation-layouts)和[上游 OpenCode 配置文档](https://opencode.ai/docs)。
 
 ### 参与贡献
 

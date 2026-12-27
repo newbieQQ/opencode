@@ -50,7 +50,7 @@ struct NavInputStamp {
     tabs: CellVer,
     settings: CellVer,
     checkout: CellVer,
-    project_closed: CellVer,
+    project_visibility: (CellVer, CellVer),
     new_nav: CellVer,
     pins: CellVer,
     sections: CellVer,
@@ -549,8 +549,7 @@ fn can_fast_path_selection(
     next_route: &CachedRoute,
     prev_input: &view_model::ViewInput,
 ) -> bool {
-    // Empty drafts are only included in `draft_ids` while selected (`view/inbox/drafts.rs:89-95`),
-    // so any route involving a draft must recollect `ViewInput.drafts`.
+    // A route change can move a draft between the live composer and parked storage.
     if *prev_route == CachedRoute::Draft || *next_route == CachedRoute::Draft {
         return false;
     }
@@ -648,7 +647,7 @@ pub(crate) fn read_cache_stamp(s: &App) -> NavCacheStamp {
             tabs: tracked(&s.tabs),
             settings: tracked(&s.settings),
             checkout: tracked(s.checkout.tracked()),
-            project_closed: tracked(&s.project_state.closed),
+            project_visibility: (tracked(&s.project_state.closed), tracked(&s.project_state.used)),
             new_nav: slot(s, &NEW_NAV),
             pins: slot(s, &crate::tabs::pins::PINS),
             sections: slot(s, &crate::tabs::sections::SECTIONS),

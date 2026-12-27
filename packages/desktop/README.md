@@ -1,18 +1,18 @@
 <p align="center">
-  <a href="https://opencode.ai">
+  <a href="../../README.md">
     <picture>
-      <source srcset="https://opencode.ai/brand/files/opencode-wordmark-transparent-dark.svg" media="(prefers-color-scheme: dark)">
-      <source srcset="https://opencode.ai/brand/files/opencode-wordmark-transparent-light.svg" media="(prefers-color-scheme: light)">
-      <img src="https://opencode.ai/brand/files/opencode-wordmark-transparent-light.svg" alt="OpenCode" height="44">
+      <source srcset="../../.github/assets/myoc-logo-dark.svg" media="(prefers-color-scheme: dark)">
+      <source srcset="../../.github/assets/myoc-logo-light.svg" media="(prefers-color-scheme: light)">
+      <img src="../../.github/assets/myoc-logo-light.svg" alt="MYOC" height="44">
     </picture>
   </a>
 </p>
 
-<h3 align="center">OpenCode (Rune)</h3>
+<h3 align="center">MYOC Desktop</h3>
 
 <p align="center">
-  OpenCode Desktop, rewritten from scratch in Rust on <a href="https://github.com/anomalyco/rune">Rune</a>.<br>
-  10–100× faster and lighter. Native on macOS, Windows, and Linux — and the same app in the browser over WebGPU.
+  MYOC is based on OpenCode Desktop and built in Rust with <a href="https://github.com/anomalyco/rune">Rune</a>.<br>
+  It runs natively on macOS, Windows, and Linux and in the browser over WebGPU.
 </p>
 
 <p align="center">
@@ -29,9 +29,13 @@
   </picture>
 </p>
 
-## Try the `dev` build
+## MYOC layouts
 
-No Electron, no DOM, no Chromium at startup. Download the latest `dev` build:
+[Run MYOC from source](#run-from-source) and open **Settings › Plugin manager**. The bundled [Islands plugin](plugins/islands/plugin.toml) adds a project sidebar, top tabs and a heatmap of daily model calls on the new-session page. The heatmap covers all projects on the current server, using the current UTC offset. Turning the plugin off restores your built-in layout. See the [navigation API guide](crates/opencode-plugin-spec/docs/writing-a-plugin.md#navigation-layouts) to build your own layout.
+
+## Upstream OpenCode `dev` builds
+
+The downloads below come from the upstream OpenCode project.
 
 | Platform | Download (`dev`) |
 | --- | --- |
@@ -58,7 +62,7 @@ No Electron, no DOM, no Chromium at startup. Download the latest `dev` build:
 - **Real native engines.** **Ghostty-VT** (`libghostty-vt`) terminal tabs, virtualized syntax-highlighted code and split diffs (`opencode-code-view`), native GPU ```` ```ui ```` generative UI and vector diagrams (`rune-parts`), lazy-downloaded Word/Excel/PowerPoint previews (`apps/office-engine` + `office-protocol`), local **Hex** voice dictation (`hex-client`), crash-safe SQLite with an mmap draft journal (`opencode-storage`), and 64 locales with RTL.
 - **0 ms UI iteration.** Built-in Psychoscript JS plugins (`plugins/*`) reload live in place with `--plugin-hot` without touching `rustc`.
 - **Headless eyes, zero tests.** By policy, this workspace (`packages/desktop`) has no automated tests or mocks (*"Application code is truth"*, see [AGENTS.md](AGENTS.md)). The binary renders any scene or 111-story playground view offscreen to PNG (`--snap`), dumps its live element tree (`--tree`), and replays scripted input (`--script`).
-- **Weird things built right in.** Pull on the final `e` of the wordmark on a new-session tab — something lives inside it, and pulling it out pops the letters into an 800-pin 3D GPU board and Brick Breaker with synthesized sound (`features/egg`). Press `⌘⇧⌥R` (`Dev › Rewind`) to enable Rewind recording (off by default), then press it again to freeze the last minute of layout frames and scrub a glitch frame by frame.
+- **Wordmark Easter egg.** Pull on the final `C` in MYOC on a new-session tab to reveal the 800-pin 3D GPU board and Brick Breaker with synthesized sound (`features/egg`). Press `⌘⇧⌥R` (`Dev › Rewind`) to enable Rewind recording (off by default), then press it again to freeze the last minute of layout frames and scrub a glitch frame by frame.
 
 ## Run from source
 

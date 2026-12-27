@@ -301,7 +301,7 @@ fn slot_mask(at: SlotName) -> u8 {
         SlotName::SidebarHeader | SlotName::SidebarFooter | SlotName::SidebarSection => MASK_SIDEBAR,
         SlotName::SessionMessageFooter => MASK_SESSION,
         SlotName::SessionHeader => MASK_HEADER,
-        SlotName::HomeMain | SlotName::NewSessionComposerAfter => MASK_PAGE_SLOTS,
+        SlotName::HomeMain | SlotName::NewSessionComposerAfter | SlotName::NewSessionHeader => MASK_PAGE_SLOTS,
         SlotName::WindowTop | SlotName::WindowBottom | SlotName::WindowRight | SlotName::WindowOverlay => MASK_WINDOW_SLOTS,
         SlotName::ComposerBefore | SlotName::ComposerToolbar => MASK_COMPOSER,
         SlotName::TitlebarEnd => MASK_TITLEBAR,
@@ -340,7 +340,7 @@ pub(crate) fn scope_epoch(scope: SurfaceScope) -> u64 {
     SCOPE_EPOCHS.with(|epochs| epochs[scope as usize].get())
 }
 
-/// Current UI invalidation epoch for page-level slots (`home.main`, `new-session.composer.after`).
+/// Current UI invalidation epoch for page-level slots (`home.main` and `new-session.*`).
 fn page_slots_epoch() -> u64 {
     PAGE_SLOTS_EPOCH.get()
 }
@@ -359,7 +359,7 @@ pub(crate) fn slot_scope_epoch(at: SlotName) -> u64 {
         SlotName::SidebarHeader | SlotName::SidebarFooter | SlotName::SidebarSection => scope_epoch(SurfaceScope::Sidebar),
         SlotName::SessionMessageFooter => scope_epoch(SurfaceScope::Session),
         SlotName::SessionHeader => scope_epoch(SurfaceScope::Header),
-        SlotName::HomeMain | SlotName::NewSessionComposerAfter => page_slots_epoch(),
+        SlotName::HomeMain | SlotName::NewSessionComposerAfter | SlotName::NewSessionHeader => page_slots_epoch(),
         SlotName::WindowTop | SlotName::WindowBottom | SlotName::WindowRight | SlotName::WindowOverlay => window_slots_epoch(),
         SlotName::ComposerBefore | SlotName::ComposerToolbar => scope_epoch(SurfaceScope::Composer),
         SlotName::TitlebarEnd => scope_epoch(SurfaceScope::Titlebar),
@@ -385,7 +385,7 @@ pub(crate) fn surface_epoch_for_key(surface: &str) -> u64 {
         scope_epoch(SurfaceScope::Composer)
     } else if surface.starts_with("slot:titlebar.") {
         scope_epoch(SurfaceScope::Titlebar)
-    } else if surface.starts_with("slot:home.main:") || surface.starts_with("slot:new-session.composer.after:") {
+    } else if surface.starts_with("slot:home.main:") || surface.starts_with("slot:new-session.") {
         page_slots_epoch()
     } else if surface.starts_with("slot:window.") {
         window_slots_epoch()

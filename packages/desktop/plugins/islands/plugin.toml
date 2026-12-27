@@ -1,0 +1,20 @@
+#:schema ../plugin.schema.json
+id = "islands"
+name = "浮岛模式 · Islands"
+version = "1.0.0"
+contract = "1.24"
+description = "Project sidebar, top tabs, panel tools and an activity heatmap for new sessions."
+os = ["windows", "macos", "linux"]
+
+[navigation]
+project_sidebar = true
+rail = ["home", "search", "automations", "spacer", "settings"]
+tab_min_width = 144
+panel_tools = ["file.open", "review.open", "terminal.new", "browser.open", "context.main", "details.toggle", "sources.turn"]
+composer_usage = true
+
+[[settings_search]]
+id = "plugin-islands"
+page = "plugins"
+title = "浮岛模式 · Islands"
+keywords = "孤岛 导航 热力图 插件 navigation sidebar tabs activity heatmap"

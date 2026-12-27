@@ -136,18 +136,19 @@ fn draft_has_content_with(
     held: bool,
     composer_non_empty: impl FnOnce() -> bool,
 ) -> bool {
-    if held {
+    let content = if held {
         let attach = rune::Tracked::untracked(s.composer_ext.attach.queue_tracked());
-        return composer_non_empty()
+        composer_non_empty()
             || !attach.files.is_empty()
             || !attach.paths.is_empty()
             || !attach.context.is_empty()
             || s.kernel.slots.untracked(&crate::quote::QUOTE).any()
-            || r.has_any_draft_blobs(key);
-    }
-    r.drafts.contains_key(key)
-        || r.parked.get(key).is_some_and(|p| !p.is_empty())
+    } else {
+        r.drafts.contains_key(key) || r.parked.get(key).is_some_and(|p| !p.is_empty())
+    };
+    content
         || r.has_any_draft_blobs(key)
+        || opencode_feature_restore::parked::has_staged_for_draft(s, key)
 }
 
 fn draft_has_content_untracked(s: &App, key: &str) -> bool {
@@ -175,6 +176,14 @@ fn draft_text_borrowed<'a>(s: &'a App, r: &'a crate::restore::Restore, id: &str)
 /// first non-empty line. Shared with `drafts_restore_stamp` and the rows.
 pub(crate) fn draft_text_untracked<'a>(s: &'a App, id: &str) -> Option<&'a str> {
     draft_text_borrowed(s, s.kernel.slots.untracked(&crate::restore::RESTORE), id)
+}
+
+pub(super) fn preview(s: &App, id: &str) -> String {
+    let text = draft_text_untracked(s, id);
+    if text.is_none() && s.settings.new_navigation.project_sidebar() {
+        return opencode_i18n::t!("rune.search.draft").to_owned();
+    }
+    crate::tabs::draft_title(text)
 }
 
 /// Untracked `RESTORE` and live-draft stamp, LRU-memoized on version counters and the cached
@@ -263,12 +272,14 @@ pub(crate) fn drafts_restore_stamp(s: &App) -> u64 {
 }
 
 /// The Sidebar lists sessions, not tabs, so drafts get their own section (`inbox.tsx` `drafts`,
-/// opencode#65525): the open draft and every other draft tab still holding words, newest first.
+/// opencode#65525). A project sidebar already has a New action and a separate tab strip.
 pub(crate) fn draft_ids(s: &App) -> Vec<String> {
+    let show_empty = !s.settings.new_navigation.project_sidebar();
     s.tabs
         .iter()
         .rev()
-        .filter(|t| t.is_draft() && s.tab_visible(t) && (matches!(&*s.route, Route::Draft(id) if *id == t.id) || draft_has_content_untracked(s, &t.id)))
+        .filter(|t| t.is_draft() && s.tab_visible(t))
+        .filter(|t| (show_empty && matches!(&*s.route, Route::Draft(id) if *id == t.id)) || draft_has_content_untracked(s, &t.id))
         .map(|t| t.id.clone())
         .collect()
 }
@@ -301,7 +312,7 @@ pub(super) fn collect_drafts_with(
             continue;
         }
         // Single-line draft preview (`packages/app/src/shell/navigation/source.ts:146`).
-        let preview = crate::tabs::draft_title(draft_text_untracked(s, &t.id));
+        let preview = preview(s, &t.id);
         let mut key = String::with_capacity("draft:".len() + t.id.len());
         key.push_str("draft:");
         key.push_str(&t.id);

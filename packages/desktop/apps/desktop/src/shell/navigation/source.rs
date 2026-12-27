@@ -2,7 +2,8 @@
 //! (`packages/app/src/shell/navigation/source.ts`, `opencode#67793`).
 
 mod branches;
-
+mod projects;
+pub(super) use projects::indexed_rows;
 use std::collections::{BTreeSet, HashMap};
 #[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
@@ -38,6 +39,7 @@ struct ServerSessionCache {
 
 #[derive(Default)]
 pub(crate) struct SessionCache {
+    project_sidebar: bool,
     servers: FxHashMap<ServerKey, ServerSessionCache>,
     all_projects_key: Vec<(ServerKey, ProjectStamp)>,
     all_projects: Option<Rc<[NavProject]>>,
@@ -230,16 +232,15 @@ fn collect_server<'a>(
     show_subagents: bool,
     sc: &mut ServerSessionCache,
     sessions: &mut Vec<Rc<NavSession>>,
+    seeds: &mut Vec<NavProject>,
 ) {
+    let tree = s.settings.new_navigation.project_sidebar();
     let projects_fresh = sc.projects.is_some() && sc.projects_stamp == snap.projects_stamp;
     if !projects_fresh {
-        let built: Rc<[NavProject]> = snap
-            .projects
-            .iter()
-            .map(|p| NavProject { server: snap.server.clone(), id: Rc::from(p.id.as_str()), name: Rc::from(p.name.as_str()) })
-            .collect::<Vec<_>>()
-            .into();
-        sc.projects = Some(built);
+        sc.projects = Some(projects::indexed(s, snap, tree));
+    }
+    if tree && let Some(rows) = sc.projects.as_deref() {
+        projects::seed(s, snap, rows, seeds);
     }
     let sc_projects = sc.projects.clone();
 
@@ -482,7 +483,7 @@ fn collect_server<'a>(
         let nav_proj = project.and_then(|p| {
             let list = sc_projects.as_deref()?;
             let map = nav_proj_by_id.get_or_insert_with(|| {
-                list.iter().enumerate().map(|(idx, np)| (&*np.id, idx)).collect()
+                snap.projects.iter().enumerate().map(|(idx, p)| (p.id.as_str(), idx)).collect()
             });
             map.get(p.id.as_str()).and_then(|&idx| list.get(idx))
         });
@@ -658,7 +659,11 @@ pub fn collect_input(s: &App) -> ViewInput {
     );
     let mut visited: FxHashSet<ServerKey> = FxHashSet::default();
     let mut next_projects_key: Vec<(ServerKey, ProjectStamp)> = Vec::with_capacity(ordered_keys.len());
-    let mut closed_projects = FxHashSet::default();
+    let project_sidebar = s.settings.new_navigation.project_sidebar();
+    if cache.project_sidebar != project_sidebar {
+        *cache = SessionCache { project_sidebar, ..SessionCache::default() };
+    }
+    let mut seeds = Vec::new();
 
     for key in &ordered_keys {
         let archived_extra: &[SessionInfo] = archives.get(key).map_or(&[], |a| a.list.as_slice());
@@ -683,14 +688,12 @@ pub fn collect_input(s: &App) -> ViewInput {
                 projects_stamp, is_active: true,
             };
             let sc = cache.servers.entry(here.clone()).or_default();
-            closed_projects.extend(snap.closed.iter().map(|id| (here.clone(), id.clone())));
-            collect_server(s, &snap, show_subagents, sc, &mut sessions);
+            collect_server(s, &snap, show_subagents, sc, &mut sessions, &mut seeds);
             visited.insert(here.clone());
             next_projects_key.push((here.clone(), projects_stamp));
             continue;
         }
         let collected = s.checkout.with_parked_nav(key, |link, closed, branches, new_worktree, nw_ver| {
-            closed_projects.extend(closed.iter().map(|id| (key.clone(), id.clone())));
             link.with_nav_data(|projects, raw_sessions, recent_page, running, requests, pending, inboxes, projects_ver| {
                 let projects_stamp: ProjectStamp = (
                     crate::session_cost::projects_structural_version_cell(projects_ver.0, projects_ver.1),
@@ -704,7 +707,7 @@ pub fn collect_input(s: &App) -> ViewInput {
                 };
                 let sc = cache.servers.entry(key.clone()).or_default();
                 opencode_kit::project::with_project_scope(key.as_str(), || {
-                    collect_server(s, &snap, show_subagents, sc, &mut sessions);
+                    collect_server(s, &snap, show_subagents, sc, &mut sessions, &mut seeds);
                 });
                 projects_stamp
             })
@@ -717,6 +720,12 @@ pub fn collect_input(s: &App) -> ViewInput {
 
     cache.servers.retain(|k, _| visited.contains(k));
     let projects: Rc<[NavProject]> = match &cache.all_projects {
+        Some(all) if project_sidebar && all.as_ref() == seeds.as_slice() => Rc::clone(all),
+        _ if project_sidebar => {
+            let built = Rc::from(seeds);
+            cache.all_projects = Some(Rc::clone(&built));
+            built
+        }
         Some(all) if cache.all_projects_key == next_projects_key => Rc::clone(all),
         _ => {
             let built: Rc<[NavProject]> = next_projects_key.iter()
@@ -727,10 +736,6 @@ pub fn collect_input(s: &App) -> ViewInput {
             built
         }
     };
-    // Closing a project changes independently of the cached server project snapshots.
-    let projects = if s.settings.new_navigation.islands() && !closed_projects.is_empty() {
-        projects.iter().filter(|p| !closed_projects.contains(&(p.server.clone(), p.id.to_string()))).cloned().collect()
-    } else { projects };
     let subagents: Rc<HashMap<String, SubagentView>> = if !show_subagents {
         Rc::clone(cache.empty_subagents.get_or_insert_with(|| Rc::new(HashMap::new())))
     } else {

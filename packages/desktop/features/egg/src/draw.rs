@@ -27,15 +27,24 @@ const RING: f32 = 6.0;
 
 /// The logo's blocks (`ui/logo.tsx`), in its 234x42 units: x, y, w, h, and whether it's a
 /// counter's lower half (`--icon-weak-base`).
-const RECTS: [(f64, f64, f64, f64, bool); 40] = [
-    (0., 6., 24., 6., false), (0., 12., 6., 24., false), (18., 12., 6., 24., false), (6., 30., 12., 6., false), (6., 18., 12., 12., true),
-    (30., 6., 24., 6., false), (30., 12., 6., 30., false), (48., 12., 6., 24., false), (36., 30., 12., 6., false), (36., 18., 12., 12., true),
-    (60., 6., 24., 6., false), (60., 12., 6., 24., false), (78., 12., 6., 12., false), (66., 18., 12., 6., false), (66., 30., 18., 6., false), (66., 24., 18., 6., true),
-    (90., 6., 18., 6., false), (90., 12., 6., 24., false), (108., 12., 6., 24., false), (96., 18., 12., 18., true),
-    (120., 6., 24., 6., false), (120., 12., 6., 18., false), (120., 30., 24., 6., false), (126., 18., 18., 12., true),
-    (150., 6., 24., 6., false), (150., 12., 6., 24., false), (168., 12., 6., 24., false), (156., 30., 12., 6., false), (156., 18., 12., 12., true),
-    (180., 6., 18., 6., false), (198., 0., 6., 36., false), (180., 12., 6., 24., false), (186., 30., 12., 6., false), (186., 18., 12., 12., true),
-    (210., 6., 24., 6., false), (210., 12., 6., 24., false), (228., 12., 6., 12., false), (216., 18., 12., 6., false), (216., 30., 18., 6., false), (216., 24., 18., 6., true),
+const RECTS: [(f64, f64, f64, f64, bool); 67] = [
+    (14., 6., 9., 1., false), (14., 7., 10., 1., false), (14., 8., 11., 1., false), (14., 9., 12., 1., false),
+    (14., 10., 13., 1., false), (14., 11., 14., 2., false), (14., 13., 15., 1., false), (14., 14., 16., 1., false),
+    (14., 15., 17., 1., false), (14., 16., 18., 1., false), (14., 17., 7., 19., false), (21., 17., 22., 1., false),
+    (22., 18., 20., 1., false), (23., 19., 18., 1., false), (24., 20., 16., 1., false), (25., 21., 14., 1., false),
+    (26., 22., 12., 2., false), (27., 24., 10., 1., false), (28., 25., 8., 1., false), (29., 26., 6., 1., false),
+    (30., 27., 4., 1., false), (31., 28., 2., 1., false), (32., 16., 18., 1., false), (33., 15., 17., 1., false),
+    (34., 14., 16., 1., false), (35., 13., 15., 1., false), (36., 11., 14., 2., false), (37., 10., 13., 1., false),
+    (38., 9., 12., 1., false), (39., 8., 11., 1., false), (40., 7., 10., 1., false), (41., 6., 9., 1., false),
+    (43., 17., 7., 19., false), (75., 6., 8., 1., false), (76., 7., 8., 1., false), (77., 8., 8., 1., false),
+    (77., 9., 9., 1., false), (78., 10., 8., 1., false), (79., 11., 8., 1., false), (80., 12., 8., 2., false),
+    (81., 14., 8., 1., false), (82., 15., 8., 1., false), (82., 16., 9., 1., false), (83., 17., 16., 1., false),
+    (84., 18., 14., 1., false), (85., 19., 12., 2., false), (86., 21., 10., 1., false), (87., 22., 8., 14., false),
+    (91., 16., 9., 1., false), (92., 15., 8., 1., false), (93., 14., 8., 1., false), (94., 12., 8., 2., false),
+    (95., 11., 8., 1., false), (96., 9., 9., 1., false), (96., 10., 8., 1., false), (97., 8., 8., 1., false),
+    (98., 7., 8., 1., false), (99., 6., 8., 1., false), (140., 6., 24., 6., false), (140., 12., 6., 24., false),
+    (158., 12., 6., 24., false), (146., 30., 12., 6., false), (146., 18., 12., 12., true), (196., 6., 24., 6., false),
+    (196., 12., 6., 24., false), (196., 30., 24., 6., false), (202., 18., 18., 12., true),
 ];
 
 /// sRGB-encoded channels, 0 to 1, of a colour.
@@ -119,15 +128,15 @@ fn mid(out: &mut Vec<Shape>, live: &Live, p: &Pal, rect: [f32; 4], now: f64) {
         let (stem, weak) = super::view::letter_colors(p);
         let (weak_a, stem, weak) = (f64::from(weak.a), enc(stem), enc(weak));
         for &(x, y, w, h, counter) in &RECTS {
-            let i = ((x / 30.0) as usize).min(7);
+            let i = ((x / 60.0) as usize).min(3);
             let (opacity, m) = d.letters[i];
             let a = opacity * 0.16;
             let color = if counter { premul(weak, a * weak_a) } else { premul(stem, a) };
             out.push(axis_rect(stage.then(m), [x, y, w, h], color, RECT, [0.0; 4]));
         }
-        let (opacity, m) = d.letters[7];
+        let (opacity, m) = d.letters[3];
         if d.notch * opacity > 0.0 {
-            out.push(axis_rect(stage.then(m), [224.6, 8.6, 3.8, 3.8], premul(enc(p.bg_base), d.notch * opacity), RECT, [0.0; 4]));
+            out.push(axis_rect(stage.then(m), [212.1, 13.1, 3.8, 3.8], premul(enc(p.bg_base), d.notch * opacity), RECT, [0.0; 4]));
         }
         if let Shimmer::Running { since } = live.shimmer {
             let t = ((now - since) / SHIMMER).clamp(0.0, 1.0);

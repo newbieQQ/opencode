@@ -433,7 +433,7 @@ pub(super) fn mount_jump_controls(s: &App, p: &Pal, mount: JumpMount<'_>) -> El 
 /// can skip a full root `view::app()` rebuild (`CommitKind::Retained`).
 pub(crate) fn invalidate_session_header(s: &App, tx: &mut Tx) -> bool {
     // Usage-only events must also refresh the toolbar's measured width and picker folds.
-    if !cfg!(target_arch = "wasm32") && rune::Tracked::untracked(&s.settings).new_navigation.islands() {
+    if !cfg!(target_arch = "wasm32") && rune::Tracked::untracked(&s.settings).new_navigation.composer_usage() {
         return false;
     }
     let Some(slot) = s.kernel.slots.try_untracked(&SESSION_OVERLAY_REGIONS) else {
