@@ -13,6 +13,7 @@ const progress = {
   starting: '正在检查防蹭状态…',
   opening: '正在开启防蹭窗口…',
   locating: '正在读取本机隧道地址…',
+  'reading-remote': '正在检查 MYOC 远程访问状态…',
   'ensuring-remote': '正在开启 MYOC 远程访问…',
   'waiting-tunnel': '正在等待公网隧道地址…',
   'fetching-code': '正在生成配对码…',
@@ -23,7 +24,7 @@ const progress = {
 // consume the one registration before the phone scans the still-valid MYOC code.
 function ownsGate(state) {
   if (state.phase === 'ready' || state.phase === 'refreshing') return state.gate === 'open';
-  return state.phase === 'close-failed' || (state.phase in progress && state.phase !== 'starting');
+  return state.phase === 'close-failed' || (state.phase in progress && state.phase !== 'starting' && state.phase !== 'locating');
 }
 
 function close(state, destination) {
@@ -36,8 +37,8 @@ function close(state, destination) {
 function step(state, event) {
   switch (event.type) {
     case 'start':
-      if (ownsGate(state) || state.phase === 'starting' || state.phase === 'refreshing') return;
-      return [{ phase: 'starting' }, 'check'];
+      if (ownsGate(state) || state.phase in progress || state.phase === 'refreshing') return;
+      return [{ phase: 'starting', restart: state.phase === 'tunnel-timeout' }, 'check'];
     case 'checked':
       if (!event.status || typeof event.status.enabled !== 'boolean') {
         return [{ phase: 'error', error: '无法读取服务器的 OpenTunnel 状态，请检查服务器版本。' }];
@@ -45,18 +46,23 @@ function step(state, event) {
       if (event.status.enabled === false) {
         return [{ phase: 'error', error: '此服务器未启用 OpenTunnel，请先在 DSH Remote 服务器上启用该功能。' }];
       }
-      return [{ phase: 'opening', baseline: event.status.activeBridges || 0 }, 'open'];
-    case 'opened':
-      return [{ phase: 'locating', baseline: state.baseline }, 'locate'];
+      return [{ phase: 'locating', baseline: event.status.activeBridges || 0, restart: state.restart }, 'locate'];
     case 'located':
+      if (state.phase === 'locating') {
+        return [{ ...state, phase: 'opening', url: event.url }, 'open'];
+      }
       if (event.url) {
         return [{ phase: 'fetching-code', baseline: state.baseline, url: event.url }, 'code'];
       }
-      if (state.phase === 'locating') {
-        return [{ phase: 'ensuring-remote', baseline: state.baseline }, 'enable'];
-      }
-      if (state.attempt >= 180) return close(state, { phase: 'error', error: '等待公网隧道地址超时，请检查 MYOC 远程访问配置' });
+      if (state.attempt >= 180) return close(state, { phase: 'tunnel-timeout' });
       return [{ ...state, attempt: state.attempt + 1 }, 'poll'];
+    case 'opened':
+      if (state.url) return [{ phase: 'fetching-code', baseline: state.baseline, url: state.url }, 'code'];
+      if (state.restart) return [{ phase: 'ensuring-remote', baseline: state.baseline }, 'enable'];
+      return [{ phase: 'reading-remote', baseline: state.baseline }, 'read-remote'];
+    case 'remote-read':
+      if (!event.enabled) return [{ phase: 'ensuring-remote', baseline: state.baseline }, 'enable'];
+      return [{ phase: 'waiting-tunnel', baseline: state.baseline, attempt: 0 }, 'locate'];
     case 'enabled':
       return [{ phase: 'waiting-tunnel', baseline: state.baseline, attempt: 0 }, 'locate'];
     case 'code':
@@ -153,14 +159,18 @@ function createPairingFlow(options) {
         });
         await registration;
         return { type: 'closed' };
+      case 'read-remote':
+        // A stop invalidates this read before it can trigger a service change.
+        return { type: 'remote-read', enabled: await options.readRemote() };
       case 'enable':
-        await options.ensureRemoteEnabled();
+        await options.enableRemote();
         return { type: 'enabled' };
       case 'locate':
       case 'poll': {
         if (effect === 'poll') await task.wait(1);
         if (state !== current) return;
         const info = await options.getLocalInfo();
+        if (!info && current.phase === 'locating') throw new Error('无法读取本机 MYOC 服务信息，请确认本机服务正在运行');
         return { type: 'located', url: info && extractHttpsOrigin(info.urls) };
       }
       case 'code':

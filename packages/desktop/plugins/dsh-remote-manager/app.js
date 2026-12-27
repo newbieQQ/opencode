@@ -2,8 +2,9 @@
 
 const plugin = require('@opencode/plugin');
 
-// Rune copies contract results synchronously across VMs. Return a call ID and publish
-// its outcome once, sharing the same in-flight service change across desktop windows.
+// The window checks the current setting while the user can still cancel. Once it
+// commits a change, finish the restart even if that window closes. Changing the
+// setting stops the service. Concurrent windows share the same change and result.
 module.exports = plugin.defineApp((ctx) => {
   const Process = ctx.GetService('Process');
   const Contracts = ctx.GetService('Contracts');
@@ -45,23 +46,18 @@ function step(state, event) {
   if (state.phase === 'disposed') return;
   if (event.type === 'request') {
     state.id += 1;
-    state.phase = 'checking';
-    return { type: 'run', args: ['get', 'remote'], timeout: 20 };
+    state.phase = 'enabling';
+    return { type: 'run', args: ['set', 'remote', 'true'], timeout: 180 };
   }
   if (!event.output || !event.output.ok) {
     const error = {
-      checking: '读取 MYOC 远程访问状态失败',
       enabling: '开启 MYOC 远程访问失败',
       starting: '启动 MYOC 后台服务失败',
     }[state.phase];
     state.phase = 'idle';
     return { type: 'publish', error };
   }
-  if (state.phase === 'checking' && event.output.stdout.trim() !== 'true') {
-    state.phase = 'enabling';
-    return { type: 'run', args: ['set', 'remote', 'true'], timeout: 180 };
-  }
-  if (state.phase !== 'starting') {
+  if (state.phase === 'enabling') {
     state.phase = 'starting';
     return { type: 'run', args: ['start'], timeout: 60 };
   }

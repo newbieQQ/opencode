@@ -42,6 +42,8 @@ function normalizeStoredConfig(raw) {
 
 function stepSession(state, event) {
   switch (event.type) {
+    case 'reload': return { phase: 'restoring', token: state.token };
+    case 'restore': return { phase: 'restoring' };
     case 'login': return { phase: 'signing-in', token: state.token };
     case 'login-failed': return state.token ? { phase: 'signed-in', token: state.token } : { phase: 'signed-out' };
     case 'authenticated': return { phase: 'signed-in', token: event.token };
@@ -70,6 +72,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const Http = ctx.GetService('Http');
   const Secrets = ctx.GetService('Secrets');
   const Server = ctx.GetService('Server');
+  const Process = ctx.GetService('Process');
   const Qr = ctx.GetService('Qr');
   const Dialog = ctx.GetService('Dialog');
   const Toast = ctx.GetService('Toast');
@@ -85,6 +88,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   const configStore = Store.Value('config', { serverUrl: '', account: '', expiresAt: 0 });
   let config = normalizeStoredConfig(configStore.Get());
+  let configVersion = configStore.Version();
   const serverUrlEditor = ctx.CreateEditor(config.serverUrl);
   const accountEditor = ctx.CreateEditor(config.account);
   const passwordEditor = ctx.CreateEditor('');
@@ -116,11 +120,13 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function saveConfig(next) {
     config = normalizeStoredConfig({ ...config, ...next });
-    configStore.Set({
-      serverUrl: config.serverUrl,
-      account: config.account,
-      expiresAt: config.expiresAt,
-    });
+    configStore.Set(config);
+    configVersion = configStore.Version();
+  }
+
+  // Store updates are visible immediately, before Changed reaches the other windows.
+  function currentSession(request) {
+    return session === request && configVersion === configStore.Version();
   }
 
   function safeErrorMessage(error) {
@@ -136,16 +142,16 @@ module.exports = plugin.defineWindow((ctx) => {
     management = stepManagement(management, { type: 'reset' });
   }
 
-  function handleUnauthorized() {
-    if (!session.token) return;
-    session = stepSession(session, { type: 'signed-out', error: '登录已过期，请重新登录' });
+  function signOut(error) {
+    session = stepSession(session, { type: 'signed-out', error });
     saveConfig({ expiresAt: 0 });
     Secrets.DeleteAsync(TOKEN_SECRET_KEY).catch(() => {});
+    settingsError = null;
+    settingsFeedback = null;
     passwordEditor.SetText('');
     resetManagementState();
+    reloginOpen = false;
     flow.forget();
-    Toast.Info('登录状态已失效', '请重新登录 DSH Remote 服务端');
-    notify();
   }
 
   async function withAuth(operation) {
@@ -158,27 +164,30 @@ module.exports = plugin.defineWindow((ctx) => {
       throw error;
     }
     const origin = normalizeServerOrigin(config.serverUrl);
-    const token = session.token;
+    const request = session;
     try {
-      return await operation(origin, token);
+      return await operation(origin, request.token);
     } catch (error) {
-      if (error && error.unauthorized === true && session.token === token) handleUnauthorized();
+      if (error && error.unauthorized && currentSession(request) && request.phase === 'signed-in') {
+        signOut('登录已过期，请重新登录');
+        Toast.Info('登录状态已失效', '请重新登录 DSH Remote 服务端');
+        notify();
+      }
       throw error;
     }
   }
 
   async function localInfoAdapter() {
-    if (typeof Server.RequestAsync !== 'function') return null;
-    try {
-      const answer = await Server.RequestAsync('GET', 'local:/api/info', null, { timeout: 5 });
-      if (!answer || !answer.ok || !answer.json || typeof answer.json !== 'object') return null;
-      const data = answer.json.data && typeof answer.json.data === 'object' ? answer.json.data : answer.json;
-      const pid = typeof data.pid === 'number' && data.pid > 0 ? data.pid : null;
-      const urls = Array.isArray(data.urls) ? data.urls : [];
-      return { pid, urls };
-    } catch {
-      return null;
+    const answer = await Server.RequestAsync('GET', 'local:/api/info', null, { timeout: 5 }).catch(() => null);
+    if (answer && !answer.ok && answer.error === 'This app has no local server') {
+      throw new Error('本机服务未启用，请先启用 MYOC 本机服务再配对。');
     }
+    // A restarting service can be temporarily unreachable. Only a valid response
+    // with no HTTPS URL means that we should check the remote access setting.
+    if (!answer || !answer.ok || !answer.json) return null;
+    const data = answer.json.data || answer.json;
+    if (!Array.isArray(data.urls)) return null;
+    return { pid: data.pid, urls: data.urls };
   }
 
   async function pairCodeAdapter() {
@@ -188,7 +197,14 @@ module.exports = plugin.defineWindow((ctx) => {
     return answer.json.data || answer.json;
   }
 
-  async function ensureRemoteEnabled() {
+  async function readRemote() {
+    const result = await Process.RunAsync({ program: 'opencode', args: ['service', 'get', 'remote'], timeout: 20 }).catch(() => null);
+    const setting = result && result.ok && result.stdout.trim();
+    if (setting !== 'true' && setting !== 'false') throw new Error('读取 MYOC 远程访问状态失败');
+    return setting === 'true';
+  }
+
+  async function enableRemote() {
     const service = appServiceLive.Get();
     if (!service) throw new Error('MYOC 后台服务接口尚未就绪');
     const id = service.request();
@@ -213,7 +229,8 @@ module.exports = plugin.defineWindow((ctx) => {
     },
     getLocalInfo: localInfoAdapter,
     getPairCode: pairCodeAdapter,
-    ensureRemoteEnabled,
+    readRemote,
+    enableRemote,
     onChange: notify,
     errorMessage: safeErrorMessage,
     now: () => System.Now(),
@@ -392,16 +409,19 @@ module.exports = plugin.defineWindow((ctx) => {
       notify();
       return;
     }
-    session = stepSession(session, { type: 'login' });
+    const request = stepSession(session, { type: 'login' });
+    session = request;
     notify();
     try {
       const result = await api.login(origin, { account, password, rememberDevice: true });
+      if (!currentSession(request)) return;
       passwordEditor.SetText('');
-      const token = result && typeof result.token === 'string' ? result.token : '';
-      if (!token) throw new Error('登录响应无效，请稍后重试');
+      const token = result.token;
       const stopped = await flow.stopPairing();
+      if (!currentSession(request)) return;
       if (stopped.closeError) throw new Error(stopped.closeError);
       const saved = await Secrets.SetAsync(TOKEN_SECRET_KEY, token);
+      if (!currentSession(request)) return;
       if (!saved) throw new Error('无法将登录凭据保存到系统凭据管理器');
       const expiresAt = typeof result.expiresAt === 'number' && result.expiresAt > 0
         ? result.expiresAt
@@ -415,6 +435,7 @@ module.exports = plugin.defineWindow((ctx) => {
       settingsFeedback = '登录成功，已保存 30 天登录状态';
       Toast.Success('登录成功', '已连接 DSH Remote 服务端');
     } catch (error) {
+      if (!currentSession(request)) return;
       session = stepSession(session, { type: 'login-failed' });
       if (error instanceof ApiClientError && (error.status === 401 || error.code === 'AUTH_INVALID')) {
         settingsError = '账号或密码错误，请重新输入';
@@ -428,37 +449,20 @@ module.exports = plugin.defineWindow((ctx) => {
 
   async function doLogout() {
     if (session.phase !== 'signed-in') return;
-    session = stepSession(session, { type: 'logout' });
+    const request = stepSession(session, { type: 'logout' });
+    session = request;
     settingsError = null;
     settingsFeedback = null;
     notify();
-    const previousToken = session.token;
-    const previousServerUrl = config.serverUrl;
-    try {
-      const stopped = await flow.stopPairing();
-      if (stopped.closeError) Toast.Error('关闭防蹭失败', stopped.closeError);
-      if (previousToken && previousServerUrl) {
-        try {
-          await api.logout(previousServerUrl, previousToken);
-        } catch {
-          // Local logout still proceeds when the server cannot be reached.
-        }
-      }
-    } finally {
-      try {
-        await Secrets.DeleteAsync(TOKEN_SECRET_KEY);
-      } catch {
-        // ignore secret deletion failure on logout
-      }
-      session = stepSession(session, { type: 'signed-out' });
-      flow.forget();
-      saveConfig({ expiresAt: 0 });
-      passwordEditor.SetText('');
-      resetManagementState();
-      reloginOpen = false;
-      settingsFeedback = '已退出登录';
-      notify();
-    }
+    const stopped = await flow.stopPairing();
+    if (!currentSession(request)) return;
+    if (stopped.closeError) Toast.Error('关闭防蹭失败', stopped.closeError);
+    // A server outage must not prevent signing out locally.
+    await api.logout(config.serverUrl, request.token).catch(() => {});
+    if (!currentSession(request)) return;
+    signOut();
+    settingsFeedback = '已退出登录';
+    notify();
   }
 
   function copyPairLink(url) {
@@ -577,11 +581,7 @@ module.exports = plugin.defineWindow((ctx) => {
           key: 'dsh-go-settings',
           text: '在设置页打开',
           variant: 'ghost',
-          onPress: v.Handler(() => {
-            Dialog.Close();
-            Layout.OpenSettings(SETTINGS_PAGE_ID);
-            notify();
-          }),
+          onPress: v.Handler(openSettings),
         }),
       );
     }
@@ -647,7 +647,7 @@ module.exports = plugin.defineWindow((ctx) => {
     return content;
   }
 
-  function renderSettings(v) {
+  function renderSettings(v, managerOpen) {
     const nowMs = System.Now();
     const connected = !!session.token;
     const logoutBusy = session.phase === 'signing-out';
@@ -746,7 +746,9 @@ module.exports = plugin.defineWindow((ctx) => {
     const children = [
       ui.settingsList({ key: 'dsh-settings-status-list', title: '账号与连接' }, rows),
     ];
-    if (session.phase !== 'restoring') {
+    // Rune keeps settings mounted behind a modal. A shared editor can only have
+    // one field on screen or the background field takes the dialog's input.
+    if (session.phase !== 'restoring' && !managerOpen) {
       if (connected) {
         children.push(
           ui.collapsible(
@@ -792,6 +794,15 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function pairStatusMeta(ps) {
+    if (ps.phase === 'tunnel-timeout') {
+      return {
+        icon: 'warning',
+        iconColor: 'status-warning',
+        title: '等待公网隧道地址超时',
+        pill: ui.pill({ key: 'dsh-pair-state-pill', text: '防蹭已关闭', tone: 'warning', icon: 'shield' }),
+        description: '请检查远程访问配置。如果隧道仍未连接，重试会重新启用远程访问并重启 MYOC 本机服务。',
+      };
+    }
     if (ps.phase === 'close-failed') {
       return {
         icon: 'warning',
@@ -860,7 +871,7 @@ module.exports = plugin.defineWindow((ctx) => {
       iconColor: 'accent',
       title: '一键防蹭扫码',
       pill: ui.badge({ key: 'dsh-pair-state-pill', text: '防蹭已锁定', variant: 'neutral' }),
-      description: '开启后可在 2 分钟内用手机扫码配对一次。若本机尚无公网隧道，MYOC 将开启远程访问。',
+      description: '2 分钟内允许注册一次隧道。关闭注册后，已生成的二维码在倒计时结束前仍有效。若本机尚无公网隧道，MYOC 可能会开启远程访问。',
     };
   }
 
@@ -1152,7 +1163,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const actionButtons = ps.canClose ? [closeGateButton('立即关闭防蹭', 'danger')] : [
       ui.button({
         key: 'dsh-pair-start',
-        text: ps.phase === 'connected' || ps.phase === 'expired' ? '重新开启防蹭扫码' : '开启防蹭扫码',
+        text: ps.phase === 'tunnel-timeout' ? '重启本机服务并重试' : '开启防蹭扫码',
         icon: 'outline-pair',
         variant: 'primary',
         onPress: v.Handler(() => flow.startPairing()),
@@ -1645,11 +1656,7 @@ module.exports = plugin.defineWindow((ctx) => {
       help: '账号与服务端设置',
       variant: 'ghost',
       size: 'small',
-      onPress: v.Handler(() => {
-        Dialog.Close();
-        Layout.OpenSettings(SETTINGS_PAGE_ID);
-        notify();
-      }),
+      onPress: v.Handler(openSettings),
     });
     rootChildren.push(
       ui.row(
@@ -1684,6 +1691,19 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function openMainDialog() {
     Dialog.Open(DIALOG_ID);
+  }
+
+  async function dismissManager() {
+    passwordEditor.SetText('');
+    const stopped = await flow.stopPairing();
+    if (stopped.closeError) Toast.Error('关闭防蹭失败', stopped.closeError);
+  }
+
+  function openSettings() {
+    // Dialog.Close() bypasses onDismiss. Invalidate pending work before navigating.
+    void dismissManager();
+    Dialog.Close();
+    Layout.OpenSettings(SETTINGS_PAGE_ID);
   }
 
   const titlebarContribution = ctx.AddTitlebarItem({
@@ -1725,7 +1745,10 @@ module.exports = plugin.defineWindow((ctx) => {
         keywords: 'dsh remote opentunnel tunnel pair 防蹭',
       },
     ],
-    render: (v) => v.Memo('dsh-remote-settings-page', version(), () => renderSettings(v)),
+    render: (v) => {
+      const managerOpen = Dialog.IsOpen(DIALOG_ID);
+      return v.Memo('dsh-remote-settings-page', `${version()}|${managerOpen}`, () => renderSettings(v, managerOpen));
+    },
   });
   if (settingsContribution) contributions.push(settingsContribution);
 
@@ -1734,14 +1757,7 @@ module.exports = plugin.defineWindow((ctx) => {
     title: 'DSH Remote 管理',
     size: 'large',
     render: (v) => v.Memo('dsh-remote-dialog', version(), () => renderDialog(v)),
-    onDismiss: () => {
-      passwordEditor.SetText('');
-      task.spawn(async () => {
-        const stopped = await flow.stopPairing();
-        if (stopped.closeError) Toast.Error('关闭防蹭失败', stopped.closeError);
-      });
-      notify();
-    },
+    onDismiss: dismissManager,
   });
   if (dialogContribution) contributions.push(dialogContribution);
 
@@ -1750,27 +1766,51 @@ module.exports = plugin.defineWindow((ctx) => {
     void flow.stopPairing();
   });
 
-  // A built-in is loaded for every user. Only consult the keyring for a configured server.
-  if (!secretAvailable || !config.serverUrl || !config.expiresAt) {
-    session = stepSession(session, { type: 'signed-out' });
-    return;
-  }
-  task.spawn(async () => {
-    try {
-      const token = await Secrets.GetAsync(TOKEN_SECRET_KEY);
-      if (!token) {
-        session = stepSession(session, { type: 'signed-out' });
-      } else if (config.expiresAt > 0 && System.Now() >= config.expiresAt) {
-        session = stepSession(session, { type: 'signed-out', error: '登录已过期，请重新登录' });
-        await Secrets.DeleteAsync(TOKEN_SECRET_KEY).catch(() => {});
-        saveConfig({ expiresAt: 0 });
-      } else {
-        session = stepSession(session, { type: 'authenticated', token });
-      }
-    } catch {
-      session = stepSession(session, { type: 'signed-out', error: '读取登录状态失败，请重新登录' });
-    } finally {
-      notify();
-    }
+  configStore.Changed.Connect(async () => {
+    const version = configStore.Version();
+    if (version === configVersion) return;
+    // Finish closing under the old account before changing the server or key.
+    session = stepSession(session, { type: 'reload' });
+    resetManagementState();
+    await dismissManager();
+    if (version !== configStore.Version()) return;
+    flow.forget();
+    session = stepSession(session, { type: 'restore' });
+    config = normalizeStoredConfig(configStore.Get());
+    configVersion = version;
+    serverUrlEditor.SetText(config.serverUrl);
+    accountEditor.SetText(config.account);
+    settingsError = null;
+    settingsFeedback = null;
+    reloginOpen = false;
+    restoreSession();
+    notify();
   });
+
+  function restoreSession() {
+    // Only consult the keyring for a configured server.
+    if (!secretAvailable || !config.serverUrl || !config.expiresAt) {
+      session = stepSession(session, { type: 'signed-out' });
+      return;
+    }
+    const request = session;
+    task.spawn(async () => {
+      try {
+        const token = await Secrets.GetAsync(TOKEN_SECRET_KEY);
+        if (!currentSession(request)) return;
+        if (!token) {
+          session = stepSession(session, { type: 'signed-out' });
+        } else if (System.Now() >= config.expiresAt) {
+          signOut('登录已过期，请重新登录');
+        } else {
+          session = stepSession(session, { type: 'authenticated', token });
+        }
+      } catch {
+        if (!currentSession(request)) return;
+        session = stepSession(session, { type: 'signed-out', error: '读取登录状态失败，请重新登录' });
+      }
+      notify();
+    });
+  }
+  restoreSession();
 });
