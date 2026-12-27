@@ -133,8 +133,8 @@ pub enum Phase {
     /// The server has it.
     Accepted,
     /// Kept, not to be sent yet: a new session's first prompt while its worktree is made or its
-    /// folder's MCP servers settle (`new_session`). Its row is durable from Enter, so a kill
-    /// loses nothing; read back at launch it's Waiting, and its write makes what's missing.
+    /// folder's MCP servers settle (`new_session`). The window preparing it releases it with
+    /// `Prepared`. A worktree request can already be running outside the outbox.
     Preparing,
 }
 
@@ -270,9 +270,13 @@ pub fn step_fields(phase: &mut Phase, operation: &mut Operation, handoffs: &mut 
         },
         (Phase::Sending { then, handoff, .. }, Event::NotSent { why, handoff: h }) if *handoff == h => {
             let then = then.take();
-            // Its row still says Sending: a launch before the next hand-off checks for it first.
+            // The writer never took it. Release the durable Sending claim before the next pump.
             *phase = Phase::Waiting { why: why.into() };
-            then.map_or(Effects::none(), |action| Effects::one(Effect::Run(action)))
+            match then {
+                Some(action) => Effects::one(Effect::Run(action)),
+                None if journaled => Effects::one(Effect::Save),
+                None => Effects::none(),
+            }
         }
         (Phase::Sending { then, handoff, .. }, Event::NotSaved { handoff: Some(h) }) if *handoff == h => {
             let then = then.take();
@@ -375,9 +379,13 @@ fn checked(phase: &mut Phase, operation: &mut Operation, journaled: bool, found:
             }
             waiting(phase, then)
         }
-        Found::NoSession if matches!(operation, Operation::Start(_)) => waiting(phase, then),
+        // A create may have landed and then been deleted elsewhere. Only an explicit
+        // retry may recreate it. A start known to be unsent goes straight to Waiting.
         Found::NoSession if journaled => {
-            let why = if operation.creates() { send_reason::COULD_NOT_CONFIRM_WORKTREE } else { send_reason::SESSION_MISSING };
+            let why = match operation {
+                Operation::Worktree { .. } => send_reason::COULD_NOT_CONFIRM_WORKTREE,
+                _ => send_reason::SESSION_MISSING,
+            };
             reject(phase, journaled, why.into(), then)
         }
         Found::NoSession => {

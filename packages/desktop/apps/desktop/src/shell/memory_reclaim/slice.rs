@@ -698,4 +698,5 @@ pub(super) fn sweep_current_server(
     }
     if acc.rest_search { s.rest_session_search(); }
     sweep_media_store(s, mode, is_initial, any_tab_here || route_here || draft_route_here, &other_shown);
+    crate::session::events::incoming::deleted::reclaim_tombstones(s, mode.is_full_rest());
 }

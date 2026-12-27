@@ -190,7 +190,9 @@ export const make = Effect.fn("Session.make")(function* () {
             return yield* Effect.gen(function* () {
               const item = yield* restore(SessionPrompt.prepare({ session, messageID, input }))
               // Commit a staged revert only after preparation succeeds, before admitting new work.
-              if (session.revert) yield* SessionRevert.commit(bus, session)
+              // Preparation yields, so read the Session again to see a revert staged meanwhile.
+              const current = yield* get(sessionID)
+              if (current.revert) yield* SessionRevert.commit(bus, current)
               return yield* admission.admit({
                 id: messageID,
                 sessionID: session.id,

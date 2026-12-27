@@ -123,6 +123,8 @@ export interface PublishOptions<E = never> {
   readonly metadata?: Record<string, unknown>
   readonly location?: Location.Ref
   readonly global?: boolean
+  /** Local precondition checked in the durable write transaction, before projecting the event. */
+  readonly guard?: Effect.Effect<void, E>
   /**
    * Local operational projection committed atomically with a new durable event. Not replayed or serialized.
    * A failure rolls back the transaction, publishes nothing and surfaces from `publish`.
@@ -143,10 +145,10 @@ export type PublishResult<I extends readonly AnyPublishInput[]> = {
 }
 
 export type PublishError<I extends readonly AnyPublishInput[]> = I[number][2] extends infer O
-  ? O extends { readonly commit?: infer C }
-    ? C extends (seq: number) => Effect.Effect<void, infer E>
-      ? E
-      : never
+  ? O extends { readonly commit?: infer C; readonly guard?: infer G }
+    ?
+        | (C extends (seq: number) => Effect.Effect<void, infer E> ? E : never)
+        | (G extends Effect.Effect<void, infer E> ? E : never)
     : never
   : never
 
@@ -323,6 +325,7 @@ export function configured(options?: Options) {
         type PendingEvent<E> = {
           readonly definition: Event.DurableDefinition
           readonly event: Event.Payload
+          readonly guard?: PublishOptions<E>["guard"]
           readonly commit?: (seq: number) => Effect.Effect<void, E>
         }
 
@@ -450,6 +453,7 @@ export function configured(options?: Options) {
                               )
                           }
                           const event = queued[index]
+                          if (item.guard) yield* item.guard
                           for (const projector of projectors.get(
                             versionedType(item.definition.type, item.definition.durable.version),
                           ) ?? []) {
@@ -527,10 +531,10 @@ export function configured(options?: Options) {
         function publishEvent<D extends Event.Definition, E>(
           definition: D,
           event: Event.Payload<D>,
-          commit?: PublishOptions<E>["commit"],
+          options?: PublishOptions<E>,
         ) {
           return Effect.gen(function* () {
-            if (!definition.durable && commit)
+            if (!definition.durable && (options?.commit || options?.guard))
               return yield* Effect.die(
                 new InvalidDurableEventError({
                   type: event.type,
@@ -539,7 +543,7 @@ export function configured(options?: Options) {
               )
             if (definition.durable) {
               const committed = yield* publishDurableEvents([
-                { definition, event: event as Event.Payload, commit },
+                { definition, event: event as Event.Payload, guard: options?.guard, commit: options?.commit },
               ])
               return (committed[0] ?? event) as Event.Payload<D>
             }
@@ -603,7 +607,7 @@ export function configured(options?: Options) {
         ) {
           return Effect.gen(function* () {
             const event = (yield* makePayload(definition, data, options)) as Event.Payload<D>
-            return yield* publishEvent(definition, event, options?.commit)
+            return yield* publishEvent(definition, event, options)
           })
         }
 
@@ -612,7 +616,8 @@ export function configured(options?: Options) {
             const payloads = yield* Effect.forEach(events, ([definition, data, options]) =>
               Effect.map(makePayload(definition, data, options), (event) => ({
                 definition,
-                // The tuple's own commit types are what PublishError<I> reads; the loop erases them to unknown.
+                // PublishError reads the tuple's hook types, which the loop erases to unknown.
+                guard: options?.guard as PublishOptions<PublishError<I>>["guard"],
                 commit: options?.commit as PublishOptions<PublishError<I>>["commit"],
                 event,
               })),

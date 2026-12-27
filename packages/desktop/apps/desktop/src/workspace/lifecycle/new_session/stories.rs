@@ -145,7 +145,7 @@ fn deliver_worker_created_ack(s: &mut App, tx: &mut Tx) {
     );
 }
 
-/// Simulates the partial newest-page wire response (`[user, assistant]` with a phantom trailing
+/// Simulates the partial newest-page wire response (`[assistant, user]` with a phantom trailing
 /// `cursor.next`) that lands when `session.step.started` triggers a newest-page read.
 fn deliver_step_started_partial_page(s: &mut App, tx: &mut Tx) {
     let Route::Session { id, .. } = (*s.route).clone() else { return };
@@ -167,8 +167,8 @@ fn deliver_step_started_partial_page(s: &mut App, tx: &mut Tx) {
     let now_ms = *s.now_ms;
     let payload = json!({
         "data": [
-            { "id": prompt_id, "type": "user", "time": { "created": now_ms }, "text": prompt_text },
-            { "id": reply_id, "type": "assistant", "time": { "created": now_ms + 10 }, "content": [] }
+            { "id": reply_id, "type": "assistant", "time": { "created": now_ms + 10 }, "content": [] },
+            { "id": prompt_id, "type": "user", "time": { "created": now_ms }, "text": prompt_text }
         ],
         "cursor": { "next": "cur_1" }
     });

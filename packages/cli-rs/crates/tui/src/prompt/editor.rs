@@ -3,10 +3,8 @@
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use opencode_api::generated::{
-    ExperimentalSessionWaitInput, MessageListInput, MessageListInputOrder, SessionBackgroundInput,
-    SessionInboxDelivery, SessionInboxListInput, SessionInfo, SessionInterruptInput,
-    SessionMessageAssistantContentItem, SessionMessageID, SessionMessageUser, SessionRevertClearInput,
-    SessionRevertCommitInput, SessionRevertStageInput,
+    ExperimentalSessionTakeBackInput, ExperimentalSessionWaitInput, SessionBackgroundInput, SessionInboxDelivery,
+    SessionInfo, SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageUser,
 };
 use opencode_local::cli_config::Permissions;
 use opencode_local::jsonl::empty_prompt;
@@ -25,6 +23,7 @@ use super::history::{self, History};
 use super::metadata::{self, Catalog, Display, Row};
 
 use crate::prelude::*;
+use crate::routes::session::actions;
 
 /// How long an armed interrupt waits for the second Escape.
 const INTERRUPT_WINDOW: Duration = Duration::from_secs(5);
@@ -109,9 +108,8 @@ impl Shared {
         }
     }
 
-    /// Sends `session.interrupt` for `session` after its pending ones. When `take_back` is set and the interrupt
-    /// actually stopped a run, waits for it to settle and undoes the last prompt if the model had not answered yet.
-    fn interrupt(&self, tui: &Tui, session: SessionID, take_back: bool) {
+    /// Sends `session.interrupt` for `session` after its pending ones.
+    fn interrupt(&self, tui: &Tui, session: SessionID, take_back: Option<TakeBack>) {
         let client = tui.data.client().clone();
         let previous = self.interrupted(&session);
         let (send, recv) = tokio::sync::oneshot::channel();
@@ -123,7 +121,6 @@ impl Shared {
         .boxed()
         .shared();
         self.interrupts.borrow_mut().insert(session.clone(), request.clone());
-        let cleanup = session.clone();
         let tracked = request.clone();
         tui.app.spawn(
             async move {
@@ -133,107 +130,98 @@ impl Shared {
             bind!(tui, |tui, _, result| {
                 {
                     let mut interrupts = tui.prompt.interrupts.borrow_mut();
-                    if interrupts.get(&cleanup).is_some_and(|latest| latest.ptr_eq(&tracked)) {
-                        interrupts.remove(&cleanup);
+                    if interrupts.get(&session).is_some_and(|latest| latest.ptr_eq(&tracked)) {
+                        interrupts.remove(&session);
                     }
                 }
-                match result {
+                match (result, take_back) {
                     // A repeated press finds the execution already stopping and reports nothing interrupted.
-                    Some(Ok(reply)) if take_back && reply.interrupted => wait_and_take_back(&tui, session),
-                    Some(Ok(_)) | None => {}
-                    Some(Err(error)) => {
+                    (Some(Ok(reply)), Some(target)) if reply.interrupted => target.wait(&tui),
+                    (Some(Err(error)), _) => {
                         log::warn!("interrupt failed: {error}");
                         interrupt_error(&tui, &error);
                     }
+                    _ => {}
                 }
             }),
         );
     }
 }
 
-/// Interrupting before the model has answered with text or a tool call takes the prompt back, as `/undo` does: the
-/// likeliest reason to stop that early is to reword what was just sent.
-fn wait_and_take_back(tui: &Tui, session: SessionID) {
-    let client = tui.data.client().clone();
-    let target = session.clone();
-    tui.app.spawn(
-        async move {
-            client.experimental_session_wait(&ExperimentalSessionWaitInput { session_id: session.clone() }).await?;
-            // Read from the server: the user may have left the tab meanwhile, and the store may drop its transcript.
-            let input = MessageListInput {
-                session_id: session,
-                limit: Some(20),
-                order: Some(MessageListInputOrder::Desc),
-                ..Default::default()
-            };
-            client.message_list(&input).await
-        },
-        bind!(tui, |tui, _, result| {
-            let mut newest = match result {
-                Ok(page) => page.data,
-                Err(error) => {
-                    interrupt_error(&tui, &error);
-                    return;
+/// Pin both the message and its composer before interrupting. Resuming the queue can deliver a newer prompt.
+struct TakeBack {
+    input: ExperimentalSessionTakeBackInput,
+    editor: Weak<Inner>,
+}
+
+impl TakeBack {
+    fn capture(tui: &Tui, session: &SessionID, editor: &Inner) -> Option<Self> {
+        if !editor.textarea.text().trim().is_empty() {
+            return None;
+        }
+        let message_id = tui.data.read(|state| {
+            if !state.pending(session).is_empty() || state.has_newer_messages(session) {
+                return None;
+            }
+            state.messages(session).iter().rev().find_map(|item| match item {
+                SessionMessageInfo::User(user) => Some(user.id.clone()),
+                _ => None,
+            })
+        })?;
+        let input = ExperimentalSessionTakeBackInput { session_id: session.clone(), message_id };
+        Some(Self { input, editor: editor.this.clone() })
+    }
+
+    fn wait(self, tui: &Tui) {
+        let client = tui.data.client().clone();
+        let input = ExperimentalSessionWaitInput { session_id: self.input.session_id.clone() };
+        tui.app.spawn(
+            async move { client.experimental_session_wait(&input).await },
+            bind!(tui, |tui, _, result| {
+                if let Err(error) = result {
+                    return interrupt_error(&tui, &error);
                 }
-            };
-            newest.reverse();
-            let Some(message) = unanswered_prompt(&newest) else {
-                return;
-            };
-            let prompt = crate::routes::session::actions::restored(
-                &tui.app,
-                crate::routes::session::actions::projected(
+                let message = tui.data.read(|state| unanswered_prompt(state.messages(&self.input.session_id)));
+                let Some(message) = message.filter(|message| message.id == self.input.message_id) else { return };
+                let prompt = actions::projected(
                     &message.text,
                     message.files.as_deref(),
                     message.agents.as_deref(),
                     message.skills.as_deref(),
-                ),
-            );
-            // The commit releases the prompt's `media:` files, so their bytes are read back first.
-            let (session, id) = (target.clone(), message.id);
-            crate::routes::session::actions::read_back(&tui, prompt, true, move |tui, prompt| {
-                commit_take_back(tui, session, id, prompt);
-            });
-        }),
-    );
-}
-
-/// Reverts prompt `id` for good and puts `prompt` back in the composer, unless a prompt was admitted while the
-/// interrupt settled: the commit would delete it from the inbox without a trace. The composer was empty and nothing
-/// waited when the take-back began, so anything in the inbox now came since.
-fn commit_take_back(tui: &Tui, session: SessionID, id: SessionMessageID, prompt: Value) {
-    if tui.data.read(|state| !state.pending(&session).is_empty()) {
-        return;
+                );
+                // Taking back the prompt releases its `media:` files, so read their bytes first.
+                let prompt = actions::restored(&tui.app, prompt);
+                actions::read_back(&tui, prompt, true, move |tui, prompt| self.send(tui, prompt));
+            }),
+        );
     }
-    let client = tui.data.client().clone();
-    let target = session.clone();
-    tui.app.spawn(
-        async move {
-            // The model called no tool, so any file that changed meanwhile is the user's own edit.
-            client
-                .session_revert_stage(&SessionRevertStageInput {
-                    session_id: session.clone(),
-                    message_id: id,
-                    files: Some(false),
-                })
-                .await?;
-            // The store may not have the admission yet; the server's inbox has it. Checked last, just before the
-            // commit, and a staged revert is undone.
-            let inbox = client.session_inbox_list(&SessionInboxListInput { session_id: session.clone() }).await?;
-            if !inbox.is_empty() {
-                client.session_revert_clear(&SessionRevertClearInput { session_id: session }).await?;
-                return Ok(false);
-            }
-            // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead of
-            // leaving a "reverted" notice to redo from.
-            client.session_revert_commit(&SessionRevertCommitInput { session_id: session }).await.map(|()| true)
-        },
-        bind!(tui, |tui, _, result| match result {
-            Ok(true) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone(), false),
-            Ok(false) => {}
-            Err(error) => interrupt_error(&tui, &error),
-        }),
-    );
+
+    fn can_restore(&self, tui: &Tui) -> bool {
+        tui.prompt.current.borrow().ptr_eq(&self.editor)
+            && self.editor.upgrade().is_some_and(|editor| editor.textarea.text().trim().is_empty())
+    }
+
+    fn send(self, tui: &Tui, prompt: Value) {
+        if !self.can_restore(tui) || tui.data.read(|state| !state.pending(&self.input.session_id).is_empty()) {
+            return;
+        }
+        // The server checks the unanswered tail and the inbox in the same transaction as the removal.
+        let client = tui.data.client().clone();
+        let input = self.input.clone();
+        tui.app.spawn(
+            async move { client.experimental_session_take_back(&input).await },
+            bind!(tui, |tui, _, result| match result {
+                Ok(reply) if !reply.taken => {}
+                Ok(_) if self.can_restore(&tui) => actions::append_prompt(&tui, &self.input.session_id, prompt, false),
+                Ok(_) => {
+                    // Keep a draft typed during the request and make the taken prompt available through history.
+                    let server = super::media::prompt_server(tui.data.client().base_url());
+                    tui.prompt.history.append(&tui.app, prompt, server);
+                }
+                Err(error) => interrupt_error(&tui, &error),
+            }),
+        );
+    }
 }
 
 fn interrupt_error(tui: &Tui, error: &opencode_api::error::Error) {
@@ -1121,9 +1109,7 @@ impl Inner {
             }),
         )));
         if self.interrupt.get() >= 2 {
-            // A draft or a pending prompt means the user has moved on to something else, so keep the plain interrupt.
-            let take_back =
-                self.textarea.text().trim().is_empty() && tui.data.read(|state| state.pending(&session).is_empty());
+            let take_back = TakeBack::capture(tui, &session, self);
             tui.prompt.interrupt(tui, session, take_back);
             self.interrupt.set(0);
         }

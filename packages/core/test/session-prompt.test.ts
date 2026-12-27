@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import type { FileSystem } from "@opencode/core/filesystem"
-import { DateTime, Effect, Fiber, Layer, Schema, Stream } from "effect"
+import { Context, DateTime, Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import path from "path"
 import { pathToFileURL } from "url"
 import { eq } from "drizzle-orm"
@@ -139,6 +139,7 @@ const harness = (channel?: string) =>
         Session.node,
         SessionTransfer.node,
         BlobStore.node,
+        LocationServiceMap.node,
       ]),
       [
         Bus.node.replace(Bus.configured({ persist: true })),
@@ -390,6 +391,110 @@ describe("Session.prompt", () => {
         ),
       ).not.toContainAnyValues([boundary.id, stale])
       expect(yield* SessionInbox.find(db, boundary.id)).toBeUndefined()
+    }),
+  )
+
+  it.effect("re-reads a revert staged while preparing a prompt and commits it before admission", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const boundary = yield* session.prompt({
+        sessionID,
+        text: "boundary",
+        resume: false,
+      })
+      yield* SessionInbox.promote(db, bus, sessionID, "steer")
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const locations = yield* LocationServiceMap.Service
+      const location = (yield* session.get(sessionID)).location
+      const context = yield* locations.contextEffect(location)
+      const hooks = Context.get(context, PluginHooks.Service)
+      yield* hooks.register("session", "prompt", () =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(entered, undefined)
+          yield* Deferred.await(release)
+        }),
+      )
+
+      const pending = yield* session.prompt({ sessionID, text: "after revert", resume: false }).pipe(Effect.forkScoped)
+      yield* Deferred.await(entered)
+      yield* session.revert.stage({ sessionID, messageID: boundary.id, files: false })
+      expect((yield* session.get(sessionID)).revert?.messageID).toBe(boundary.id)
+      yield* Deferred.succeed(release, undefined)
+      const admittedMessage = yield* Fiber.join(pending)
+
+      expect((yield* session.get(sessionID)).revert).toBeUndefined()
+      expect(yield* SessionInbox.find(db, boundary.id)).toBeUndefined()
+      expect(yield* admitted(admittedMessage.id)).toMatchObject({ id: admittedMessage.id, type: "user" })
+    }),
+  )
+
+  it.effect("takes back an unanswered interrupted prompt once without staging a revert", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const database = yield* Database.Service
+      const ask = yield* session.prompt({ sessionID, text: "reword", resume: false })
+      yield* SessionInbox.promote(database.db, bus, sessionID, "steer")
+      yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" })
+
+      expect(yield* session.takeBack(sessionID, ask.id)).toBe(true)
+      expect(yield* session.takeBack(sessionID, ask.id)).toBe(false)
+      expect(yield* session.messages({ sessionID })).toEqual([])
+      expect((yield* session.get(sessionID)).revert).toBeUndefined()
+    }),
+  )
+
+  it.effect("a concurrent prompt survives automatic take-back and the next admission", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const database = yield* Database.Service
+      const ask = yield* session.prompt({ sessionID, text: "reword", resume: false })
+      yield* SessionInbox.promote(database.db, bus, sessionID, "steer")
+      yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" })
+      expect(yield* admittedCount).toBe(0)
+      const first = yield* session.prompt({ sessionID, text: "A", resume: false })
+      const taken = yield* session.takeBack(sessionID, ask.id)
+      const second = yield* session.prompt({ sessionID, text: "B", resume: false })
+
+      expect(yield* admitted(first.id)).toMatchObject({ id: first.id })
+      expect(yield* admitted(second.id)).toMatchObject({ id: second.id })
+      expect(taken).toBe(false)
+      expect((yield* session.get(sessionID)).revert).toBeUndefined()
+      yield* SessionInbox.promote(database.db, bus, sessionID, "steer")
+      yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" })
+      expect(yield* session.takeBack(sessionID, ask.id)).toBe(false)
+      expect((yield* session.messages({ sessionID })).map((m) => m.id)).toContain(first.id)
+    }),
+  )
+
+  it.effect("take-back keeps an answer the interrupting client has not seen", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const database = yield* Database.Service
+      const ask = yield* session.prompt({ sessionID, text: "reword", resume: false })
+      yield* SessionInbox.promote(database.db, bus, sessionID, "steer")
+      const row = assistantRow(SessionMessage.ID.create(), 10)
+      yield* database.db
+        .insert(SessionMessageTable)
+        .values({
+          ...row,
+          data: { ...row.data, content: [{ type: "text", text: "answer" }] },
+        })
+        .run()
+        .pipe(Effect.orDie)
+      yield* Bus.reserveSequence(database.db, sessionID, 10)
+      yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" })
+      expect(yield* session.takeBack(sessionID, ask.id)).toBe(false)
+      expect((yield* session.messages({ sessionID })).map((m) => m.id)).toContain(row.id)
     }),
   )
 

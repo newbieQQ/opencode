@@ -85,9 +85,7 @@ pub struct App {
     pub(crate) inbox: rune::Tracked<Option<servers::runtime::InboxRx>>,
     pub(crate) pages: rune::Tracked<session_pages::State>,
     pub(crate) opening: rune::Tracked<Option<session_pages::Opening>>,
-    /// The server's projects and sessions. This and the other server data (transcripts, running,
-    /// stops, requests, pending, inboxes) are the server's copy, which every window of the server
-    /// holds in turn (`windows::peer`).
+    /// The server's copies of its data (below) travel together between windows (`windows::peer`).
     pub projects: rune::Tracked<Vec<Project>>,
     pub sessions: rune::Tracked<Vec<SessionInfo>>,
     pub recent_page: rune::Tracked<recent_page::Page>,
@@ -122,6 +120,8 @@ pub struct App {
     pub pending: rune::Tracked<Vec<Pending>>,
     /// Prompts sent while a session was busy that the server hasn't delivered yet, by session.
     pub inboxes: rune::Tracked<HashMap<String, Inbox>>,
+    /// Sessions deleted on this server (`session.deleted`), shared with every window through `ServerData`.
+    pub(crate) deleted_sessions: events::incoming::deleted::DeletedTombstones,
     /// This window's place in its server's peer (`windows::peer`).
     pub store: rune::Tracked<Box<windows::peer::Link>>,
     /// Where a new draft starts, and where paths resolve off a session: the folder last picked.
@@ -601,7 +601,7 @@ impl App {
     /// Asks the server for one session's info (live only).
     pub fn fetch_info(&self, id: &str) {
         if let Source::Live { requests: Some(r), .. } = &*self.source {
-            r.send(Request::Info(id.to_owned())).ok();
+            r.send(Request::Info(id.to_owned(), self.deleted_sessions.generation())).ok();
         }
     }
 

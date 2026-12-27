@@ -48,13 +48,8 @@ type Schema = Record<string, unknown> & {
 // with its first key (`messages.ses_a`).
 const allow: { case: string; field: string; deviation: string }[] = [
   { case: "server.connected@loaded", field: "requests", deviation: "D01a-store-core.md" },
-  ...["permission.asked@empty", "form.created@empty"].flatMap((name) =>
-    ["family.ses_a", "requests", "sessions.ses_a"].map((field) => ({
-      case: name,
-      field,
-      deviation: "O93-asks-by-location.md",
-    })),
-  ),
+  { case: "server.connected@empty", field: "requests", deviation: "O93-asks-by-location.md" },
+  { case: "session.execution.interrupted@loaded", field: "requests", deviation: "O93-asks-by-location.md" },
 ]
 
 const SESSIONS = ["ses_a", "ses_b"]
@@ -225,7 +220,7 @@ const routes: Record<string, { status: number; body: unknown }> = {
   "/api/reference": listed([]),
   "/api/skill": listed([]),
   "/api/shell": listed([shell]),
-  // The Rust store reads what waits by location, TS by session (O93-asks-by-location); both answers agree.
+  // Rust uses the location response directly. TS also reads the session (O93-asks-by-location).
   "/api/form": listed([{ id: "frm_1", sessionID: "ses_a", title: "Ask", fields: [sample({ $ref: "#/components/schemas/Form.Field" })] }]),
   "/api/permission/request": listed([{ id: "per_1", sessionID: "ses_a", action: "bash", resources: [] }]),
   "/api/websearch/provider": listed([]),

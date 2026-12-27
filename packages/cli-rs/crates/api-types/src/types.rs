@@ -3148,6 +3148,18 @@ pub struct ExperimentalSessionWaitInput {
     pub session_id: SessionID,
 }
 
+/// Input of `Client::experimental_session_take_back`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionTakeBackInput {
+    pub session_id: SessionID,
+    pub message_id: SessionMessageID,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSessionTakeBackOutput {
+    pub taken: bool,
+}
+
 /// Input of `Client::experimental_session_context_usage`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionContextUsageInput {

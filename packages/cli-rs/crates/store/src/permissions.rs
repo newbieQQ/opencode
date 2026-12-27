@@ -4,6 +4,7 @@ use crate::asks::Waiting;
 use crate::changes::Touched;
 use crate::core::{Asks, Effect};
 use crate::location::Location;
+use crate::reads::{ReadKey, ReadState};
 use crate::state::{Error, State};
 
 impl State {
@@ -54,6 +55,42 @@ impl State {
         if self.permissions.remove(&location, &request.0) {
             self.touch(session, Touched::PERMISSIONS);
         }
+    }
+
+    /// An interrupted tool withdraws its permission without a reply. Start a new read with its
+    /// own overlay now, so a pre-interruption response cannot restore the withdrawn request.
+    pub(crate) fn refresh_interrupted_permissions(
+        &mut self,
+        event: &SessionExecutionInterrupted,
+        effects: &mut Vec<Effect>,
+    ) {
+        let owner = event.data.session_id.as_str();
+        let pending = self.permissions.of(owner).next();
+        // A terminal event can precede the child's info. Any outstanding location list
+        // could include it. Leave completed lists and unrelated reads alone.
+        if pending.is_none() && event.location.is_none() && self.session(owner).is_none() {
+            let mut loading = Vec::new();
+            for (key, read) in &mut self.reads {
+                if let ReadKey::Permissions(at) = key
+                    && matches!(read, ReadState::Loading { .. })
+                {
+                    read.forget();
+                    loading.push(*at);
+                }
+            }
+            effects.extend(loading.into_iter().map(|at| Effect::Permissions(self.read_location(at))));
+            return;
+        }
+        let location =
+            pending.map(|item| item.location.clone()).unwrap_or_else(|| self.asked_at(event.location.as_ref(), owner));
+        let read = self.location_key(&location).and_then(|at| self.reads.get_mut(&ReadKey::Permissions(at)));
+        if pending.is_none() && !matches!(read, Some(ReadState::Loading { .. })) {
+            return;
+        }
+        if let Some(read) = read {
+            read.forget();
+        }
+        effects.push(Effect::Permissions(location));
     }
 
     /// Publishes a location's permission requests, with those asked and answered during the read.

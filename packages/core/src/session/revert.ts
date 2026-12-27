@@ -12,6 +12,7 @@ import { MessageNotFoundError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
+import { SessionInbox } from "./inbox.js"
 import { SessionMessageTable } from "./sql.js"
 
 interface BoundaryInput {
@@ -92,6 +93,51 @@ export const commit = Effect.fn("SessionRevert.commit")(function* (bus: Bus.Inte
   yield* bus.publish(SessionEvent.RevertEvent.Committed, {
     sessionID: session.id,
     to: session.revert.messageID,
+  })
+})
+
+/** Only an interrupted, unanswered tail can be returned to the composer. Run inside the commit's write transaction. */
+export const canTakeBack = Effect.fn("SessionRevert.canTakeBack")(function* (
+  db: Database.Interface["db"],
+  sessionID: SessionSchema.ID,
+  messageID: SessionMessage.ID,
+) {
+  if (yield* SessionInbox.has(db, sessionID, "input")) return false
+  const boundary = yield* db
+    .select({ seq: SessionMessageTable.seq })
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.id, messageID),
+        eq(SessionMessageTable.type, "user"),
+      ),
+    )
+    .get()
+    .pipe(Effect.orDie)
+  if (!boundary) return false
+  const rows = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), gt(SessionMessageTable.seq, boundary.seq)))
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+  const last = rows.pop()
+  if (
+    last?.type !== "idle" ||
+    !("outcome" in last.data) ||
+    last.data.outcome !== "interrupted" ||
+    rows.some((row) => row.type !== "assistant")
+  )
+    return false
+  const replies = yield* SessionHistory.withParts(db, rows)
+  return replies.every((row) => {
+    const reply = SessionHistory.decodeMessageRowSync(row)
+    return (
+      reply.type === "assistant" &&
+      !reply.content.some((part) => part.type === "tool" || (part.type === "text" && part.text.trim()))
+    )
   })
 })
 

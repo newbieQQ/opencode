@@ -178,6 +178,17 @@ function locationQuery(ref: LocationRef) {
   return { directory: ref.directory }
 }
 
+const sameLocation = (left?: LocationRef, right?: LocationRef) =>
+  left !== undefined && right !== undefined && locationKey(left) === locationKey(right)
+
+const normalizeLocation = (ref: LocationRef): LocationRef => ({ directory: ref.directory })
+
+function eventSessionID(event: OpenCodeEvent) {
+  if (event.type === "form.created") return event.data.form.sessionID
+  if (event.type === "experimental.job.updated") return event.data.info.sessionID
+  return "sessionID" in event.data ? event.data.sessionID : undefined
+}
+
 function optimisticFiles(files: SessionPromptInput["files"]) {
   const items = files?.flatMap((file) => {
     if (!file.uri.startsWith("data:")) return []
@@ -423,6 +434,7 @@ export function createData(config: CreateDataInput) {
 
   // Copies back only the emptied tool files: live events may have moved the message on since the server read it.
   function restoreMessageFiles(sessionID: string, messageID: string) {
+    if (deletedAt.has(sessionID)) return Promise.resolve()
     return api()
       .session.message.get({ sessionID, messageID })
       .then((item) => {
@@ -496,6 +508,10 @@ export function createData(config: CreateDataInput) {
   // Only these keep their older pages when the newest page is read again. A transcript that events alone built
   // has no cursor to the messages before it.
   const anchored = new Set<string>()
+  // Sessions whose transcript read published once; discovery and missed-event revalidation only target these.
+  const readTranscripts = new Set<string>()
+  // The newest message of a fetched page that an unknown read sealed its prefix at, per session.
+  const sealedPrefix = new Map<string, string | undefined>()
   // Inputs by session that an inbox read stopped listing: delivered or cancelled while the event was missed. Their
   // rows stay where they were admitted until a transcript read places or drops them.
   const stranded = new Map<string, Set<string>>()
@@ -503,16 +519,24 @@ export function createData(config: CreateDataInput) {
     typeof config.omitToolFileData === "function" ? config.omitToolFileData() : config.omitToolFileData === true
   const stored = (message: SessionMessageInfo) => (omitFiles() ? omitMessageFileData(message) : message)
   const sync = createSync()
+  let deletionEpoch = 0
+  const deletedAt = new Map<string, number>()
   let activeUpdates: Map<string, DataSessionStatus | undefined> | undefined
   // Job events that arrive while a tree's list is in flight, applied over its response: the latest info, or undefined
   // once settled.
   const jobUpdates = new Map<string, Map<string, JobInfo | undefined>>()
   const pendingUpdates = new Map<string, Map<string, SessionInboxInfo | SessionInbox.Delivery | undefined>>()
+  const permissionUpdates = new Map<string, Map<string, PermissionRequest | undefined>>()
   const formUpdates = new Map<string, Map<string, FormInfo | undefined>>()
+  // In-flight global form reads keyed by their sync key, with the normalized location each serves.
+  const globalFormUpdates = new Map<string, { location: LocationRef; updates: Map<string, FormInfo | undefined> }>()
+  const OVERLAY_LIMIT = 1024
   // Only new rows sit outside the history window. Updates to existing rows keep their place.
   type MessageRead = {
     rows: Map<string, "added" | "updated">
     parts: Map<string, PartChange>
+    created: Map<string, number>
+    overflowed?: boolean
     fallback?: string
     missed?: boolean
   }
@@ -520,6 +544,18 @@ export function createData(config: CreateDataInput) {
   // A move may race any number of family reads before we know which children they include.
   type Move = Pick<SessionInfo, "location" | "projectID" | "subpath">
   const sessionReads = new Set<Map<string, Move>>()
+
+  function recordCreated(sessionID: string, id: string, seq?: number) {
+    if (seq === undefined) return
+    const read = messageReads.get(sessionID)
+    if (!read || read.overflowed || read.created.has(id)) return
+    read.created.set(id, seq)
+    if (read.created.size > OVERLAY_LIMIT) {
+      read.overflowed = true
+      read.created.clear()
+      read.fallback = undefined
+    }
+  }
 
   function setSessionActive(sessionID: string, status: DataSessionStatus) {
     activeUpdates?.set(sessionID, status)
@@ -539,6 +575,7 @@ export function createData(config: CreateDataInput) {
   }
 
   function removePermission(sessionID: string, requestID: string) {
+    permissionUpdates.get(sessionID)?.set(requestID, undefined)
     const requests = store.session.permission[sessionID]
     if (!requests?.some((request) => request.id === requestID)) return
     setStore(
@@ -549,15 +586,31 @@ export function createData(config: CreateDataInput) {
     )
   }
 
+  function writeGlobalFormUpdate(formID: string, form: FormInfo | undefined, ref?: LocationRef) {
+    const location = ref && normalizeLocation(ref)
+    globalFormUpdates.forEach((entry) => {
+      if (location && !sameLocation(entry.location, location)) return
+      entry.updates.set(formID, form)
+    })
+  }
+
+  function setFormUpdate(sessionID: string, formID: string, form: FormInfo | undefined, ref?: LocationRef) {
+    if (sessionID === "global") {
+      writeGlobalFormUpdate(formID, form, ref)
+      return
+    }
+    formUpdates.get(sessionID)?.set(formID, form)
+  }
+
   function removeForm(sessionID: string, formID: string, ref?: LocationRef) {
-    formUpdates.get(sessionID)?.set(formID, undefined)
+    setFormUpdate(sessionID, formID, undefined, ref)
     const forms = store.session.form[sessionID]
     if (!forms) return false
-    const location = ref && locationKey(ref)
+    const location = ref && normalizeLocation(ref)
     const next = forms.filter((form) => {
       if (form.id !== formID) return true
       if (sessionID !== "global" || !location) return false
-      return !form.location || locationKey(form.location) !== location
+      return !sameLocation(form.location, location)
     })
     if (next.length === forms.length) return false
     setStore("session", "form", sessionID, next)
@@ -648,6 +701,7 @@ export function createData(config: CreateDataInput) {
   // the durable echo with an optimistic placeholder — the durable payload and
   // times replace the client's guess.
   function admitLocal(item: SessionInboxInfo) {
+    if (deletedAt.has(item.sessionID)) return
     batch(() => {
       const pending = store.session.pending[item.sessionID] ?? []
       const at = pending.findIndex((entry) => entry.id === item.id)
@@ -679,6 +733,7 @@ export function createData(config: CreateDataInput) {
   // Used by the inbox.cancelled handler and by optimistic rollback.
   function retractLocal(sessionID: string, inboxID: string) {
     batch(() => {
+      messageReads.get(sessionID)?.created.delete(inboxID)
       removePending(sessionID, inboxID)
       if (!messageIndex.get(sessionID)?.has(inboxID)) return
       message.update(sessionID, (draft, index) => {
@@ -727,9 +782,12 @@ export function createData(config: CreateDataInput) {
       index.set(item.id, messages.length)
       messages.push(item)
     },
-    insert(sessionID: string, item: SessionMessageInfo) {
+    insert(sessionID: string, item: SessionMessageInfo, seq?: number) {
       message.update(sessionID, (draft, index) => {
-        if (!index.has(item.id)) messageReads.get(sessionID)?.rows.set(item.id, "added")
+        if (!index.has(item.id)) {
+          messageReads.get(sessionID)?.rows.set(item.id, "added")
+          recordCreated(sessionID, item.id, seq)
+        }
         message.append(draft, index, item)
       })
     },
@@ -859,7 +917,7 @@ export function createData(config: CreateDataInput) {
 
   function syncMessages(sessionID: string, read: (live: MessageRead) => Promise<void>) {
     return sync.run(`session.message:${sessionID}`, async () => {
-      const live: MessageRead = { rows: new Map(), parts: new Map() }
+      const live: MessageRead = { rows: new Map(), parts: new Map(), created: new Map() }
       messageReads.set(sessionID, live)
       try {
         await read(live)
@@ -877,6 +935,8 @@ export function createData(config: CreateDataInput) {
     clearStreaming(sessionID)
     messageIndex.delete(sessionID)
     anchored.delete(sessionID)
+    readTranscripts.delete(sessionID)
+    sealedPrefix.delete(sessionID)
     stranded.delete(sessionID)
   }
 
@@ -900,9 +960,6 @@ export function createData(config: CreateDataInput) {
       }),
     )
   }
-
-  let deletionEpoch = 0
-  const deletedAt = new Map<string, number>()
 
   function clearDeleted(sessionID: string) {
     deletedAt.delete(sessionID)
@@ -937,6 +994,7 @@ export function createData(config: CreateDataInput) {
     store.session.pending[sessionID]?.forEach((item) => outbox.delete(item.id))
     clearTranscript(sessionID)
     formUpdates.delete(sessionID)
+    permissionUpdates.delete(sessionID)
     sync.invalidate(`session:${sessionID}`)
     sync.invalidate(`session.family:${sessionID}`)
     sync.invalidate(`session.pending:${sessionID}`)
@@ -962,7 +1020,117 @@ export function createData(config: CreateDataInput) {
     )
   }
 
+  async function placeSession(sessionID: string) {
+    const seen = new Set<string>()
+    let current: string | undefined = sessionID
+    while (current && !seen.has(current) && !deletedAt.has(current)) {
+      seen.add(current)
+      if (!store.session.info[current]) {
+        await result.session.sync(current).catch(() => undefined)
+        if (deletedAt.has(current)) return
+      }
+      current = store.session.info[current]?.parentID
+    }
+  }
+
+  // Locations activated by the default signal or `location.sync`; reconnect rediscovers these only.
+  const activeLocations = new Map<string, LocationRef>()
+  // Locations whose flags were invalidated by location.shutdown; reconnects skip them until something syncs them again.
+  const dormantFlags = new Set<string>()
+  // Bumped on location.shutdown so an in-flight permission discovery started before it ignores its late result.
+  const discoveryEpoch = new Map<string, number>()
+  const [canonicalDirectory, setCanonicalDirectory] = createStore<Record<string, string>>({})
+  const canonicalRef = (location: LocationRef) => {
+    const directory = canonicalDirectory[location.directory]
+    return directory ? { directory, workspaceID: location.workspaceID } : location
+  }
+  // One identity for active locations, permission discovery, and location lifecycle events: the
+  // server's canonical directory without workspace fields, matching locationQuery and store keys.
+  const locationIdentity = (ref: LocationRef) => canonicalRef(normalizeLocation(ref))
+  const locationIdentityKey = (ref: LocationRef) => locationKey(locationIdentity(ref))
+
+  function reconcileActiveLocations() {
+    Array.from(activeLocations).forEach(([key, ref]) => {
+      const location = locationIdentity(ref)
+      const identityKey = locationKey(location)
+      if (identityKey === key) return
+      activeLocations.delete(key)
+      activeLocations.set(identityKey, location)
+    })
+  }
+
+  function markActiveLocation(ref: LocationRef) {
+    const location = locationIdentity(ref)
+    activeLocations.set(locationKey(location), location)
+    reconcileActiveLocations()
+  }
+
+  function unmarkActiveLocation(ref: LocationRef) {
+    const key = locationIdentityKey(ref)
+    Array.from(activeLocations).forEach(([currentKey, location]) => {
+      if (currentKey !== key && locationIdentityKey(location) !== key) return
+      activeLocations.delete(currentKey)
+    })
+  }
+
+  function resyncTranscript(sessionID: string) {
+    sync.invalidate(`session.message:${sessionID}`)
+    refresh(() => result.session.message.sync(sessionID))
+  }
+
+  const permissionDiscovery = {
+    invalidate(ref: LocationRef) {
+      sync.invalidate(`permission.request:${locationIdentityKey(ref)}`)
+    },
+    forget(ref: LocationRef) {
+      const keys = new Set([locationKey(normalizeLocation(ref)), locationIdentityKey(ref)])
+      const canonical = locationIdentity(ref).directory
+      Object.entries(canonicalDirectory).forEach(([alias, directory]) => {
+        if (directory === canonical) keys.add(locationKey({ directory: alias }))
+      })
+      keys.forEach((key) => sync.forget(`permission.request:${key}`))
+    },
+    sync(ref: LocationRef) {
+      const location = locationIdentity(ref)
+      const key = locationKey(location)
+      return sync.run(`permission.request:${key}`, async () => {
+        if (dormantFlags.has(key) || !activeLocations.has(key)) {
+          sync.forget(`permission.request:${key}`)
+          return
+        }
+        const epoch = discoveryEpoch.get(key) ?? 0
+        const response = await api()
+          .permission.request.list({ location: locationQuery(location) })
+          .catch(() => undefined)
+        if ((discoveryEpoch.get(key) ?? 0) !== epoch || dormantFlags.has(key) || !activeLocations.has(key)) return
+        if (!response || !Array.isArray(response.data)) return
+        const requests = response.data
+        new Set(requests.map((request) => request.sessionID)).forEach((sid) => {
+          if (deletedAt.has(sid)) return
+          if (!store.session.info[sid] || !store.session.info[resolveRoot(sid)]) void placeSession(sid)
+          const current = store.session.permission[sid]
+          const missing = requests.some(
+            (request) => request.sessionID === sid && !current?.some((item) => item.id === request.id),
+          )
+          if (!missing || deletedAt.has(sid)) return
+          result.session.permission.invalidate(sid)
+          refresh(() => result.session.permission.sync(sid))
+        })
+      })
+    },
+  }
+
   function handleEvent(event: OpenCodeEvent) {
+    const sid = eventSessionID(event)
+    if (
+      sid !== undefined &&
+      sid !== "global" &&
+      deletedAt.has(sid) &&
+      event.type !== "session.created" &&
+      event.type !== "session.deleted"
+    )
+      return
+    const seq = "durable" in event && event.durable ? event.durable.seq : undefined
     if (
       "durable" in event &&
       event.durable &&
@@ -1013,15 +1181,32 @@ export function createData(config: CreateDataInput) {
         refresh(() => result.location.vcs.sync())
         refresh(() => result.project.sync())
         Object.entries(store.location).forEach(([key, data]) => {
-          if (data.flags === undefined || dormantFlags.has(key)) return
           const ref = JSON.parse(key) as [string, string | null]
           const location = { directory: ref[0], workspaceID: ref[1] ?? undefined }
+          if (data.flags === undefined || dormantFlags.has(locationIdentityKey(location))) return
           flags.invalidate(location)
           refresh(() => flags.sync(location))
         })
         Object.keys(store.jobTree).forEach((sessionID) => {
           result.job.invalidate(sessionID)
           refresh(() => result.job.sync(sessionID))
+        })
+        const defaultRef = defaultLocation()
+        if (!dormantFlags.has(locationIdentityKey(defaultRef))) markActiveLocation(defaultRef)
+        const discovered = new Set<string>()
+        Array.from(activeLocations).forEach(([key, location]) => {
+          const identity = locationIdentity(location)
+          const identityKey = locationKey(identity)
+          if (identityKey !== key) activeLocations.delete(key)
+          if (dormantFlags.has(identityKey)) {
+            activeLocations.delete(identityKey)
+            return
+          }
+          if (identityKey !== key) activeLocations.set(identityKey, identity)
+          if (discovered.has(identityKey)) return
+          discovered.add(identityKey)
+          permissionDiscovery.invalidate(identity)
+          refresh(() => permissionDiscovery.sync(identity))
         })
         return
       }
@@ -1079,35 +1264,43 @@ export function createData(config: CreateDataInput) {
         const previous = store.session.info[event.data.sessionID]?.agent
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, "agent", event.data.agent)
-        message.insert(event.data.sessionID, {
-          id: SessionMessage.ID.fromEvent(event.id),
-          type: "agent-switched",
-          agent: event.data.agent,
-          previous,
-          time: { created: event.created },
-        })
+        message.insert(
+          event.data.sessionID,
+          {
+            id: SessionMessage.ID.fromEvent(event.id),
+            type: "agent-switched",
+            agent: event.data.agent,
+            previous,
+            time: { created: event.created },
+          },
+          seq,
+        )
         return
       }
       case "session.model.selected": {
-        const current = store.session.info[event.data.sessionID]?.model
+        const sessionID = event.data.sessionID
+        const id = SessionMessage.ID.fromEvent(event.id)
+        const current = store.session.info[sessionID]?.model
         const previous = event.data.previous ?? (current ? { ...current } : undefined)
-        if (store.session.info[event.data.sessionID])
-          setStore("session", "info", event.data.sessionID, "model", reconcile(event.data.model))
-        if (!store.session.message[event.data.sessionID]) return
-        message.insert(event.data.sessionID, {
-          id: SessionMessage.ID.fromEvent(event.id),
-          type: "model-switched",
-          model: event.data.model,
-          previous,
-          time: { created: event.created },
-        })
+        if (store.session.info[sessionID]) setStore("session", "info", sessionID, "model", reconcile(event.data.model))
+        if (!store.session.message[sessionID]) {
+          if (messageReads.has(sessionID)) message.missed(sessionID)
+          return
+        }
+        message.insert(
+          sessionID,
+          { id, type: "model-switched", model: event.data.model, previous, time: { created: event.created } },
+          seq,
+        )
+        const indexAtStart = messageIndex.get(sessionID)
         refresh(() =>
           api()
-            .session.message.get({ sessionID: event.data.sessionID, messageID: SessionMessage.ID.fromEvent(event.id) })
+            .session.message.get({ sessionID, messageID: id })
             .then((item) => {
-              message.update(event.data.sessionID, (draft, index) => {
+              if (deletedAt.has(sessionID) || messageIndex.get(sessionID) !== indexAtStart) return
+              message.update(sessionID, (draft, index) => {
                 const position = index.get(item.id)
-                if (position === undefined) return message.append(draft, index, item)
+                if (position === undefined) return
                 draft[position] = item
               })
             }),
@@ -1159,13 +1352,17 @@ export function createData(config: CreateDataInput) {
             subpath: current.subpath,
           }
           setStore("session", "info", event.data.sessionID, move)
-          message.insert(event.data.sessionID, {
-            id: SessionMessage.ID.fromEvent(event.id),
-            type: "location-switched",
-            ...move,
-            previous,
-            time: { created: event.created },
-          })
+          message.insert(
+            event.data.sessionID,
+            {
+              id: SessionMessage.ID.fromEvent(event.id),
+              type: "location-switched",
+              ...move,
+              previous,
+              time: { created: event.created },
+            },
+            seq,
+          )
         }
         return
       }
@@ -1192,26 +1389,41 @@ export function createData(config: CreateDataInput) {
         return
       }
       case "session.inbox.delivered": {
-        const admitted = result.session.input.has(event.data.sessionID, event.data.inboxID)
-        removePending(event.data.sessionID, event.data.inboxID)
-        message.update(event.data.sessionID, (draft, index) => {
-          const position = index.get(event.data.inboxID)
+        const sessionID = event.data.sessionID
+        const inboxID = event.data.inboxID
+        const admitted = result.session.input.has(sessionID, inboxID)
+        const hadLocal =
+          (store.session.pending[sessionID]?.some((item) => item.id === inboxID) ?? false) ||
+          (messageIndex.get(sessionID)?.has(inboxID) ?? false)
+        removePending(sessionID, inboxID)
+        message.update(sessionID, (draft, index) => {
+          const position = index.get(inboxID)
           if (position === undefined) return
           const existing = draft[position]
           if (!existing || !admitted) return
-          messageReads.get(event.data.sessionID)?.rows.set(existing.id, "added")
+          messageReads.get(sessionID)?.rows.set(existing.id, "added")
           existing.time.created = event.created
           draft.splice(position, 1)
           draft.push(existing)
           message.reindex(draft, index, position)
+          recordCreated(sessionID, existing.id, seq)
         })
-        compacting.get(event.data.sessionID)?.observed.add(event.data.inboxID)
+        if (!hadLocal) {
+          const reading = messageReads.has(sessionID)
+          if (reading) message.missed(sessionID)
+          if (!reading && readTranscripts.has(sessionID)) {
+            result.session.message.invalidate(sessionID)
+            refresh(() => result.session.message.sync(sessionID))
+          }
+        }
+        compacting.get(sessionID)?.observed.add(inboxID)
         return
       }
       case "session.inbox.delivery.changed":
         updatePending(event.data.sessionID, event.data.inboxID, event.data.delivery)
         return
       case "session.inbox.cancelled": {
+        messageReads.get(event.data.sessionID)?.created.delete(event.data.inboxID)
         retractLocal(event.data.sessionID, event.data.inboxID)
         compacting.get(event.data.sessionID)?.observed.add(event.data.inboxID)
         return
@@ -1239,37 +1451,49 @@ export function createData(config: CreateDataInput) {
         // and produce no transcript message.
         const updateText = event.data.text
         if (updateText === undefined) return
-        message.insert(event.data.sessionID, {
-          id: SessionMessage.ID.fromEvent(event.id),
-          type: "system",
-          text: updateText,
-          description: `Instructions updated: ${Object.keys(event.data.delta).join(", ")}`,
-          metadata: event.metadata,
-          time: { created: event.created },
-        })
+        message.insert(
+          event.data.sessionID,
+          {
+            id: SessionMessage.ID.fromEvent(event.id),
+            type: "system",
+            text: updateText,
+            description: `Instructions updated: ${Object.keys(event.data.delta).join(", ")}`,
+            metadata: event.metadata,
+            time: { created: event.created },
+          },
+          seq,
+        )
         return
       case "session.synthetic":
-        message.insert(event.data.sessionID, {
-          id: SessionMessage.ID.fromEvent(event.id),
-          type: "synthetic",
-          text: event.data.text,
-          description: event.data.description,
-          metadata: event.data.metadata,
-          time: { created: event.created },
-        })
+        message.insert(
+          event.data.sessionID,
+          {
+            id: SessionMessage.ID.fromEvent(event.id),
+            type: "synthetic",
+            text: event.data.text,
+            description: event.data.description,
+            metadata: event.data.metadata,
+            time: { created: event.created },
+          },
+          seq,
+        )
         return
       case "session.shell.started":
-        message.insert(event.data.sessionID, {
-          id: SessionMessage.ID.fromEvent(event.id),
-          type: "shell",
-          shellID: event.data.shell.id,
-          command: event.data.shell.command,
-          status: event.data.shell.status,
-          exit: event.data.shell.exit,
-          metadata:
-            event.data.shell.metadata.background === true ? { ...event.metadata, background: true } : event.metadata,
-          time: { created: event.created },
-        })
+        message.insert(
+          event.data.sessionID,
+          {
+            id: SessionMessage.ID.fromEvent(event.id),
+            type: "shell",
+            shellID: event.data.shell.id,
+            command: event.data.shell.command,
+            status: event.data.shell.status,
+            exit: event.data.shell.exit,
+            metadata:
+              event.data.shell.metadata.background === true ? { ...event.metadata, background: true } : event.metadata,
+            time: { created: event.created },
+          },
+          seq,
+        )
         return
       case "session.shell.ended":
         if (!store.session.message[event.data.sessionID]) return
@@ -1315,6 +1539,7 @@ export function createData(config: CreateDataInput) {
           }
           // A failed stream can project retry state onto an assistant that already completed.
           message.clearRetry(event.data.sessionID, draft)
+          recordCreated(event.data.sessionID, event.data.assistantMessageID, seq)
           message.append(draft, index, {
             id: event.data.assistantMessageID,
             type: "assistant",
@@ -1512,14 +1737,18 @@ export function createData(config: CreateDataInput) {
       case "session.compaction.started": {
         if (event.data.inputID) removePending(event.data.sessionID, event.data.inputID)
         const id = event.data.inputID ?? SessionMessage.ID.fromEvent(event.id)
-        message.insert(event.data.sessionID, {
-          id,
-          type: "compaction",
-          status: "running",
-          reason: event.data.reason,
-          summary: "",
-          time: { created: event.created },
-        })
+        message.insert(
+          event.data.sessionID,
+          {
+            id,
+            type: "compaction",
+            status: "running",
+            reason: event.data.reason,
+            summary: "",
+            time: { created: event.created },
+          },
+          seq,
+        )
         if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
         return
       }
@@ -1529,19 +1758,33 @@ export function createData(config: CreateDataInput) {
         setSessionActive(event.data.sessionID, "idle")
         message.update(event.data.sessionID, (draft) => message.clearRetry(event.data.sessionID, draft))
         if (event.type === "session.execution.interrupted" && event.data.reason === "shutdown") return
+        if (event.type === "session.execution.interrupted" && event.data.reason === "user") {
+          const sessionID = event.data.sessionID
+          // Interrupted tools drop their requests without permission.replied. Discard any pre-stop
+          // snapshot and let the server tell us which other requests are still pending.
+          const reading = permissionUpdates.delete(sessionID)
+          if (reading || store.session.permission[sessionID]?.length) {
+            sync.forget(`session.permission:${sessionID}`)
+            refresh(() => result.session.permission.sync(sessionID))
+          }
+        }
         // Mirror the projected idle marker so turn boundaries match before the next message read.
-        message.insert(event.data.sessionID, {
-          id: SessionMessage.ID.fromEvent(event.id),
-          type: "idle",
-          outcome:
-            event.type === "session.execution.succeeded"
-              ? "succeeded"
-              : event.type === "session.execution.failed"
-                ? "failed"
-                : "interrupted",
-          ...(event.type === "session.execution.failed" ? { error: event.data.error } : {}),
-          time: { created: event.created },
-        })
+        message.insert(
+          event.data.sessionID,
+          {
+            id: SessionMessage.ID.fromEvent(event.id),
+            type: "idle",
+            outcome:
+              event.type === "session.execution.succeeded"
+                ? "succeeded"
+                : event.type === "session.execution.failed"
+                  ? "failed"
+                  : "interrupted",
+            ...(event.type === "session.execution.failed" ? { error: event.data.error } : {}),
+            time: { created: event.created },
+          },
+          seq,
+        )
         if (
           store.session.message[event.data.sessionID]?.some(
             (item) =>
@@ -1573,47 +1816,61 @@ export function createData(config: CreateDataInput) {
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, "revert", undefined)
         return
-      case "session.revert.committed":
-        if (store.session.info[event.data.sessionID]) {
-          setStore("session", "info", event.data.sessionID, "revert", undefined)
+      case "session.revert.committed": {
+        const sessionID = event.data.sessionID
+        // End any in-flight transcript read before cutting: its snapshot predates the revert.
+        const interrupted = messageReads.delete(sessionID)
+        if (store.session.info[sessionID]) {
+          setStore("session", "info", sessionID, "revert", undefined)
         }
         // The projector also deletes inbox items enqueued at or after the boundary without a cancel event. Prompt IDs
         // minted by `ascending()` sort in admission order, so this hides those at once; other IDs (automation prompts
         // are `msg_aut_*`) do not, in either direction, so read the inbox again to settle what is left.
-        const pending = store.session.pending[event.data.sessionID] ?? []
+        const pending = store.session.pending[sessionID] ?? []
         if (pending.length) {
           setStore(
             "session",
             "pending",
-            event.data.sessionID,
+            sessionID,
             pending.filter((item) => item.id < event.data.to),
           )
-          sync.invalidate(`session.pending:${event.data.sessionID}`)
-          refresh(() => result.session.pending.sync(event.data.sessionID))
+          sync.invalidate(`session.pending:${sessionID}`)
+          refresh(() => result.session.pending.sync(sessionID))
+        }
+        const sealedTail = sealedPrefix.get(sessionID)
+        const verifySeal = () => {
+          if (sealedPrefix.has(sessionID) && sealedTail !== undefined && !messageIndex.get(sessionID)?.has(sealedTail))
+            sealedPrefix.set(sessionID, undefined)
         }
         // IDs don't follow the transcript: a queued or steered prompt keeps the ID it was admitted with and moves to the
         // end on delivery, and automation prompts are `msg_aut_*`. So cut at the boundary's place.
-        if (messageIndex.get(event.data.sessionID)?.has(event.data.to)) {
-          message.update(event.data.sessionID, (draft, index) => {
+        if (messageIndex.get(sessionID)?.has(event.data.to)) {
+          message.update(sessionID, (draft, index) => {
             const position = index.get(event.data.to)
             if (position === undefined) return
-            for (const item of draft.splice(position)) index.delete(item.id)
+            for (const item of draft.splice(position)) if (item) index.delete(item.id)
           })
+          verifySeal()
+          if (interrupted) resyncTranscript(sessionID)
           return
         }
         // The boundary is older than the loaded history, so all of it was reverted: keep only inputs and read again.
-        if (!store.session.message[event.data.sessionID]?.length) return
-        anchored.delete(event.data.sessionID)
-        message.update(event.data.sessionID, (draft, index) => {
-          const inputs = new Set(result.session.input.list(event.data.sessionID))
+        if (!store.session.message[sessionID]?.length) {
+          if (interrupted) resyncTranscript(sessionID)
+          return
+        }
+        anchored.delete(sessionID)
+        message.update(sessionID, (draft, index) => {
+          const inputs = new Set(result.session.input.list(sessionID))
           const remaining = draft.filter((item) => outbox.has(item.id) || inputs.has(item.id))
           draft.splice(0, draft.length, ...remaining)
           index.clear()
           remaining.forEach((item, position) => index.set(item.id, position))
         })
-        sync.invalidate(`session.message:${event.data.sessionID}`)
-        refresh(() => result.session.message.sync(event.data.sessionID))
+        verifySeal()
+        resyncTranscript(sessionID)
         return
+      }
       case "session.compaction.delta":
         if (!store.session.message[event.data.sessionID]) return
         message.update(event.data.sessionID, (draft) => {
@@ -1621,12 +1878,16 @@ export function createData(config: CreateDataInput) {
           if (current?.status === "running") current.summary += event.data.text
         })
         return
-      case "session.compaction.ended":
-        message.update(event.data.sessionID, (draft, index) => {
+      case "session.compaction.ended": {
+        const sessionID = event.data.sessionID
+        const hadRunning =
+          store.session.message[sessionID]?.some((item) => item.type === "compaction" && item.status === "running") ??
+          false
+        message.update(sessionID, (draft, index) => {
           const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
           const current = draft[position]
           const id = current?.id ?? SessionMessage.ID.fromEvent(event.id)
-          message.changed(event.data.sessionID, id)
+          message.changed(sessionID, id)
           if (current?.type === "compaction") {
             Object.assign(current, {
               status: "completed",
@@ -1640,8 +1901,9 @@ export function createData(config: CreateDataInput) {
             })
             return
           }
-          const read = messageReads.get(event.data.sessionID)
+          const read = messageReads.get(sessionID)
           if (read) read.fallback ??= id
+          recordCreated(sessionID, id, seq)
           message.append(draft, index, {
             id,
             type: "compaction",
@@ -1656,10 +1918,19 @@ export function createData(config: CreateDataInput) {
             time: { created: event.created },
           })
         })
+        if (!hadRunning && readTranscripts.has(sessionID) && !messageReads.has(sessionID)) {
+          result.session.message.invalidate(sessionID)
+          refresh(() => result.session.message.sync(sessionID))
+        }
         return
-      case "session.compaction.failed":
-        if (event.data.inputID) removePending(event.data.sessionID, event.data.inputID)
-        message.update(event.data.sessionID, (draft, index) => {
+      }
+      case "session.compaction.failed": {
+        const sessionID = event.data.sessionID
+        if (event.data.inputID) removePending(sessionID, event.data.inputID)
+        const hadRunning =
+          store.session.message[sessionID]?.some((item) => item.type === "compaction" && item.status === "running") ??
+          false
+        message.update(sessionID, (draft, index) => {
           const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
           const current = draft[position]
           const failed: Extract<SessionMessageInfo, { type: "compaction"; status: "failed" }> = {
@@ -1673,24 +1944,31 @@ export function createData(config: CreateDataInput) {
             tokens: event.data.tokens,
             time: current?.type === "compaction" ? current.time : { created: event.created },
           }
-          message.changed(event.data.sessionID, failed.id)
+          message.changed(sessionID, failed.id)
           if (current?.type === "compaction") {
             draft[position] = failed
             return
           }
-          const read = messageReads.get(event.data.sessionID)
+          const read = messageReads.get(sessionID)
           if (read && !event.data.inputID) read.fallback ??= failed.id
+          recordCreated(sessionID, failed.id, seq)
           message.append(draft, index, failed)
         })
-        if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
+        if (event.data.inputID) compacting.get(sessionID)?.observed.add(event.data.inputID)
+        if (!event.data.inputID && !hadRunning && readTranscripts.has(sessionID) && !messageReads.has(sessionID)) {
+          result.session.message.invalidate(sessionID)
+          refresh(() => result.session.message.sync(sessionID))
+        }
         return
-      case "permission.asked":
-        if (store.session.permission[event.data.sessionID]?.some((request) => request.id === event.data.id)) return
-        setStore("session", "permission", event.data.sessionID, [
-          ...(store.session.permission[event.data.sessionID] ?? []),
-          event.data,
-        ])
+      }
+      case "permission.asked": {
+        const sessionID = event.data.sessionID
+        permissionUpdates.get(sessionID)?.set(event.data.id, event.data)
+        if (store.session.permission[sessionID]?.some((request) => request.id === event.data.id)) return
+        setStore("session", "permission", sessionID, [...(store.session.permission[sessionID] ?? []), event.data])
+        if (!store.session.info[sessionID] || !store.session.info[resolveRoot(sessionID)]) void placeSession(sessionID)
         return
+      }
       case "permission.replied":
         removePermission(event.data.sessionID, event.data.requestID)
         return
@@ -1758,14 +2036,21 @@ export function createData(config: CreateDataInput) {
         // it, and a read served before the location's VCS provider loaded has neither.
         refreshLocation("vcs", result.location.vcs, location)
         break
-      case "form.created":
-        formUpdates.get(event.data.form.sessionID)?.set(event.data.form.id, event.data.form)
-        if (store.session.form[event.data.form.sessionID]?.some((form) => form.id === event.data.form.id)) break
-        setStore("session", "form", event.data.form.sessionID, [
-          ...(store.session.form[event.data.form.sessionID] ?? []),
-          event.data.form.sessionID === "global" ? { ...event.data.form, location } : event.data.form,
-        ])
+      case "form.created": {
+        const form = event.data.form
+        setFormUpdate(form.sessionID, form.id, form, location)
+        if (!store.session.form[form.sessionID]?.some((item) => item.id === form.id))
+          setStore("session", "form", form.sessionID, [
+            ...(store.session.form[form.sessionID] ?? []),
+            form.sessionID === "global" ? { ...form, location: normalizeLocation(location) } : form,
+          ])
+        if (
+          form.sessionID !== "global" &&
+          (!store.session.info[form.sessionID] || !store.session.info[resolveRoot(form.sessionID)])
+        )
+          void placeSession(form.sessionID)
         break
+      }
       case "shell.created":
         setStore("location", locationKey(location), (data) => ({
           shell: {
@@ -1804,7 +2089,7 @@ export function createData(config: CreateDataInput) {
       case "config.updated":
         refreshLocation("config", result.location.config, location)
         // Only a running location reports config.updated, so refetching its flags boots nothing.
-        dormantFlags.delete(locationKey(location))
+        dormantFlags.delete(locationIdentityKey(location))
         refreshLocation("flags", flags, location)
         if (hasLocation("websearch", location)) refresh(() => result.location.websearch.refresh(location))
         break
@@ -1825,10 +2110,15 @@ export function createData(config: CreateDataInput) {
         break
       // Fetching here would boot the location again, so a location that was evicted for being idle never stays
       // down. Its flags keep their last value until the next sync of the location.
-      case "location.shutdown":
-        dormantFlags.add(locationKey(location))
+      case "location.shutdown": {
+        const key = locationIdentityKey(location)
+        discoveryEpoch.set(key, (discoveryEpoch.get(key) ?? 0) + 1)
+        dormantFlags.add(key)
         flags.invalidate(location)
+        unmarkActiveLocation(location)
+        permissionDiscovery.forget(location)
         break
+      }
     }
   }
 
@@ -1891,13 +2181,6 @@ export function createData(config: CreateDataInput) {
 
   const vcs = locationResource("vcs", (location) => api().vcs.get({ location }))
   const usageLimits = locationResource("usageLimits", (location) => api().experimental.usage.limits({ location }))
-  // Locations whose flags were invalidated by location.shutdown; reconnects skip them until something syncs them again.
-  const dormantFlags = new Set<string>()
-  const [canonicalDirectory, setCanonicalDirectory] = createStore<Record<string, string>>({})
-  const canonicalRef = (location: LocationRef) => {
-    const directory = canonicalDirectory[location.directory]
-    return directory ? { directory, workspaceID: location.workspaceID } : location
-  }
   // A server older than the flag endpoint answers it with a 404 and no JSON body: every flag is off there.
   const flagResource = locationResource("flags", (location) =>
     api()
@@ -1913,8 +2196,9 @@ export function createData(config: CreateDataInput) {
       return flagResource.list(location) ?? flagResource.list(canonicalRef(location))
     },
     sync: (ref?: LocationRef) => {
-      const location = canonicalRef(ref ?? defaultLocation())
-      dormantFlags.delete(locationKey(location))
+      const current = ref ?? defaultLocation()
+      const location = canonicalRef(current)
+      dormantFlags.delete(locationIdentityKey(current))
       return flagResource.sync(location)
     },
     invalidate: (ref?: LocationRef) => flagResource.invalidate(canonicalRef(ref ?? defaultLocation())),
@@ -2088,10 +2372,26 @@ export function createData(config: CreateDataInput) {
               const listed = new Set(merged.map((item) => item.id))
               const dropped = result.session.input.list(sessionID).filter((id) => !listed.has(id))
               if (dropped.length > 0) stranded.set(sessionID, new Set([...(stranded.get(sessionID) ?? []), ...dropped]))
+              const droppedRows =
+                readTranscripts.has(sessionID) && dropped.length > 0
+                  ? new Set(dropped.filter((id) => messageIndex.get(sessionID)?.has(id)))
+                  : new Set<string>()
               batch(() => {
                 setStore("session", "pending", sessionID, reconcile(merged))
                 merged.forEach(materializeInboxMessage)
+                if (droppedRows.size === 0) return
+                message.update(sessionID, (draft, index) => {
+                  if (!draft.some((item) => droppedRows.has(item.id))) return
+                  const remaining = draft.filter((item) => !droppedRows.has(item.id))
+                  draft.splice(0, draft.length, ...remaining)
+                  droppedRows.forEach((id) => index.delete(id))
+                  message.reindex(draft, index, 0)
+                })
               })
+              if (dropped.length > 0 && (droppedRows.size > 0 || readTranscripts.has(sessionID))) {
+                result.session.message.invalidate(sessionID)
+                refresh(() => result.session.message.sync(sessionID))
+              }
             } finally {
               if (pendingUpdates.get(sessionID) === updates) pendingUpdates.delete(sessionID)
             }
@@ -2348,13 +2648,17 @@ export function createData(config: CreateDataInput) {
             const history = () => {
               if (!anchored.has(sessionID)) return []
               const inputs = new Set(result.session.input.list(sessionID))
-              return (store.session.message[sessionID] ?? []).filter(
+              const rows = (store.session.message[sessionID] ?? []).filter(
                 (item) =>
                   live.rows.get(item.id) !== "added" &&
                   !outbox.has(item.id) &&
                   !inputs.has(item.id) &&
                   !stranded.get(sessionID)?.has(item.id),
               )
+              if (!sealedPrefix.has(sessionID)) return rows
+              const tail = sealedPrefix.get(sessionID)
+              const at = tail === undefined ? -1 : rows.findIndex((item) => item.id === tail)
+              return at < 0 ? [] : rows.slice(0, at + 1)
             }
             const newest = await api()
               .message.list({
@@ -2395,7 +2699,12 @@ export function createData(config: CreateDataInput) {
             if (live.fallback) {
               const settled = result.session.message.get(sessionID, live.fallback)
               const row = fetched.findLast((item) => item.type === "compaction")
-              if (row?.status === "running" && settled?.type === "compaction" && settled.status !== "running") {
+              const replacing =
+                row !== undefined &&
+                row.status === "running" &&
+                settled?.type === "compaction" &&
+                settled.status !== "running"
+              if (replacing) {
                 fetched[fetched.indexOf(row)] = {
                   ...settled,
                   id: row.id,
@@ -2403,16 +2712,13 @@ export function createData(config: CreateDataInput) {
                   metadata: row.metadata ?? settled.metadata,
                 }
                 live.rows.delete(settled.id)
-              } else if (
-                row &&
-                settled?.type === "compaction" &&
-                row.id !== settled.id &&
-                row.reason === settled.reason &&
-                ((row.status === "completed" && settled.status === "completed" && row.summary === settled.summary) ||
-                  (row.status === "failed" && settled.status === "failed" && row.error.type === settled.error.type))
-              ) {
-                // A previous compaction can have the same outcome. Let a fresh page resolve the identity.
-                live.rows.delete(settled.id)
+                live.created.delete(settled.id)
+              }
+              if (!replacing && row && row.id !== settled?.id) {
+                if (settled) {
+                  live.rows.delete(settled.id)
+                  live.created.delete(settled.id)
+                }
                 message.missed(sessionID)
               }
             }
@@ -2427,11 +2733,41 @@ export function createData(config: CreateDataInput) {
             const local = (store.session.message[sessionID] ?? []).filter(
               (item) =>
                 !ids.has(item.id) &&
-                (outbox.has(item.id) || admitted.has(item.id) || live.rows.get(item.id) === "added"),
+                (outbox.has(item.id) || admitted.has(item.id)) &&
+                !stranded.get(sessionID)?.has(item.id),
             )
             // The pages the reader loaded stay when the fetched messages start inside them: the messages before
             // that point cannot have been removed, since a revert removes from its boundary to the end.
             const kept = before(history(), fetched)
+            const keptIds = new Set((kept ?? []).map((item) => item.id))
+            const storedRows = store.session.message[sessionID] ?? []
+            const storedIndex = messageIndex.get(sessionID)
+            const streamed = [...live.created.entries()]
+              .flatMap(([id, seq]) => {
+                const position = storedIndex?.get(id)
+                const item = position === undefined ? undefined : storedRows[position]
+                if (!item) return []
+                if (ids.has(id) || keptIds.has(id) || outbox.has(id) || admitted.has(id)) return []
+                if (stranded.get(sessionID)?.has(id)) return []
+                return [{ item, seq }]
+              })
+              .toSorted((a, b) => a.seq - b.seq)
+            const anchor = fetched.reduce<number | undefined>((min, item) => {
+              const seq = live.created.get(item.id)
+              if (seq === undefined) return min
+              return min === undefined || seq < min ? seq : min
+            }, undefined)
+            const effectiveNext = kept ? store.session.messageCursor[sessionID] : pages.at(-1)?.cursor.next
+            const unknown =
+              live.overflowed === true || (effectiveNext !== undefined && anchor === undefined && streamed.length > 0)
+            const retained = unknown
+              ? []
+              : effectiveNext === undefined
+                ? streamed
+                : streamed.filter(({ seq }) => anchor === undefined || seq > anchor)
+            const unresolved = (store.session.message[sessionID] ?? []).some(
+              (item) => stranded.get(sessionID)?.has(item.id) && !ids.has(item.id),
+            )
             const latest = (item: SessionMessageInfo) => {
               if (!live.rows.has(item.id)) return item
               const current = result.session.message.get(sessionID, item.id)
@@ -2456,6 +2792,7 @@ export function createData(config: CreateDataInput) {
                 return read ? latest(read) : item
               }),
               ...fetched.map(latest),
+              ...retained.map(({ item }) => item),
               ...local,
             ]
             // The transcript only holds delivered input, so a pending row it contains missed its
@@ -2467,7 +2804,10 @@ export function createData(config: CreateDataInput) {
                 removePending(sessionID, id)
               })
               anchored.add(sessionID)
+              readTranscripts.add(sessionID)
               stranded.delete(sessionID)
+              if (unknown) sealedPrefix.set(sessionID, fetched.at(-1)?.id)
+              if (!unknown) sealedPrefix.delete(sessionID)
               // Reloaded streams wait for full values. Streams updated during the read retain their prefixes.
               const next = new Map(messages.map((message, index) => [message.id, index]))
               clearStreaming(sessionID, (id, key) => {
@@ -2479,6 +2819,7 @@ export function createData(config: CreateDataInput) {
               // Kept pages keep the cursor to the page before them.
               if (!kept) setStore("session", "messageCursor", sessionID, pages.at(-1)?.cursor.next ?? undefined)
             })
+            if (unknown || unresolved) message.missed(sessionID)
           })
         },
         more(sessionID: string) {
@@ -2494,6 +2835,8 @@ export function createData(config: CreateDataInput) {
             signal?: AbortSignal
             /** Runs synchronously inside the store-publication batch. */
             beforePublish?: () => void
+            /** Retry once from the latest cursor if a newer read replaces the transcript meanwhile. */
+            retryOnCursorChange?: boolean
           },
         ) {
           const signal = options?.signal
@@ -2513,40 +2856,49 @@ export function createData(config: CreateDataInput) {
             })()
             if ((!options?.all && published) || signal?.aborted) return
           }
-          const cursor = store.session.messageCursor[sessionID]
-          if (!cursor || signal?.aborted) return
+          const initial = store.session.messageCursor[sessionID]
+          if (!initial || signal?.aborted) return
           setStore("session", "messageLoading", sessionID, true)
           const owns = (): boolean => messageLoads.get(sessionID) === request
+          const allowRetry = Boolean(options?.all || options?.retryOnCursorChange)
           const request = (async () => {
-            const fetched: SessionMessageInfo[] = []
-            let next: string | undefined = cursor
-            do {
-              const response = await api().message.list(
-                {
-                  sessionID,
-                  limit: options?.all ? 200 : messagePageLimit,
-                  cursor: next,
-                },
-                { signal },
-              )
-              if (signal?.aborted || !owns()) return
-              fetched.push(...response.data.map(stored))
-              next = response.cursor.next ?? undefined
-              if (!options?.all) break
-            } while (next)
-            // A newer read replaced the transcript this page continues, so the page no longer adjoins it.
-            if (store.session.messageCursor[sessionID] !== cursor) return
-            // A jump through history publishes once, not once per page of offscreen messages.
-            const existing = store.session.message[sessionID] ?? []
-            const ids = new Set(existing.map((item) => item.id))
-            const messages = [...fetched.reverse().filter((item) => !ids.has(item.id)), ...existing]
-            batch(() => {
-              options?.beforePublish?.()
-              messageIndex.set(sessionID, new Map(messages.map((item, position) => [item.id, position])))
-              setStore("session", "message", sessionID, reconcile(messages))
-              setStore("session", "messageCursor", sessionID, next)
-            })
-            return true
+            let cursor = initial
+            let attempts = 0
+            while (cursor && !signal?.aborted) {
+              const fetched: SessionMessageInfo[] = []
+              let next: string | undefined = cursor
+              do {
+                const response = await api().message.list(
+                  {
+                    sessionID,
+                    limit: options?.all ? 200 : messagePageLimit,
+                    cursor: next,
+                  },
+                  { signal },
+                )
+                if (signal?.aborted || !owns()) return
+                fetched.push(...response.data.map(stored))
+                next = response.cursor.next ?? undefined
+                if (!options?.all) break
+              } while (next)
+              const current = store.session.messageCursor[sessionID]
+              if (current === cursor) {
+                // A jump through history publishes once, not once per page of offscreen messages.
+                const existing = store.session.message[sessionID] ?? []
+                const ids = new Set(existing.map((item) => item.id))
+                const messages = [...fetched.reverse().filter((item) => !ids.has(item.id)), ...existing]
+                batch(() => {
+                  options?.beforePublish?.()
+                  messageIndex.set(sessionID, new Map(messages.map((item, position) => [item.id, position])))
+                  setStore("session", "message", sessionID, reconcile(messages))
+                  setStore("session", "messageCursor", sessionID, next)
+                })
+                return true
+              }
+              if (!allowRetry || !owns() || signal?.aborted || attempts >= 1 || current === undefined) return
+              attempts += 1
+              cursor = current
+            }
           })()
             .catch((error) => {
               if (!signal?.aborted) throw error
@@ -2573,11 +2925,27 @@ export function createData(config: CreateDataInput) {
         sync(sessionID: string) {
           return sync.run(`session.permission:${sessionID}`, async () => {
             const started = deletionEpoch
-            const list = await api().permission.list({ sessionID }).catch(evictMissing)
-            if ((deletedAt.get(sessionID) ?? 0) > started) return
-            // Most synced sessions have nothing pending; storing an empty list still wakes every family reader.
-            if (list.length === 0 && !store.session.permission[sessionID]?.length) return
-            setStore("session", "permission", sessionID, list)
+            const updates = new Map<string, PermissionRequest | undefined>()
+            permissionUpdates.set(sessionID, updates)
+            try {
+              const list = await api().permission.list({ sessionID }).catch(evictMissing)
+              if (permissionUpdates.get(sessionID) !== updates) return
+              if ((deletedAt.get(sessionID) ?? 0) > started) return
+              const merged = new Map(list.map((request) => [request.id, request]))
+              updates.forEach((request, id) => {
+                if (request) {
+                  merged.set(id, request)
+                  return
+                }
+                merged.delete(id)
+              })
+              const requests = [...merged.values()]
+              // Most synced sessions have nothing pending; storing an empty list still wakes every family reader.
+              if (requests.length === 0 && !store.session.permission[sessionID]?.length) return
+              setStore("session", "permission", sessionID, requests)
+            } finally {
+              if (permissionUpdates.get(sessionID) === updates) permissionUpdates.delete(sessionID)
+            }
           })
         },
         invalidate(sessionID: string) {
@@ -2609,35 +2977,66 @@ export function createData(config: CreateDataInput) {
           const key = `session.form:${sessionID}:${sessionID === "global" ? locationKey(ref ?? defaultLocation()) : ""}`
           return sync.run(key, async () => {
             if (sessionID === "global") {
-              const response = await api().form.list({
-                location: locationQuery(ref ?? defaultLocation()),
-              })
-              const location = {
-                directory: response.location.directory,
+              const updates = new Map<string, FormInfo | undefined>()
+              const entry = { location: normalizeLocation(ref ?? defaultLocation()), updates }
+              globalFormUpdates.set(key, entry)
+              try {
+                const response = await api().form.list({
+                  location: locationQuery(ref ?? defaultLocation()),
+                })
+                const location = normalizeLocation(response.location)
+                entry.location = location
+                const locationID = locationKey(location)
+                const forms = new Map<string, FormWithLocation>()
+                response.data
+                  .filter((form) => form.sessionID === "global")
+                  .forEach((form) => forms.set(form.id, { ...form, location }))
+                updates.forEach((form, id) => {
+                  if (form) {
+                    forms.set(id, { ...form, location })
+                    return
+                  }
+                  forms.delete(id)
+                })
+                setStore("session", "form", sessionID, [
+                  ...(store.session.form[sessionID] ?? []).filter(
+                    (form) => form.location && locationKey(form.location) !== locationID,
+                  ),
+                  ...forms.values(),
+                ])
+                response.data
+                  .filter((form) => form.sessionID !== "global" && !deletedAt.has(form.sessionID))
+                  .forEach((form) => {
+                    const sid = form.sessionID
+                    if (!store.session.info[sid] || !store.session.info[resolveRoot(sid)]) void placeSession(sid)
+                    if (store.session.form[sid]?.some((item) => item.id === form.id)) return
+                    result.session.form.invalidate(sid)
+                    refresh(() => result.session.form.sync(sid))
+                  })
+              } finally {
+                if (globalFormUpdates.get(key) === entry) globalFormUpdates.delete(key)
               }
-              const locationID = locationKey(location)
-              setStore("session", "form", sessionID, [
-                ...(store.session.form[sessionID] ?? []).filter(
-                  (form) => form.location && locationKey(form.location) !== locationID,
-                ),
-                ...response.data.filter((form) => form.sessionID === "global").map((form) => ({ ...form, location })),
-              ])
               return
             }
+            const started = deletionEpoch
             const updates = new Map<string, FormInfo | undefined>()
             formUpdates.set(sessionID, updates)
             try {
               const list = await api().session.form.list({ sessionID }).catch(evictMissing)
               if (formUpdates.get(sessionID) !== updates) return
+              if ((deletedAt.get(sessionID) ?? 0) > started) return
               if (!list.length && !updates.size && !store.session.form[sessionID]?.length) return
               const forms = new Map(list.map((item) => [item.id, item]))
               updates.forEach((form, id) => {
-                if (form) forms.set(id, form)
-                else forms.delete(id)
+                if (form) {
+                  forms.set(id, form)
+                  return
+                }
+                forms.delete(id)
               })
               setStore("session", "form", sessionID, [...forms.values()])
             } finally {
-              formUpdates.delete(sessionID)
+              if (formUpdates.get(sessionID) === updates) formUpdates.delete(sessionID)
             }
           })
         },
@@ -2759,7 +3158,14 @@ export function createData(config: CreateDataInput) {
           const key = locationKey(location)
           if (!store.location[key]) setStore("location", key, {})
           setStore("location", key, "info", location)
-          if (location.directory !== current.directory) setCanonicalDirectory(current.directory, location.directory)
+          if (
+            location.directory !== current.directory &&
+            canonicalDirectory[current.directory] !== location.directory
+          ) {
+            permissionDiscovery.forget(current)
+            setCanonicalDirectory(current.directory, location.directory)
+            reconcileActiveLocations()
+          }
           if (!ref) {
             setDefaultLocation({ directory: location.directory })
           }
@@ -2768,6 +3174,7 @@ export function createData(config: CreateDataInput) {
       async sync(ref?: LocationRef) {
         await result.location.syncInfo(ref)
         const location = ref ?? defaultLocation()
+        markActiveLocation(location)
         await Promise.all([
           flags.sync(location),
           result.location.vcs.sync(location),
@@ -2782,6 +3189,7 @@ export function createData(config: CreateDataInput) {
           result.location.skill.sync(location),
           result.shell.sync(location),
           result.session.form.sync("global", location),
+          permissionDiscovery.sync(location),
         ])
       },
       invalidate(ref?: LocationRef) {
@@ -2801,6 +3209,7 @@ export function createData(config: CreateDataInput) {
         flags.invalidate(location)
         result.shell.invalidate(location)
         result.session.form.invalidate("global", location)
+        permissionDiscovery.invalidate(location)
       },
       vcs: { info: vcs.list, sync: vcs.sync, invalidate: vcs.invalidate },
       flag(key: string, ref?: LocationRef) {

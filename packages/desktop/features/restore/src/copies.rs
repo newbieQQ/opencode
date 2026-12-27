@@ -420,7 +420,7 @@ pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
                 reading.remove(&(server.clone(), id.clone()));
             }
         }
-        if !host.same_peer_key(&server, &host.active_server()) || host.has_transcript(&id) {
+        if !host.same_peer_key(&server, &host.active_server()) || host.has_transcript(&id) || host.session_deleted(&server, &id) {
             continue;
         }
         #[cfg(target_arch = "wasm32")]

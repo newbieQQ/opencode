@@ -17,7 +17,7 @@ use super::transfer::Descent;
 pub use super::view::Row;
 use super::view::RowLabel;
 pub use types::{
-    Active, AdmittedPose, EditOp, Effect, Event, GONE_SECS, MUTATION_TIMEOUT_SECS, Operation,
+    Active, AdmittedPose, EditOp, Effect, Event, First, GONE_SECS, MUTATION_TIMEOUT_SECS, Operation,
     ReorderKind, RestoreEdit, Stage, State, UNDO_DOUBT_SECS, Undone,
 };
 
@@ -318,13 +318,13 @@ impl Queue {
             }
             Event::EditConfirm { delivery, reverted, prompt, admission, ids, now } => self.confirm(Confirm { delivery, reverted, prompt, admission, ids }, rows, base_rows, now),
             Event::ReorderRequested { ids, reverted, rows: current, now } => self.reorder(ids, reverted, current, base_rows, now),
-            Event::FirstRequested { id, after, reverted, force, now } => {
+            Event::FirstRequested { first, reverted, force, now } => {
                 if reverted { return Effects::one(Effect::Reverted); }
                 if !force {
-                    let Some(pos) = rows.iter().position(|r| r.id == id) else { return Effects::none() };
-                    if pos == after_index(rows, &id, &after) { return Effects::none(); }
+                    let Some(pos) = rows.iter().position(|r| r.id == first.id) else { return Effects::none() };
+                    if pos == after_index(rows, &first.id, &first.after) { return Effects::none(); }
                 }
-                self.enqueue(Operation::First { id, after }, base_rows, now)
+                self.enqueue(Operation::First(first), base_rows, now)
             }
             Event::SteerFirstRequested { now } => self.steer_first(rows, base_rows, now),
             Event::Requested { operation, now } => self.request(operation, rows, base_rows, now),
@@ -535,7 +535,7 @@ impl Queue {
             Operation::Steer { id } | Operation::Remove { id } | Operation::Undo { id, .. } => vec![id.clone()],
             Operation::Edit(_) | Operation::Reorder { .. } => active.operation.moved().iter().map(|(o, _)| o.clone()).collect(),
             Operation::Requeue { id } => { self.gone.retain(|(g, _)| g != id); Vec::new() }
-            Operation::Delete { .. } | Operation::First { .. } => Vec::new(),
+            Operation::Delete { .. } | Operation::First(_) => Vec::new(),
         };
         self.hide(confirmed, now);
         let moved = active.operation.moved().to_vec();
@@ -606,11 +606,11 @@ fn after_index(rows: &[Row], id: &str, after: &[String]) -> usize {
 
 /// Turns a waiting [`Operation::First`] into an active [`Operation::Reorder`] against `base_rows`.
 pub(super) fn activate(operation: Operation, base_rows: &[Row]) -> Operation {
-    let Operation::First { id, after } = operation else { return operation };
-    let mut rows: Vec<Row> = base_rows.iter().filter(|r| r.id != id).cloned().collect();
-    if let Some(first) = base_rows.iter().find(|r| r.id == id).cloned() {
-        let at = after_index(base_rows, &id, &after).min(rows.len());
-        rows.insert(at, first);
+    let Operation::First(first) = operation else { return operation };
+    let mut rows: Vec<Row> = base_rows.iter().filter(|r| r.id != first.id).cloned().collect();
+    if let Some(row) = base_rows.iter().find(|r| r.id == first.id).cloned() {
+        let at = after_index(base_rows, &first.id, &first.after).min(rows.len());
+        rows.insert(at, row);
     }
-    Operation::Reorder { kind: ReorderKind::First { id, after }, rows, moved: Vec::new() }
+    Operation::Reorder { kind: ReorderKind::First(first), rows, moved: Vec::new() }
 }

@@ -412,7 +412,7 @@ impl Transcript {
     pub fn new(session: String, messages: Vec<Message>) -> Self {
         let structural_rev = super::transcript::next_transcript_rev();
         let index = super::turn::IndexCell::new_for(&messages, structural_rev);
-        Self { session, messages, cold: Packing::Hot, append_proofs: super::transcript::TextAppendTracker::Empty, structural_rev, index }
+        Self { session, messages, cold: Packing::Hot, append_proofs: super::transcript::TextAppendTracker::Empty, structural_rev, index, deliveries: None }
     }
     #[inline] pub fn has_cold(&self) -> bool { self.cold.is_tiered() }
     #[inline] pub fn cold_chunks(&self) -> &[ColdChunk] { self.cold.chunks() }

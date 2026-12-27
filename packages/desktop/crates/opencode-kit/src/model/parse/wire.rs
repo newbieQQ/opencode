@@ -64,6 +64,8 @@ pub struct WireMessagePage {
 pub(crate) const WIRE_PAGE_PARALLEL_MIN_BYTES: usize = parallel::PARALLEL_MIN_BYTES;
 
 /// Decodes a message page (or single-message `/message/:id` response) from raw UTF-8 JSON bytes.
+/// Server pages arrive newest-first (descending); returned `messages` are oldest-first while
+/// `stubs` keep the server wire's descending order.
 pub fn parse_wire_page(bytes: &[u8]) -> Result<WireMessagePage, serde_json::Error> {
     #[cfg(not(target_arch = "wasm32"))]
     if bytes.len() >= parallel::PARALLEL_MIN_BYTES {
@@ -104,7 +106,7 @@ fn parse_wire_page_shared_clean(bytes: Arc<Vec<u8>>) -> Result<WireMessagePage, 
         })
         .is_some()
         {
-            return Ok(WireMessagePage { messages: finalize_messages(items), stubs, next_cursor });
+            return Ok(WireMessagePage { messages: finalize_messages_ordered(items, true), stubs, next_cursor });
         }
     }
     parse_wire_page_seq(text)
@@ -129,7 +131,7 @@ fn parse_wire_page_str(text: &str) -> Result<WireMessagePage, serde_json::Error>
         })
         .is_some()
         {
-            return Ok(WireMessagePage { messages: finalize_messages(items), stubs, next_cursor });
+            return Ok(WireMessagePage { messages: finalize_messages_ordered(items, true), stubs, next_cursor });
         }
     }
     parse_wire_page_seq(text)
@@ -316,18 +318,19 @@ opt_str_field_map!(WireErrorResponse, "body");
 opt_str_field_map!(WireRetryError, "message");
 opt_str_field_map!(WireCursor, "next");
 
-struct DataField(Vec<Message>, Vec<MessageStub>);
+/// HTTP arrays are newest-first. Fixtures retain their chronological sort.
+struct DataField<const DESC: bool = false>(Vec<Message>, Vec<MessageStub>);
 
-impl<'de> de::Deserialize<'de> for DataField {
+impl<'de, const DESC: bool> de::Deserialize<'de> for DataField<DESC> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            lenient_arms!(DataField, DataField(Vec::new(), Vec::new()));
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<DataField, A::Error> {
-                let (m, s) = decode_data_seq(seq)?;
+        struct V<const NEWEST_FIRST: bool>;
+        impl<'de, const NEWEST_FIRST: bool> Visitor<'de> for V<NEWEST_FIRST> {
+            lenient_arms!(DataField<NEWEST_FIRST>, DataField(Vec::new(), Vec::new()));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<DataField<NEWEST_FIRST>, A::Error> {
+                let (m, s) = decode_data_seq(seq, NEWEST_FIRST)?;
                 Ok(DataField(m, s))
             }
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<DataField, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<DataField<NEWEST_FIRST>, A::Error> {
                 let OptEnvelope(env) = EnvVisitor.visit_map(map)?;
                 let mut messages = Vec::new();
                 let mut stubs = Vec::new();
@@ -338,7 +341,7 @@ impl<'de> de::Deserialize<'de> for DataField {
                 Ok(DataField(messages, stubs))
             }
         }
-        d.deserialize_any(V)
+        d.deserialize_any(V::<DESC>)
     }
 }
 
@@ -350,7 +353,7 @@ impl<'de> Visitor<'de> for PageVisitor {
     fn visit_unit<E: de::Error>(self) -> Result<WireMessagePage, E> { Ok(WireMessagePage::default()) }
     fn visit_none<E: de::Error>(self) -> Result<WireMessagePage, E> { Ok(WireMessagePage::default()) }
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<WireMessagePage, A::Error> {
-        let (messages, stubs) = decode_data_seq(seq)?;
+        let (messages, stubs) = decode_data_seq(seq, true)?;
         Ok(WireMessagePage { messages, stubs, next_cursor: None })
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<WireMessagePage, A::Error> {
@@ -358,7 +361,7 @@ impl<'de> Visitor<'de> for PageVisitor {
         while let Some(k) = map.next_key::<KeyStr<'de>>()? {
             match &*k {
                 "data" => {
-                    let DataField(messages, stubs) = map.next_value()?;
+                    let DataField(messages, stubs) = map.next_value::<DataField<true>>()?;
                     page.messages = messages;
                     page.stubs = stubs;
                 }
@@ -370,7 +373,7 @@ impl<'de> Visitor<'de> for PageVisitor {
     }
 }
 
-fn decode_data_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(Vec<Message>, Vec<MessageStub>), A::Error> {
+fn decode_data_seq<'de, A: SeqAccess<'de>>(mut seq: A, desc: bool) -> Result<(Vec<Message>, Vec<MessageStub>), A::Error> {
     let mut stubs = Vec::new();
     let mut items: Vec<(i64, Option<SharedStr>, Message)> = Vec::new();
     while let Some(OptEnvelope(env)) = seq.next_element()? {
@@ -382,11 +385,19 @@ fn decode_data_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(Vec<Message>, 
         }
     }
     stubs.shrink_to_fit();
-    Ok((finalize_messages(items), stubs))
+    Ok((finalize_messages_ordered(items, desc), stubs))
 }
 
-fn finalize_messages(mut items: Vec<(i64, Option<SharedStr>, Message)>) -> Vec<Message> {
-    items.sort_by(|a, b| (a.0, a.1.as_deref()).cmp(&(b.0, b.1.as_deref())));
+fn finalize_messages(items: Vec<(i64, Option<SharedStr>, Message)>) -> Vec<Message> {
+    finalize_messages_ordered(items, false)
+}
+
+fn finalize_messages_ordered(mut items: Vec<(i64, Option<SharedStr>, Message)>, desc: bool) -> Vec<Message> {
+    if desc {
+        items.reverse();
+    } else {
+        items.sort_by(|a, b| (a.0, a.1.as_deref()).cmp(&(b.0, b.1.as_deref())));
+    }
     let mut messages: Vec<Message> = items.into_iter().map(|(_, _, m)| m).collect();
     let last = messages.len().saturating_sub(1);
     for (idx, m) in messages.iter_mut().enumerate() {
@@ -418,7 +429,7 @@ pub fn parse_fixture_json(src: &str) -> Result<(Value, FixtureMessages), serde_j
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<MessagesMap, A::Error> {
                     let mut out = Vec::new();
                     while let Some(id) = map.next_key::<String>()? {
-                        let DataField(msgs, _) = map.next_value()?;
+                        let DataField(msgs, _) = map.next_value::<DataField>()?;
                         out.push((id, msgs));
                     }
                     Ok(MessagesMap(out))

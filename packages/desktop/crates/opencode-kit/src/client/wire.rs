@@ -31,8 +31,8 @@ pub enum FlagsOutcome {
 
 #[derive(Clone)]
 pub enum Incoming {
-    Sessions { sessions: Vec<SessionInfo>, epoch: u64 },
-    Info(SessionInfo),
+    Sessions { sessions: Vec<SessionInfo>, epoch: u64, del_gen: u64 },
+    Info(SessionInfo, u64),
     LookupMissing(String),
     Inbox { session: String, since: u64, result: Result<Vec<Value>, WireError> },
     /// Every worktree, and those of them OpenCode made (`managed`).
@@ -227,7 +227,7 @@ pub enum TicketKind {
 
 pub enum Request {
     Session(String),
-    Sessions { epoch: u64 },
+    Sessions { epoch: u64, del_gen: u64 },
     /// The server's project list (`/api/project`).
     Projects,
     /// The server's default location (`GET /api/location` with no directory), replied as
@@ -238,10 +238,10 @@ pub enum Request {
     /// `req` identifies the request, so overlapping fetches for one directory stay apart.
     Flags { directory: Option<String>, req: u64 },
     /// One session's info (`time.idle`/`time.viewed` after it finishes or someone views it).
-    Info(String),
+    Info(String, u64),
     /// [`Request::Info`] for a session named in a message, which may not exist: replied as
     /// `Incoming::Info`, or `Incoming::LookupMissing` when the server can't give it.
-    Lookup(String),
+    Lookup(String, u64),
     Pending { session: String, directory: Option<String>, epoch: u64 },
     /// A session's undelivered items (`Incoming::Inbox`), stamped with the inbox's start revision.
     Inbox { session: String, since: u64 },

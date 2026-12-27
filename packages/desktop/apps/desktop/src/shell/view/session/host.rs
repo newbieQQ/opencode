@@ -45,7 +45,7 @@ pub(super) fn resolve_fork_source<'a>(app: &'a App, session: &str, trigger_looku
         && let Some(r) = requests
         && app.kernel.slots.untracked(&crate::mentions::SESSION_REFS).mark_asked_on(srv, source_id, |old| find(old).is_some(), same)
     {
-        r.send(Request::Lookup(source_id.to_owned())).ok();
+        r.send(Request::Lookup(source_id.to_owned(), app.deleted_sessions.generation())).ok();
     }
     Some(ForkSourceRef::Unloaded { id: source_id })
 }

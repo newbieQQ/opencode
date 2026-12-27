@@ -41,7 +41,7 @@ pub(crate) struct InboxModule {
     prompt_delivered_landed: fn(&mut App, &str, &str, bool),
     settle_inbox: fn(&mut App, &str, &[String]),
     admit_with: fn(&mut App, &str, Prompt, Delivery, bool) -> bool,
-    first_queued: fn(&mut App, &str, &str, Vec<String>, bool),
+    first_queued: fn(&mut App, &str, machine::First, bool),
     first_steerable: fn(&App, &str) -> Option<machine::Row>,
     steer_first: fn(&mut App, &str),
     steer_queued: fn(&mut App, &str, &str),
@@ -73,7 +73,7 @@ pub(crate) struct InboxModule {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(crate) drop_cancelled: fn(&mut App, &str, &str) -> bool,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    pub(crate) drop_session: fn(&mut App, &str) -> bool,
+    pub(crate) drop_session: fn(&mut App, &str) -> Vec<Sent>,
     open_outbox: fn(&mut App),
     listen_outbox: fn(&App),
     show_outbox: fn(&mut App),
@@ -133,7 +133,7 @@ fn build_module() -> InboxModule {
         prompt_delivered_landed: |s, sid, id, had| opencode_feature_inbox::queue::prompt_delivered_landed(s, sid, id, had),
         settle_inbox: |s, sid, fetched| opencode_feature_inbox::queue::settle_inbox(s, sid, fetched),
         admit_with: |s, sid, prompt, delivery, first| opencode_feature_inbox::queue::admit_with(s, sid, prompt, delivery, first),
-        first_queued: |s, sid, id, after, force| opencode_feature_inbox::queue::first_queued(s, sid, id, after, force),
+        first_queued: |s, sid, first, force| opencode_feature_inbox::queue::first_queued(s, sid, first, force),
         first_steerable: |s, sid| opencode_feature_inbox::queue::first_steerable(s, sid),
         steer_first: |s, sid| opencode_feature_inbox::queue::steer_first(s, sid),
         steer_queued: |s, sid, id| opencode_feature_inbox::queue::steer_queued(s, sid, id),
@@ -231,8 +231,16 @@ pub(super) fn cancel_for_server(s: &mut App, server: &ServerKey) {
 pub(super) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String]) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     let _ = (s, server, ids);
+    // Each window owns its own deferred sends, even when the outbox is shared.
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     { crate::send_failed::ledger::cancel_for_sessions(s, server, ids); ui_split::cancel_for_sessions(s, server, ids); }
+}
+
+pub(crate) fn take_session_sends(s: &mut App, id: &str) -> Vec<Sent> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { opencode_feature_inbox::send_failed::outbox::drop_session(s, id) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { ready_module(s).map_or_else(Vec::new, |m| (m.drop_session)(s, id)) }
 }
 
 /// Captures the post-restore composer fingerprint for a deferred `Draft` start once `send.rs` has
@@ -284,7 +292,7 @@ pub(super) fn inbox_landed(s: &mut App, ty: &str, data: &serde_json::Value, sid:
 pub(super) fn inbox_listed(s: &mut App, sid: &str, rows: &[serde_json::Value], since: u64) { dispatch!(s, inbox_listed(s, sid, rows, since), crate::send_failed::split::inbox_listed(s, sid, rows, since)) }
 pub(super) fn settle_inbox(s: &mut App, sid: &str, fetched: &[String]) { dispatch!(s, settle_inbox(s, sid, fetched), crate::send_failed::split::settle_inbox(s, sid, fetched)) }
 pub(super) fn admit_with(s: &mut App, sid: &str, prompt: Prompt, delivery: Delivery, first: bool) -> bool { dispatch!(s, admit_with(s, sid, prompt, delivery, first), crate::send_failed::split::admit_with(s, sid, prompt, delivery, first)) }
-pub(super) fn first_queued(s: &mut App, sid: &str, id: &str, after: Vec<String>, force: bool) { dispatch!(s, first_queued(s, sid, id, after, force), crate::send_failed::split::first_queued(s, sid, id, after, force)) }
+pub(super) fn first_queued(s: &mut App, sid: &str, first: machine::First, force: bool) { dispatch!(s, first_queued(s, sid, first, force), crate::send_failed::split::first_queued(s, sid, first, force)) }
 pub(super) fn steer_first(s: &mut App, sid: &str) { dispatch!(s, steer_first(s, sid), crate::send_failed::split::steer_first(s, sid)) }
 pub(super) fn steer_queued(s: &mut App, sid: &str, id: &str) { dispatch!(s, steer_queued(s, sid, id), crate::send_failed::split::queue_item_op(s, sid, id, lazy::ItemOp::Steer, None)) }
 pub(super) fn queue_pending(s: &mut App, sid: &str, id: &str, tx: &mut Tx) { dispatch!(s, queue_pending(s, sid, id, tx), crate::send_failed::split::queue_item_op(s, sid, id, lazy::ItemOp::QueuePending, Some(tx))) }
@@ -342,8 +350,7 @@ pub(crate) mod lazy {
     use crate::send_failed::fallback::{WakeGate, composer_fingerprint, start_target_fingerprint, sync_wake_timer};
     use crate::send_failed::ledger::{
         CancelledEntry, FailedUnjournaled, PersistLedger, RestoredContext, ServerOrigin,
-        StaleJournaled, attach_in_flight_context, clear_committed_ledger, persist_state,
-        remove_in_flight,
+        StaleJournaled, attach_in_flight_context, persist_state, ready_for_replay, remove_in_flight,
     };
     use crate::send_failed::split::{fail_pending_stale, on_persist_failed, with_server_or_active};
     use crate::servers::runtime::same_peer_key;
@@ -364,7 +371,7 @@ pub(crate) mod lazy {
     }
     pub(crate) struct PendingFirst {
         pub(crate) origin: ServerOrigin, pub(crate) session: String, pub(crate) session_known: bool,
-        pub(crate) session_dir: Option<String>, pub(crate) id: String, pub(crate) after: Vec<String>,
+        pub(crate) session_dir: Option<String>, pub(crate) first: super::machine::First,
         pub(crate) force: bool,
     }
     pub(crate) struct PendingItem { pub(crate) origin: ActionOrigin, pub(crate) session: String, pub(crate) id: String, pub(crate) op: ItemOp }
@@ -612,7 +619,8 @@ pub(crate) mod lazy {
             changed |= polled;
             if let Some(module) = st.slot.value().copied() {
                 let became_ready = st.phase != LoadPhase::Initialized;
-                if became_ready { st.phase = LoadPhase::Initialized; st.lazy.failure_toast_shown = false; st.lazy.retry = RetryState::Idle; st.lazy.wake_gate.disarm(); st.lazy.stale_journaled.clear(); clear_committed_ledger(&st.lazy.in_flight); }
+                if became_ready && !ready_for_replay(&st.lazy.in_flight) { return changed; }
+                if became_ready { st.phase = LoadPhase::Initialized; st.lazy.failure_toast_shown = false; st.lazy.retry = RetryState::Idle; st.lazy.wake_gate.disarm(); st.lazy.stale_journaled.clear(); }
                 st.lazy.explicit_request = false;
                 st.lazy.last_sent_id = None;
                 let pending = std::mem::take(&mut st.lazy.pending);
@@ -685,7 +693,7 @@ pub(crate) mod lazy {
         }
         for FailedUnjournaled { origin, entry } in failed {
             if !origin.token_alive() { continue; }
-            with_server_or_active(s, &origin.server, |s| { if origin.matches_checkout(s) && s.unsent.get(&entry.id).is_none() { s.unsent.note(entry); } });
+            with_server_or_active(s, &origin.server, |s| { if origin.matches_checkout(s) && !s.deleted_sessions.contains(&entry.session) && s.unsent.get(&entry.id).is_none() { s.unsent.note(entry); } });
         }
     }
 
@@ -694,34 +702,38 @@ pub(crate) mod lazy {
         let mut ran = false;
         match action {
             PendingAction::Send(send) => {
-                let PendingSend { origin, sent, write, admitted, first, .. } = *send;
+                let PendingSend { origin, sent, write, admitted, first, durable_base, seq, operation, why, .. } = *send;
                 let (pending, committed, any_failed) = s.kernel.slots.try_untracked(&INBOX_SPLIT)
                     .map_or((0, false, false), |st| persist_state(&st.lazy.in_flight, &origin.server, &sent.id));
                 if any_failed && pending == 0 && !committed { return on_persist_failed(s, &origin.server, &sent.id); }
                 let mut handed_off = None;
                 with_server_or_active(s, &origin.server, |s| {
                     if !origin.matches_checkout(s) { return; }
+                    if s.deleted_sessions.contains(&sent.session) {
+                        if let Some(base) = durable_base { crate::send_failed::split::delete_and_fence_cancelled(s, &origin.server, base, &sent.session, &sent.id); }
+                        handed_off = Some(sent.id); return;
+                    }
                     let id = sent.id.clone();
                     let session = sent.session.clone();
-                    let ok = if admitted && first { (m.enqueue_prompt_first)(s, sent, write) } else { (m.enqueue_prompt)(s, sent, write) };
-                    if ok {
-                        handed_off = Some(id.clone());
-                        if admitted && s.unsent.state(&id) == Some(send_failed::State::Waiting) {
-                            if let Some(ib) = s.inboxes.get_mut(&session) { ib.remove(&id); }
-                            (m.show_outbox)(s);
-                        }
+                    ran = if durable_base.is_some() {
+                        s.unsent.resume_waiting(sent, seq, operation, why);
+                        true
+                    } else if admitted && first { (m.enqueue_prompt_first)(s, sent, write) } else { (m.enqueue_prompt)(s, sent, write) };
+                    if ran && admitted && s.unsent.state(&id) == Some(send_failed::State::Waiting) {
+                        if let Some(ib) = s.inboxes.get_mut(&session) { ib.remove(&id); }
+                        (m.show_outbox)(s);
                     }
-                    ran = ok;
+                    if ran { handed_off = Some(id); }
                 });
                 if let Some(id) = handed_off && let Some(st) = s.kernel.slots.try_untracked(&INBOX_SPLIT) {
                     remove_in_flight(&st.lazy.in_flight, &origin.server, &id);
                 }
             }
             PendingAction::First(f) => {
-                let PendingFirst { origin, session, session_known, session_dir, id, after, force } = *f;
+                let PendingFirst { origin, session, session_known, session_dir, first, force } = *f;
                 with_server_or_active(s, &origin.server, |s| {
                     if origin.matches_checkout_session(s, &session, session_known, session_dir.as_deref()) {
-                        (m.first_queued)(s, &session, &id, after, force);
+                        (m.first_queued)(s, &session, first, force);
                         ran = true;
                     }
                 });

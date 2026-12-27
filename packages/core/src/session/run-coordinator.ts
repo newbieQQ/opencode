@@ -1,7 +1,7 @@
 export * as SessionRunCoordinator from "./run-coordinator.js"
 
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
-import { Cause, Deferred, Effect, Exit, Fiber, FiberSet, Scope } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, FiberSet, Scope, Semaphore } from "effect"
 
 /** Serializes execution for each key while allowing different keys to run concurrently. */
 export interface Coordinator<Key, E, Reason = never> {
@@ -17,7 +17,10 @@ export interface Coordinator<Key, E, Reason = never> {
    * Starts an execution while idle, or joins the active execution and returns its exit.
    * `continued` starts it inside an interrupted turn instead of at fresh work.
    */
-  readonly run: (key: Key, options?: { readonly continued?: boolean }) => Effect.Effect<void, E>
+  readonly run: (
+    key: Key,
+    options?: { readonly continued?: boolean; readonly gate?: Semaphore.Semaphore },
+  ) => Effect.Effect<void, E>
   /** Rings the doorbell, then pokes the key. */
   readonly wake: (key: Key) => Effect.Effect<void>
   /**
@@ -166,7 +169,7 @@ export const make = <Key, E, Reason = never>(options: {
         }),
       )
 
-    const start = (key: Key, force: boolean, continued = false) => {
+    const start = (key: Key, force: boolean, continued = false, gate?: Semaphore.Semaphore) => {
       const execution: Execution<E, Reason> = {
         done: Deferred.makeUnsafe<void, E>(),
         stopping: false,
@@ -196,7 +199,8 @@ export const make = <Key, E, Reason = never>(options: {
                     if (!execution.stopping) execution.silenced = true
                     return execution.stopping ? restore(Effect.void) : Effect.void
                   }
-                  return restore(loop(key, execution, force, continued)).pipe(
+                  const drain = loop(key, execution, force, continued)
+                  return restore(gate ? gate.withPermits(1)(drain) : drain).pipe(
                     Effect.onExit((exit) =>
                       Effect.sync(() => {
                         execution.owner = undefined
@@ -276,7 +280,10 @@ export const make = <Key, E, Reason = never>(options: {
 
     const isActive = (key: Key) => Effect.sync(() => executions.has(key))
 
-    const run = (key: Key, runOptions?: { readonly continued?: boolean }): Effect.Effect<void, E> =>
+    const run = (
+      key: Key,
+      runOptions?: { readonly continued?: boolean; readonly gate?: Semaphore.Semaphore },
+    ): Effect.Effect<void, E> =>
       Effect.suspend(() => {
         const execution = executions.get(key)
         if (execution !== undefined) {
@@ -289,7 +296,7 @@ export const make = <Key, E, Reason = never>(options: {
             Effect.flatMap(() => (execution.silenced ? run(key, runOptions) : Effect.void)),
           )
         }
-        return Deferred.await(start(key, true, runOptions?.continued).done)
+        return Deferred.await(start(key, true, runOptions?.continued, runOptions?.gate).done)
       })
 
     const poke = (key: Key) =>

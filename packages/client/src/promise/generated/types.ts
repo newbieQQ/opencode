@@ -4630,6 +4630,10 @@ export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 
 export type ExperimentalSessionWaitOutput = void
 
+export type ExperimentalSessionTakeBackInput = { readonly sessionID: string; readonly messageID: string }
+
+export type ExperimentalSessionTakeBackOutput = { taken: boolean }
+
 export type ExperimentalSessionContextUsageInput = {
   readonly sessionID: string
   readonly topItems?: number | undefined

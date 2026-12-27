@@ -205,7 +205,7 @@ pub fn request_shared(s: &mut App) {
     let sessions_epoch = ask_sessions.then(|| s.stops.active_sync.next_epoch());
     if let Source::Live { requests: Some(r), .. } = &*s.source {
         if let Some(epoch) = sessions_epoch {
-            r.send(Request::Sessions { epoch }).ok();
+            r.send(Request::Sessions { epoch, del_gen: s.deleted_sessions.generation() }).ok();
         }
         if ask_projects {
             r.send(Request::Projects).ok();
@@ -590,7 +590,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             let (active_epoch, sessions_epoch) = (ask_active.then(|| sync.next_epoch()), ask_sessions.then(|| sync.next_epoch()));
             if let Source::Live { requests: Some(r), .. } = &*s.source {
                 if let Some(epoch) = active_epoch { r.send(Request::Active { epoch }).ok(); }
-                if let Some(epoch) = sessions_epoch { r.send(Request::Sessions { epoch }).ok(); }
+                if let Some(epoch) = sessions_epoch { r.send(Request::Sessions { epoch, del_gen: s.deleted_sessions.generation() }).ok(); }
                 if ask_projects { r.send(Request::Projects).ok(); }
             }
             if ask_active || ask_sessions || ask_projects { crate::windows::peer::touch(s); }

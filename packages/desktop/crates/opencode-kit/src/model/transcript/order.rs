@@ -1,7 +1,8 @@
 //! Chronological transcript ordering and revert-boundary comparison for non-monotonic message IDs.
 //!
 //! Server message IDs do not sort strictly in transcript order (steered prompts, synthetic
-//! automation/shell/compaction IDs, and mixed ID schemes). Ordering compares each message's own
+//! automation/shell/compaction IDs, and mixed ID schemes). Page order and durable delivery sequence
+//! take precedence. When neither is available, ordering compares each message's own
 //! timestamp first (recorded creation time, then decoded ULID timestamp), falling back to a
 //! bounded predecessor scan only for timestamp-less items and same-family ID order on ties.
 
@@ -12,6 +13,69 @@ use std::collections::HashSet;
 use super::super::{
     Assistant, Message, OptTimestamp, Part, ProseText, ReasoningText, user_created,
 };
+
+/// The last 64 creations of the current execution, released at idle or revert. Older messages
+/// are reconciled by authoritative pages. Keep only bounded IDs, never payloads or part buffers.
+#[derive(Clone, Debug, Default)]
+pub(in crate::model) struct LiveOrder(Vec<(u64, Box<str>)>);
+
+impl LiveOrder {
+    pub(in crate::model) fn heap_bytes(&self) -> usize {
+        size_of::<Self>() + self.0.capacity() * size_of::<(u64, Box<str>)>() + self.0.iter().map(|(_, id)| id.len()).sum::<usize>()
+    }
+}
+
+impl super::Transcript {
+    /// Position a delivery relative to other live creations, including an optimistic local echo
+    /// that occupied an earlier slot. Retries reuse the original step ID and keep its position.
+    pub fn order_delivery(&mut self, id: &str, data: &serde_json::Value) -> Option<usize> {
+        let seq = data["eventSeq"].as_u64()?;
+        if id.is_empty() || id.len() > 128 { return None; }
+        let at = self.hot_index_of(id)?;
+        let entries = &mut self.deliveries.get_or_insert_with(Default::default).0;
+        if entries.iter().any(|(_, seen)| &**seen == id) { return None; }
+        if entries.len() == 64 {
+            if seq < entries[0].0 { return None; }
+            entries.remove(0);
+        }
+        let i = entries.partition_point(|(s, _)| *s < seq);
+        entries.insert(i, (seq, id.into()));
+        if i + 1 == entries.len() && at + 1 == self.messages.len() { return None; }
+        let index = self.index.get_mut();
+        let next = entries[i + 1..].iter().find_map(|(_, id)| index.hot_index_of(id));
+        let prev = entries[..i].iter().rev().find_map(|(_, id)| index.hot_index_of(id));
+        let first = if let Some(to) = next.filter(|&p| p < at) {
+            self.messages[to..=at].rotate_right(1);
+            to
+        } else if let Some(to) = prev.filter(|&p| p > at) {
+            self.messages[at..=to].rotate_left(1);
+            at
+        } else { return None };
+        self.bump_structural_rev();
+        Some(first)
+    }
+
+    /// Reconcile out-of-order anchors without replacing streamed content or moving local-only
+    /// messages. The ordinary, already-ordered page needs no allocation or index rebuild.
+    pub(super) fn align_page(&mut self, fresh: &[Message]) -> usize {
+        let index = self.index.get_mut();
+        let anchors = fresh.iter().filter_map(|m| index.hot_index_of(m.id()));
+        if anchors.clone().is_sorted() || !all_unique_non_empty(fresh) { return usize::MAX; }
+        let mut slots: Vec<_> = anchors.enumerate().map(|(rank, at)| (at, rank)).collect();
+        slots.sort_unstable_by_key(|&(at, _)| at);
+        let first = slots[0].0;
+        for i in 0..slots.len() {
+            while slots[i].1 != i {
+                let dest = slots[i].1;
+                self.messages.swap(slots[i].0, slots[dest].0);
+                slots[i].1 = slots[dest].1;
+                slots[dest].1 = dest;
+            }
+        }
+        index.rebuild(&self.messages, self.structural_rev);
+        first
+    }
+}
 
 /// Max preceding messages scanned when resolving an effective timestamp for a timestamp-less item.
 const PREDECESSOR_SCAN_LIMIT: usize = 64;

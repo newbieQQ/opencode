@@ -73,6 +73,15 @@ export interface Interface {
     readonly afterSeq?: number
   }) => Effect.Effect<SessionMessage.Assistant | undefined, MessageDecodeError>
   /**
+   * The newest idle marker above the sequence bound, with its row sequence, so
+   * restart recovery can attribute a terminal outcome to a held turn. Decodes
+   * only the newest row and exposes message decode failures.
+   */
+  readonly lastIdleAfter: (input: {
+    readonly sessionID: Session.ID
+    readonly afterSeq?: number
+  }) => Effect.Effect<{ readonly seq: number; readonly message: SessionMessage.Idle } | undefined, MessageDecodeError>
+  /**
    * The final completed, error-free assistant message of each turn (idle-delimited)
    * above the sequence bound, oldest first. Intermediate tool-calling narration in a
    * turn is skipped. Switching to every assistant message is a one-line change in the
@@ -256,6 +265,26 @@ const layer = Layer.effect(
           .get()
           .pipe(Effect.orDie)
         return row?.model ? Option.getOrUndefined(decodeModelRef(row.model)) : undefined
+      }),
+      lastIdleAfter: Effect.fn("SessionStore.lastIdleAfter")(function* (input) {
+        const row = yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, input.sessionID),
+              eq(SessionMessageTable.type, "idle"),
+              input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
+            ),
+          )
+          .orderBy(desc(SessionMessageTable.seq))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        if (!row) return undefined
+        const message = yield* SessionHistory.decodeMessageRow(row)
+        if (message.type !== "idle") return undefined
+        return { seq: row.seq, message }
       }),
       lastAssistantAfter: Effect.fn("SessionStore.lastAssistantAfter")(function* (input) {
         let cursorSeq: number | undefined

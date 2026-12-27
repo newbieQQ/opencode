@@ -2,7 +2,7 @@
 // handoff and is torn down mid-call, server 2 recovers the command from the same process daemon and resumes the session.
 import { describe, expect } from "bun:test"
 import path from "path"
-import { Context, Effect, Exit, Fiber, Layer, Scope } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import type { ChildProcess } from "effect/process"
 import { AI } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
@@ -12,6 +12,7 @@ import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
+import { JobTable } from "@opencode/core/job/sql"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -19,12 +20,16 @@ import { Model } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Plugin } from "@opencode/core/plugin"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
+import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { SessionMessage } from "@opencode/core/session/message"
 import { Shell } from "@opencode/core/shell"
+import { sql } from "drizzle-orm"
 import { Tool, CallID, durablePhases } from "@opencode/core/tool"
 import { Environment } from "@opencode/core/environment/index"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -79,6 +84,7 @@ const world = Effect.gen(function* () {
     repos: path.join(data, "repos"),
   })
   const database = yield* Layer.build(Database.layer())
+  const db = Context.get(database, Database.Service).db
   const llm = yield* Layer.build(TestLLM.layer({ fallback: TestLLM.text("Done", "done") }))
   const project = (yield* tmpdirScoped()).path
   // Every command the servers spawn instead of handing to the daemon.
@@ -92,6 +98,7 @@ const world = Effect.gen(function* () {
         PersistentPty.node,
         Shell.daemonNode,
         Session.node,
+        SessionInbox.node,
         LocationServiceMap.node,
         SessionRestart.node,
       ]),
@@ -113,7 +120,38 @@ const world = Effect.gen(function* () {
     )
   }
   const shellSpawns = () => spawns.filter((spawn) => JSON.stringify(spawn).includes(idleCommand))
-  return { daemon, llm: Context.get(llm, TestLLM.Test), project, server, shellSpawns }
+  const insertShellJob = (input: {
+    readonly notificationID: SessionMessage.ID
+    readonly sessionID: Session.ID
+    readonly shellID: string
+    readonly command: string
+    readonly status: "running" | "completed"
+    readonly output?: string
+  }) =>
+    db
+      .insert(JobTable)
+      .values({
+        notification_id: input.notificationID,
+        id: input.shellID,
+        session_id: input.sessionID,
+        child_session_id: null,
+        kind: "shell",
+        title: input.command,
+        status: input.status,
+        output: input.output ?? null,
+        error: null,
+        recovery: {
+          kind: "shell",
+          sessionID: input.sessionID,
+          shellID: input.shellID,
+          command: input.command,
+        },
+        time_created: Date.now(),
+        time_updated: Date.now(),
+      })
+      .run()
+      .pipe(Effect.orDie)
+  return { daemon, llm: Context.get(llm, TestLLM.Test), project, server, shellSpawns, db, insertShellJob }
 })
 
 const shellCall = (sessions: Session.Interface, sessionID: Session.ID) =>
@@ -131,6 +169,38 @@ const until = (check: () => boolean) =>
   Effect.gen(function* () {
     while (!check()) yield* Effect.sleep(5)
   })
+
+// Boots one server, starts a foreground shell call, hands the daemon over and shuts down, then finishes the command.
+const seedFinishedShellCall = Effect.gen(function* () {
+  const shared = yield* world
+  const { daemon, llm, project, server } = shared
+  let turns = 0
+  yield* llm.serve((request) =>
+    request.tools.some((tool) => tool.name === "shell") && turns++ === 0
+      ? TestLLM.toolCall("call-restart", "shell", { command: idleCommand })
+      : TestLLM.text("Done", "done"),
+  )
+  const first = yield* Scope.make()
+  const one = yield* server(first)
+  const sessions = Context.get(one, Session.Service)
+  const session = yield* sessions.create({
+    location: { directory: AbsolutePath.make(project) },
+    agent: Agent.ID.make("build"),
+    model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
+  })
+  yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(
+    Effect.provide(Context.get(one, LocationServiceMap.Service).get(session.location)),
+  )
+  yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+  yield* until(() => daemon.processes.length === 1 && daemon.waiters(daemon.processes[0]!.id) > 0)
+  const command = daemon.processes[0]!
+  const shellID = String(command.pipe?.metadata.id)
+  expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+  yield* Scope.close(first, Exit.void)
+  daemon.output(command.id, "finished output\n")
+  daemon.exit(command.id, 0)
+  return { ...shared, sessionID: session.id, shellID, turns: () => turns }
+})
 
 describe("shell commands across a graceful restart", () => {
   for (const finished of [false, true])
@@ -445,6 +515,220 @@ describe("shell commands across a graceful restart", () => {
         { id: shellID, recovery: { kind: "shell", persistent: true } },
       ])
       yield* restartedJobs.cancel(shellID, { quiet: true })
+    }),
+  )
+
+  it.live("keeps one notice when a background shell is acknowledged during execute.after before restart", () =>
+    Effect.gen(function* () {
+      const { daemon, llm, project, server } = yield* world
+      let turns = 0
+      yield* llm.serve((request) =>
+        request.tools.some((tool) => tool.name === "shell") && turns++ === 0
+          ? TestLLM.toolCall("call-fast", "shell", { command: idleCommand, background: true })
+          : TestLLM.text("Done", "done"),
+      )
+      const first = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
+      const one = yield* server(first)
+      const sessions = Context.get(one, Session.Service)
+      const session = yield* sessions.create({
+        location: { directory: AbsolutePath.make(project) },
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
+      })
+      const services = Context.get(one, LocationServiceMap.Service).get(session.location)
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
+      // The watcher can finish while the hook still holds the running tool part open.
+      const after = yield* Deferred.make<void>()
+      yield* PluginHooks.Service.use((hooks) =>
+        hooks.register("tool", "execute.after", (event) =>
+          event.tool === "shell" ? Deferred.succeed(after, undefined).pipe(Effect.andThen(Effect.never)) : Effect.void,
+        ),
+      ).pipe(Effect.provide(services))
+      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+      yield* Deferred.await(after)
+      const command = daemon.processes[0]
+      if (!command) return yield* Effect.die("missing daemon command")
+      const shellID = String(command.pipe?.metadata.id)
+      const jobs = Context.get(one, Job.Service)
+      const acknowledged = yield* jobs.acknowledged(shellID)
+      if (!acknowledged) return yield* Effect.die("missing shell job")
+      daemon.output(command.id, "fast output\n")
+      daemon.exit(command.id, 0)
+      yield* Deferred.await(acknowledged)
+      const inbox = yield* sessions.inbox(session.id)
+      expect(inbox).toMatchObject([{ payload: { metadata: { source: "shell", shellID, state: "completed" } } }])
+      expect(yield* jobs.pendingBackground).toEqual([])
+      expect(yield* shellCall(sessions, session.id)).toMatchObject([{ state: { status: "running" } }])
+      expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(first, Exit.void)
+
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const two = yield* server(second)
+      const resumed = Context.get(two, Session.Service)
+      yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+      yield* resumed.wait(session.id)
+      expect(yield* shellCall(resumed, session.id)).toMatchObject([{ id: "call-fast", state: { status: "completed" } }])
+      const notices = (yield* resumed.context(session.id)).filter(
+        (message) => message.type === "synthetic" && message.metadata?.source === "shell",
+      )
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toMatchObject({ id: inbox[0]?.id, text: expect.stringContaining("fast output") })
+      expect(yield* Context.get(two, Job.Service).pendingBackground).toEqual([])
+    }),
+  )
+
+  it.live("settles an unfinished call without repeating a shell notice already delivered to history", () =>
+    Effect.gen(function* () {
+      const state = yield* seedFinishedShellCall
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const two = yield* state.server(second)
+      const sessions = Context.get(two, Session.Service)
+      const notice = yield* sessions.synthetic({
+        sessionID: state.sessionID,
+        text: "Original result",
+        metadata: { source: "shell", shellID: state.shellID, jobID: state.shellID, state: "completed" },
+        resume: false,
+      })
+      yield* Context.get(two, SessionInbox.Service).promote(state.sessionID, "input")
+      expect(yield* sessions.inbox(state.sessionID)).toEqual([])
+
+      yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+      yield* sessions.wait(state.sessionID)
+      expect(yield* shellCall(sessions, state.sessionID)).toMatchObject([{ state: { status: "completed" } }])
+      const notices = (yield* sessions.context(state.sessionID)).filter(
+        (message) => message.type === "synthetic" && message.metadata?.source === "shell",
+      )
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toMatchObject({ id: notice.id, text: "Original result" })
+      expect(yield* Context.get(two, Job.Service).pendingBackground).toEqual([])
+    }),
+  )
+
+  it.live("settles a finished shell whose running job was persisted before Tool.Success was published", () =>
+    Effect.gen(function* () {
+      const state = yield* seedFinishedShellCall
+      const notificationID = SessionMessage.ID.create()
+      yield* state.insertShellJob({
+        notificationID,
+        sessionID: state.sessionID,
+        shellID: state.shellID,
+        command: idleCommand,
+        status: "running",
+      })
+
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const two = yield* state.server(second)
+      const resumed = Context.get(two, Session.Service)
+      yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+      yield* until(() => state.turns() >= 2)
+      yield* resumed.wait(state.sessionID)
+
+      expect(yield* shellCall(resumed, state.sessionID)).toMatchObject([
+        { id: "call-restart", state: { status: "completed" } },
+      ])
+      const notices = (yield* resumed.context(state.sessionID)).filter(
+        (message) => message.type === "synthetic" && message.metadata?.source === "shell",
+      )
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toMatchObject({
+        id: notificationID,
+        metadata: { shellID: state.shellID, state: "completed" },
+      })
+      expect(notices[0]).toMatchObject({ text: expect.stringContaining("finished output") })
+      expect(yield* state.db.select().from(JobTable).all().pipe(Effect.orDie)).toEqual([])
+    }),
+  )
+
+  it.live("settles a completed shell job row with a running part and notifies exactly once", () =>
+    Effect.gen(function* () {
+      const state = yield* seedFinishedShellCall
+      const notificationID = SessionMessage.ID.create()
+      yield* state.insertShellJob({
+        notificationID,
+        sessionID: state.sessionID,
+        shellID: state.shellID,
+        command: idleCommand,
+        status: "completed",
+        output: "finished output",
+      })
+
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const two = yield* state.server(second)
+      const resumed = Context.get(two, Session.Service)
+      yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+      yield* until(() => state.turns() >= 2)
+      yield* resumed.wait(state.sessionID)
+
+      expect(yield* shellCall(resumed, state.sessionID)).toMatchObject([
+        { id: "call-restart", state: { status: "completed" } },
+      ])
+      const notices = (yield* resumed.context(state.sessionID)).filter(
+        (message) => message.type === "synthetic" && message.metadata?.source === "shell",
+      )
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toMatchObject({
+        id: notificationID,
+        metadata: { shellID: state.shellID, state: "completed" },
+      })
+      expect(notices[0]).toMatchObject({ text: expect.stringContaining("finished output") })
+      expect(yield* state.db.select().from(JobTable).all().pipe(Effect.orDie)).toEqual([])
+    }),
+  )
+
+  it.live("does not mint a second notice when a completed shell job row survives another restart", () =>
+    Effect.gen(function* () {
+      const state = yield* seedFinishedShellCall
+      const notificationID = SessionMessage.ID.create()
+      yield* state.insertShellJob({
+        notificationID,
+        sessionID: state.sessionID,
+        shellID: state.shellID,
+        command: idleCommand,
+        status: "completed",
+        output: "finished output",
+      })
+
+      // Crash during cleanup after the notice was admitted but before the completed job row was deleted.
+      const crashed = yield* Scope.make()
+      const crashedServer = yield* state.server(crashed)
+      yield* state.db
+        .run(sql`CREATE TRIGGER block_job_delete BEFORE DELETE ON job BEGIN SELECT RAISE(ABORT, 'crash'); END`)
+        .pipe(Effect.orDie)
+      const crashedExit = yield* Context.get(crashedServer, SessionRestart.Service).resumeSuspendedSessions.pipe(
+        Effect.exit,
+      )
+      expect(Exit.isFailure(crashedExit)).toBe(true)
+      yield* state.db.run(sql`DROP TRIGGER block_job_delete`).pipe(Effect.orDie)
+      expect(yield* state.db.select().from(JobTable).all().pipe(Effect.orDie)).toMatchObject([
+        { id: state.shellID, status: "completed", notification_id: notificationID },
+      ])
+      yield* Scope.close(crashed, Exit.void)
+
+      const third = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(third, Exit.void))
+      const three = yield* state.server(third)
+      const resumed = Context.get(three, Session.Service)
+      yield* Context.get(three, SessionRestart.Service).resumeSuspendedSessions
+      yield* until(() => state.turns() >= 2)
+      yield* resumed.wait(state.sessionID)
+
+      expect(yield* shellCall(resumed, state.sessionID)).toMatchObject([
+        { id: "call-restart", state: { status: "completed" } },
+      ])
+      const notices = (yield* resumed.context(state.sessionID)).filter(
+        (message) => message.type === "synthetic" && message.metadata?.source === "shell",
+      )
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toMatchObject({
+        id: notificationID,
+        metadata: { shellID: state.shellID, state: "completed" },
+      })
+      expect(yield* state.db.select().from(JobTable).all().pipe(Effect.orDie)).toEqual([])
     }),
   )
 })

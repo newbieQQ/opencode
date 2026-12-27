@@ -8,6 +8,9 @@ use super::{QueueHost, send_failed, step_queue, transfer};
 /// `session.inbox.*` in the server's copy (`App::apply_shared`): a delivered prompt joins
 /// the end of the transcript, where the server puts it.
 pub fn apply_inbox(host: &mut dyn QueueHost, ty: &str, data: &serde_json::Value, sid: &str) -> bool {
+    if host.send_failed().is_some_and(|sf| sf.is_session_deleted(sid)) {
+        return false;
+    }
     let settled = if ty == "session.inbox.enqueued"
         && data["item"]["type"] == "user"
         && let Some(id) = data["inboxID"].as_str()
@@ -135,6 +138,9 @@ pub fn inbox_landed(host: &mut dyn QueueHost, ty: &str, data: &serde_json::Value
 /// or tombstoned since `since`, and re-asserting an optimistic pose only when it was still current
 /// right before `merge_listed` and `merge_listed` itself displaced it.
 pub fn inbox_listed(host: &mut dyn QueueHost, sid: &str, rows: &[serde_json::Value], since: u64) {
+    if host.send_failed().is_some_and(|sf| sf.is_session_deleted(sid)) {
+        return;
+    }
     if !host.inboxes().get(sid).map_or(since == 0, |ib| ib.accepts_listing(since)) {
         return;
     }

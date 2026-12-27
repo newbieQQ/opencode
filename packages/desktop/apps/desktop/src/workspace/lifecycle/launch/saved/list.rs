@@ -120,9 +120,10 @@ pub(crate) fn restore(s: &mut App) -> bool {
     let decoded = key.is_sidecar().then(|| take_prewarmed(&server_base)).flatten().or_else(|| decode_saved_list(&key, &server_base));
     #[cfg(target_arch = "wasm32")]
     let decoded = decode_saved_list(&key, &server_base);
-    let Some((raw_projects, sessions)) = decoded else {
+    let Some((raw_projects, mut sessions)) = decoded else {
         return false;
     };
+    sessions.retain(|info| !s.deleted_sessions.contains(info.id.as_str()));
     let projects = materialize_projects(raw_projects);
     rune::marks::mark("state.list");
     let saved_list = SavedList::from_sessions(&sessions);

@@ -686,8 +686,9 @@ pub(super) fn apply_pending_kind(
     directory: Option<&str>,
     epoch: u64,
     is_form: bool,
-    items: Vec<Pending>,
+    mut items: Vec<Pending>,
 ) -> bool {
+    items.retain(|p| !s.deleted_sessions.contains(p.session()));
     let matches_kind = |p: &Pending| matches!(p, Pending::Form { .. }) == is_form;
     let matches_dir = |p: &Pending| {
         session != "global"
@@ -758,14 +759,7 @@ pub(super) fn apply_pending_kind(
         }
         changed = true;
     }
-    for id in &dropped {
-        s.request_reads.forget_sse(id);
-        if s.kernel.slots.try_untracked(&crate::question::QUESTION).is_some_and(|d| d.has_request(id)) {
-            s.kernel.slots.get_mut(&crate::question::QUESTION).forget(id);
-        }
-        s.remove_permission_sent(id);
-        crate::notifications::answered(s, id);
-    }
+    for id in &dropped { forget_pending(s, id); }
     let mut seen: Option<HashSet<String>> = (items.len() > 2 && s.pending.len() + items.len() > 16)
         .then(|| s.pending.iter().map(|p| p.id().to_owned()).collect());
     for p in items {
@@ -781,6 +775,15 @@ pub(super) fn apply_pending_kind(
         changed |= s.add_pending(p);
     }
     changed
+}
+
+pub(in super::super) fn forget_pending(s: &mut App, id: &str) {
+    s.request_reads.forget_sse(id);
+    if s.kernel.slots.try_untracked(&crate::question::QUESTION).is_some_and(|d| d.has_request(id)) {
+        s.kernel.slots.get_mut(&crate::question::QUESTION).forget(id);
+    }
+    s.remove_permission_sent(id);
+    crate::notifications::answered(s, id);
 }
 
 pub(super) fn projects_eq(a: &[Project], b: &[Project]) -> bool {

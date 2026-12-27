@@ -53,6 +53,9 @@ async fn every_event_folds_as_in_typescript() {
             }
             let key = (name.clone(), field.clone());
             if allowed.contains_key(&key) {
+                if field == "requests" {
+                    check_requests(&name, &expected, &actual);
+                }
                 used.insert(key);
                 continue;
             }
@@ -65,6 +68,26 @@ async fn every_event_folds_as_in_typescript() {
         }
     }
     assert!(differences.is_empty(), "{} fold differences:\n{}", differences.len(), differences.join("\n"));
+}
+
+/// Compare the complete request list, including duplicates, with just the documented
+/// substitutions for location-scoped permissions (O93) and reconnect invalidation (D01a).
+fn check_requests(name: &str, expected: &Value, actual: &Value) {
+    let mut paths: Vec<&str> = expected.as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    let list = "GET /api/permission/request?location[directory]=/project";
+    match name {
+        "server.connected@empty" | "session.execution.interrupted@loaded" => {
+            let index = paths.iter().position(|p| *p == "GET /api/session/ses_a/permission").unwrap();
+            paths.remove(index);
+            if name == "session.execution.interrupted@loaded" {
+                paths.push(list);
+            }
+        }
+        "server.connected@loaded" => paths.extend(["GET /api/project", "GET /api/vcs?location[directory]=/project"]),
+        _ => panic!("{name}: unverified request deviation"),
+    }
+    paths.sort_unstable();
+    assert_eq!(json!(paths), *actual, "{name} requests");
 }
 
 /// The store after `event`, handed over as the JSON its connection reads, with the reads it started, in the shape the TS

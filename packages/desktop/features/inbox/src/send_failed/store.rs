@@ -10,19 +10,21 @@
 //! mailbox for the next window that polls that server.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use opencode_kit::client::Write;
-use opencode_storage::{self as storage, Storage, StorageOp};
+use opencode_storage::{self as storage, Storage, StorageError, StorageOp};
 use rune::Waker;
 
 use super::{Log, Sent, row};
 
+pub(super) type ReadResult = Result<Vec<Sent>, StorageError>;
+
 struct ReadSlot {
     done: AtomicBool,
-    result: Mutex<Option<Result<Vec<Sent>, String>>>,
+    result: Mutex<Option<ReadResult>>,
 }
 
 /// One in-flight storage read owned by the `Log` that asked for it (`Store::Reading`), so
@@ -42,13 +44,13 @@ impl PendingRead {
         self.slot.done.load(Ordering::Acquire)
     }
 
-    fn take(self) -> Result<Vec<Sent>, String> {
+    fn take(self) -> ReadResult {
         self.slot
             .result
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
-            .unwrap_or_else(|| Err("outbox storage read did not complete".into()))
+            .unwrap_or_else(|| Err(StorageError("outbox storage read did not complete".into())))
     }
 }
 
@@ -61,7 +63,7 @@ struct ReadReply {
 }
 
 impl ReadReply {
-    fn finish(mut self, rows: Result<Vec<Sent>, String>) {
+    fn finish(mut self, rows: ReadResult) {
         self.sent = true;
         *self.slot.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rows);
         self.slot.done.store(true, Ordering::Release);
@@ -73,7 +75,7 @@ impl Drop for ReadReply {
     fn drop(&mut self) {
         if !self.sent {
             *self.slot.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(Err("outbox storage read did not complete".into()));
+                Some(Err(StorageError("outbox storage read did not complete".into())));
             self.slot.done.store(true, Ordering::Release);
             wake_listeners(&self.server);
         }
@@ -81,8 +83,18 @@ impl Drop for ReadReply {
 }
 
 #[derive(Debug)]
+enum ReadPhase {
+    Opening,
+    Refreshing,
+    Retry,
+}
+
+pub(super) enum ReadFailure { Ignore, Retry, UseMemory }
+
+#[derive(Debug)]
 pub(crate) struct Load {
-    pub(super) reads: Vec<PendingRead>,
+    phase: ReadPhase,
+    reads: Vec<PendingRead>,
     cancelled: HashSet<Box<str>>,
     cancelled_sessions: HashSet<Box<str>>,
 }
@@ -102,12 +114,13 @@ pub(crate) enum Store {
 
 impl Store {
     pub(super) fn start_read(&mut self, server: String, adopt_urls: &[String], adopt_default_hash: bool, window: &str) -> StorageOp {
+        let phase = if self.server() == Some(server.as_str()) { ReadPhase::Refreshing } else { ReadPhase::Opening };
         let cancelled_sessions = match self {
             Self::Reading { server: prev, load } if *prev == server => std::mem::take(&mut load.cancelled_sessions),
             _ => HashSet::new(),
         };
         let (pending, op) = read_op(&server, adopt_urls, adopt_default_hash, window);
-        let load = Box::new(Load { reads: vec![pending], cancelled: HashSet::new(), cancelled_sessions });
+        let load = Box::new(Load { phase, reads: vec![pending], cancelled: HashSet::new(), cancelled_sessions });
         *self = Self::Reading { server, load };
         op
     }
@@ -146,6 +159,26 @@ impl Store {
         matches!(self, Store::Memory)
     }
 
+    pub(super) fn retry_server(&self) -> Option<&str> {
+        match self {
+            Self::Reading { server, load } if matches!(load.phase, ReadPhase::Retry) => Some(server),
+            _ => None,
+        }
+    }
+
+    pub(super) fn read_failed(&mut self, server: &str, error: &StorageError) -> ReadFailure {
+        let Self::Reading { server: current, load } = self else { return ReadFailure::Ignore };
+        if current != server || !load.reads.is_empty() { return ReadFailure::Ignore; }
+        // An aborted IndexedDB transaction can hide an older handoff even on first
+        // open. Never let a later send bypass the journal or its receipt check.
+        if matches!(load.phase, ReadPhase::Opening) && (!cfg!(target_arch = "wasm32") || error.is_outbox_memory_only()) {
+            *self = Self::Memory;
+            return ReadFailure::UseMemory;
+        }
+        load.phase = ReadPhase::Retry;
+        ReadFailure::Retry
+    }
+
     pub(super) fn has_ready_read(&self) -> bool {
         match self {
             Store::Reading { load, .. } => load.reads.iter().any(PendingRead::is_ready),
@@ -153,9 +186,9 @@ impl Store {
         }
     }
 
-    pub(super) fn take_ready_reads(&mut self) -> (Vec<Result<Vec<Sent>, String>>, Vec<StorageOp>) {
+    pub(super) fn take_ready_reads(&mut self) -> (Vec<ReadResult>, Vec<StorageOp>) {
         let Store::Reading { server, load } = self else { return (Vec::new(), Vec::new()) };
-        let Load { reads, cancelled, cancelled_sessions } = &mut **load;
+        let Load { reads, cancelled, cancelled_sessions, .. } = &mut **load;
         let mut ready = Vec::new();
         let mut deletes = Vec::new();
         let mut i = 0;
@@ -197,12 +230,16 @@ pub(super) fn cancel_loading(host: &mut dyn super::SendFailedHost, id: &str, del
         host.with_storage(delete_op(server.clone(), id.to_owned()));
     }
     if refresh {
-        let window = host.window_id().to_owned();
-        let can_adopt = server == opencode_kit::servers::ServerKey::SIDECAR || server.starts_with("sidecar:") || server.contains("://");
-        let (adopt_urls, adopt_default_hash) = if can_adopt { host.outbox_sidecar_adopt() } else { (Vec::new(), false) };
-        let op = host.unsent_mut().store.start_read(server, &adopt_urls, adopt_default_hash, &window);
-        host.with_storage(op);
+        reload(host, server);
     }
+}
+
+pub(super) fn reload(host: &mut dyn super::SendFailedHost, server: String) {
+    let window = host.window_id().to_owned();
+    let can_adopt = server == opencode_kit::servers::ServerKey::SIDECAR || server.starts_with("sidecar:") || server.contains("://");
+    let (adopt_urls, adopt_default_hash) = if can_adopt { host.outbox_sidecar_adopt() } else { (Vec::new(), false) };
+    let op = host.unsent_mut().store.start_read(server, &adopt_urls, adopt_default_hash, &window);
+    host.with_storage(op);
 }
 
 /// Fence `session` while `Store::Reading` is in flight so unread rows belonging to a deleted
@@ -234,6 +271,28 @@ fn delete_op(server: String, id: String) -> StorageOp {
     Box::new(move |st: &Storage| st.outbox().delete(&server, &id, None))
 }
 
+#[cfg(target_arch = "wasm32")]
+mod first;
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use first::FirstClaim;
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn hold_first(host: &mut dyn super::SendFailedHost, mut first: crate::queue::machine::First) -> crate::queue::machine::First {
+    let log = host.unsent_mut();
+    let Some(server) = log.store.server().map(str::to_owned) else { return first };
+    let Some(sent) = log.get_mut(&first.id) else { return first };
+    if std::mem::take(&mut sent.row) != Row::Written { return first; }
+    // Transfer deletion from the send's Accepted effect to the rewrite. A crash
+    // after a cancellation must not make the obsolete ID eligible for replay.
+    let mut update = row::update(sent);
+    update.state = "Accepted".into();
+    let claim = FirstClaim::new(server, first.id.clone());
+    host.with_storage(claim.save(update, 0));
+    first.claim = Some(claim);
+    first
+}
+
 /// Whether a prompt has a row in the database.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Row {
@@ -246,6 +305,15 @@ pub(crate) enum Row {
 
 /// What the storage thread reports back to the UI thread.
 pub(super) enum Mail {
+    /// The transaction saw entries missing from this page's local queue.
+    #[cfg(target_arch = "wasm32")]
+    Placed { id: String, seq: i64 },
+    /// A writer exited or a claim found a legacy row missing from the opening read.
+    #[cfg(target_arch = "wasm32")]
+    Reload,
+    /// Another tab owns the write or has already retired this row.
+    #[cfg(target_arch = "wasm32")]
+    Superseded { id: String, handoff: u32 },
     /// A row couldn't be committed (`handoff`: the write that waited on it never went).
     NotSaved { id: String, handoff: Option<u32> },
     /// Hand-off `handoff`'s row is durable, but the window's writer was gone.
@@ -323,6 +391,10 @@ fn wake_listeners(server: &str) {
 fn post(server: &str, mail: Mail) {
     let wake: Vec<Waker> = {
         let mut m = mailbox();
+        #[cfg(target_arch = "wasm32")]
+        if matches!(mail, Mail::Reload) && m.mail.iter().any(|(s, e)| s == server && matches!(e, Mail::Reload)) {
+            return;
+        }
         m.mail.push((server.to_owned(), mail));
         HAS_MAIL.store(true, Ordering::Release);
         m.wakers.iter().filter(|(s, _)| s == server).map(|(_, w)| w.clone()).collect()
@@ -414,12 +486,13 @@ fn read_op(server: &str, adopt_urls: &[String], adopt_default_hash: bool, window
     let pending = PendingRead { slot: slot.clone() };
     let reply = ReadReply { server: server.clone(), slot, sent: false };
     let op: StorageOp = Box::new(move |st: &Storage| {
+        #[cfg(target_arch = "wasm32")]
+        st.outbox().on_recovery_needed(|server| post(server, Mail::Reload));
         st.outbox().read(
             &server,
             adopt,
             Box::new(move |rows| {
-                let rows = rows.map(|rows| rows.into_iter().map(row::sent).collect()).map_err(|e| e.to_string());
-                reply.finish(rows);
+                reply.finish(rows.map(|rows| rows.into_iter().map(row::sent).collect()));
             }),
         );
     });
@@ -428,8 +501,9 @@ fn read_op(server: &str, adopt_urls: &[String], adopt_default_hash: bool, window
 
 /// Orders a server's prompts across launches: later than any stored before, with headroom for
 /// queue-first prompts inserted ahead of waiting entries.
+static LAST: AtomicI64 = AtomicI64::new(0);
+
 pub fn next_seq() -> i64 {
-    static LAST: AtomicI64 = AtomicI64::new(0);
     let now = opencode_platform::wall_ms().saturating_mul(1000);
     let mut last = LAST.load(Ordering::Relaxed);
     loop {
@@ -441,7 +515,101 @@ pub fn next_seq() -> i64 {
     }
 }
 
+/// Raises the global sequence floor so entries persisted behind `seq` are ordered before new ones.
+pub fn advance_seq_floor(seq: i64) {
+    LAST.fetch_max(seq, Ordering::Relaxed);
+}
+
+/// Deterministic outbox ordering: compares `(seq, id)` pairs.
+pub(crate) fn key_after(seq: i64, id: &str, cur_seq: i64, cur_id: &str) -> bool {
+    (seq, id) > (cur_seq, cur_id)
+}
+
+/// The wall clock may have moved backwards since the previous launch. Rows already enqueued
+/// while Reading must follow the snapshot too, before any of them can be handed to a writer.
+pub(crate) fn prepare_restored_rows(host: &mut dyn super::SendFailedHost, server: &str, rows: Vec<Sent>) -> Vec<Sent> {
+    let mut kept = Vec::with_capacity(rows.len());
+    let mut committed = HashMap::new();
+    for s in rows {
+        if host.is_session_deleted(&s.session) {
+            host.with_storage(delete_op(server.to_owned(), s.id.clone()));
+            continue;
+        }
+        if host.unsent_untracked().get(&s.id).is_none() {
+            kept.push(s);
+        } else if cfg!(target_arch = "wasm32") {
+            // A writer-exit refresh can bring in rows both before and after a local
+            // prompt. IndexedDB already ordered that prompt against the other tabs.
+            committed.insert(s.id, s.seq);
+        }
+    }
+    if let Some(last) = kept.iter().map(|s| s.seq).chain(committed.values().copied()).max() {
+        advance_seq_floor(last);
+        if host.unsent_untracked().is_reading() {
+            let changed = host.unsent_mut().rebase_waiting(last, &committed);
+            for id in changed.into_iter().rev() {
+                if let Some(op) = host.unsent_mut().persist_op(&id, None) { host.with_storage(op); }
+            }
+        }
+    }
+    kept
+}
+
 impl Log {
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn placed(&mut self, id: &str, seq: i64) {
+        let Some(s) = self.get_mut(id) else { return };
+        if s.seq == seq || !s.journaled || s.phase == super::Phase::Accepted { return; }
+        s.seq = seq;
+        advance_seq_floor(seq);
+        self.sort_by_seq();
+    }
+
+    /// The split loader already saved the row and handed off the draft. Restore
+    /// the local entry for queued actions without re-admitting it. The opening
+    /// read reconciles its position with the sequence assigned by IndexedDB.
+    #[cfg(target_arch = "wasm32")]
+    pub fn resume_waiting(&mut self, mut sent: Sent, seq: i64, operation: super::machine::Operation, why: String) {
+        sent.journaled = true;
+        sent.row = Row::Written;
+        sent.phase = super::Phase::Waiting { why };
+        sent.seq = seq;
+        sent.operation = operation;
+        self.note(sent);
+    }
+
+    /// Joining an already open peer supersedes this window's pending snapshot.
+    pub(super) fn rebase_against(&mut self, open: &Log) {
+        if let Some(last) = open.sent.iter().filter(|s| self.get(&s.id).is_none()).map(|s| s.seq).max() {
+            advance_seq_floor(last);
+            for id in self.rebase_waiting(last, &HashMap::new()).into_iter().rev() { self.persist(&id, None); }
+        }
+    }
+
+    /// Queue-first rows have an explicit position and `after` anchors. Preserve them and
+    /// move only ordinary new submissions, in their original order. Updates omit `seq`.
+    fn rebase_waiting(&mut self, mut last: i64, committed: &HashMap<String, i64>) -> Vec<String> {
+        let mut changed = Vec::new();
+        for s in &mut self.sent {
+            if !s.journaled || !matches!(s.phase, super::Phase::Waiting { .. } | super::Phase::Preparing) { continue; }
+            if let Some(&seq) = committed.get(&s.id) {
+                s.seq = seq;
+                continue;
+            }
+            // A concurrent Web admission missing from the snapshot already has a
+            // transaction queued behind it. That transaction assigns the position.
+            if cfg!(target_arch = "wasm32") { continue; }
+            if s.operation.first_after().is_some() { continue; }
+            if s.seq <= last {
+                s.seq = next_seq();
+                s.row = Row::None;
+                changed.push(s.id.clone());
+            }
+            last = s.seq;
+        }
+        changed
+    }
+
     /// Builds the storage operation to land prompt `id` as it is now: its first row (with its
     /// bytes), the columns a step changed, or its removal once the server has it. `forward` goes
     /// to its writer once the row is durable. In memory, returns `None`.
@@ -460,6 +628,8 @@ impl Log {
         let first = s.row == Row::None;
         s.row = Row::Written;
         let handoff = forward.as_ref().map(Forward::handoff);
+        #[cfg(target_arch = "wasm32")]
+        let generation = s.handoffs;
         let (to, row_id) = (server.clone(), id.to_owned());
         let done: opencode_storage::Done = Box::new(move |result| match (result, forward) {
             (Ok(()), Some(f)) => {
@@ -467,6 +637,14 @@ impl Log {
                 f.settle(true, &to, row_id);
             }
             (Ok(()), None) => {}
+            // Discard the gated write. Reporting NotSaved would restore the other tab's
+            // prompt and try to recreate its journal row as Failed.
+            #[cfg(target_arch = "wasm32")]
+            (Err(e), _) if e.is_outbox_conflict() => post(&to, Mail::Superseded { id: row_id, handoff: generation }),
+            // Another page has an earlier prompt. Keep our row and retry the handoff
+            // through the ordinary backoff, without reporting a storage failure.
+            #[cfg(target_arch = "wasm32")]
+            (Err(e), Some(f)) if e.is_outbox_blocked() => post(&to, Mail::NotSent { id: row_id, handoff: f.handoff() }),
             (Err(e), forward) => {
                 opencode_kernel::diag_eprintln!("opencode-rune: outbox row {row_id} not saved: {e}");
                 if let Some(f) = forward {
@@ -485,7 +663,15 @@ impl Log {
                 // Its draft goes with its first row only.
                 s.left_draft = super::LeftDraft::None;
                 let (server, s) = (server.clone(), snapshot);
-                Box::new(move || row::build(server, s)) as opencode_storage::OutboxBuild
+                Box::new(move || {
+                    let put = row::build(server, s);
+                    #[cfg(target_arch = "wasm32")]
+                    let put = opencode_storage::OutboxPut {
+                        placed: Some(|r| post(&r.server, Mail::Placed { id: r.id.clone(), seq: r.seq })),
+                        ..put
+                    };
+                    put
+                }) as opencode_storage::OutboxBuild
             };
             return Some(Box::new(move |st: &Storage| st.outbox().put(build, Some(done))));
         }

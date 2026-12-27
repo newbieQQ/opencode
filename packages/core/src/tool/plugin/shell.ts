@@ -351,12 +351,7 @@ export const backgroundToolResult = (info: ShellSchema.Info) => {
 // register a watcher for the same shell (concurrently or after it settled).
 const reattached = new WeakMap<Job.Interface, Set<ShellSchema.ID>>()
 
-/**
- * Watches a command taken over from a previous server as a background job of its session, and notifies the
- * session when it finishes, as for a command the model ran in the background. A finished command's notice is
- * admitted before this returns.
- */
-export const reattach = Effect.fnUntraced(function* (input: {
+export interface AttachInput {
   readonly shell: Shell.Interface
   readonly jobs: Job.Interface
   readonly sessions: Pick<Session.Interface, "synthetic">
@@ -364,12 +359,24 @@ export const reattach = Effect.fnUntraced(function* (input: {
   readonly info: ShellSchema.Info
   // The job's existing durable row, if the previous server had backgrounded it.
   readonly notificationID?: SessionMessage.ID
-}) {
+}
+
+/**
+ * Phase one of taking over a command as a background job: persist its running job row (locking the
+ * notification ID) without notifying, completing the row, or releasing the shell. The returned
+ * effect activates the watcher; it re-reads the shell so a command that already finished notifies
+ * inline, otherwise the shell is watched until it settles. `undefined` when another watcher owns it.
+ */
+export const attach = Effect.fnUntraced(function* (input: AttachInput) {
   const ids = reattached.get(input.jobs) ?? new Set<ShellSchema.ID>()
   if (!reattached.has(input.jobs)) reattached.set(input.jobs, ids)
-  if (ids.has(input.info.id)) return
+  if (ids.has(input.info.id)) return undefined
   ids.add(input.info.id)
-  if ((yield* input.jobs.get(input.info.id)) !== undefined) return
+  if ((yield* input.jobs.get(input.info.id)) !== undefined) return undefined
+  // The original watcher may have admitted its result and deleted the job before Tool.Success.
+  // Finish the release after the call settles, without recreating the job or sending a second notice.
+  if (input.notificationID === undefined && (yield* input.jobs.hasShellNotice(input.sessionID, input.info.id)))
+    return input.shell.release(input.info.id).pipe(Effect.ignore)
   const { job, settled } = yield* startJob(input.jobs, input.shell, { ...input, background: true }).pipe(
     Effect.tapCause(() => Effect.sync(() => ids.delete(input.info.id))),
   )
@@ -381,14 +388,28 @@ export const reattach = Effect.fnUntraced(function* (input: {
     command: input.info.command,
     settled,
   })
-  const current = yield* input.shell.get(input.info.id).pipe(Effect.option)
-  if (Option.isSome(current) && current.value.status !== "running")
-    return yield* notifying.pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("failed to report a recovered shell command", { id: input.info.id, error }),
-      ),
-    )
-  yield* input.shell.watch(notifying)
+  return Effect.suspend(() =>
+    Effect.gen(function* () {
+      const current = yield* input.shell.get(input.info.id).pipe(Effect.option)
+      if (Option.isSome(current) && current.value.status !== "running")
+        return yield* notifying.pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("failed to report a recovered shell command", { id: input.info.id, error }),
+          ),
+        )
+      yield* input.shell.watch(notifying)
+    }),
+  )
+})
+
+/**
+ * Watches a command taken over from a previous server as a background job of its session, and notifies the
+ * session when it finishes, as for a command the model ran in the background. A finished command's notice is
+ * admitted before this returns.
+ */
+export const reattach = Effect.fnUntraced(function* (input: AttachInput) {
+  const activate = yield* attach(input)
+  if (activate !== undefined) yield* activate
 })
 
 export const Plugin = {

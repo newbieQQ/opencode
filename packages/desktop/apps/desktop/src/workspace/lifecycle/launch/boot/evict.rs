@@ -144,10 +144,10 @@ pub(super) fn on_live_connected(
     }
     if let Source::Live { requests: Some(r), .. } = &*s.source {
         for id in missing_tabs {
-            r.send(opencode_kit::client::Request::Lookup(id)).ok();
+            r.send(opencode_kit::client::Request::Lookup(id, s.deleted_sessions.generation())).ok();
         }
         for id in missing {
-            r.send(opencode_kit::client::Request::Info(id)).ok();
+            r.send(opencode_kit::client::Request::Info(id, s.deleted_sessions.generation())).ok();
         }
     }
 }
@@ -170,7 +170,7 @@ pub(super) fn finish_connect(s: &mut App, active_srv: &ServerKey, tx: &mut Tx) {
         if let Some(id) = found {
             if !already(&id) { s.open(&id, tx); }
         } else if let Some(id) = crate::switcher::parse_session_id(&raw).map(str::to_owned) && !already(&id) {
-            if let Source::Live { requests: Some(r), .. } = &*s.source { r.send(opencode_kit::client::Request::Lookup(id.clone())).ok(); }
+            if let Source::Live { requests: Some(r), .. } = &*s.source { r.send(opencode_kit::client::Request::Lookup(id.clone(), s.deleted_sessions.generation())).ok(); }
             s.open(&id, tx);
         }
     }

@@ -157,8 +157,10 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn send_request(&self, _req: Request) {}
     /// Inserts placeholder or found `SessionInfo` before navigating to an unloaded session.
     fn push_session_info(&mut self, _info: SessionInfo) {}
+    /// Deletion generation at request time; replies older than a newer deletion stay tombstoned.
+    fn deletion_generation(&self) -> u64 { 0 }
     /// Requests metadata for an unloaded session `id` (defaults to `Request::Info`).
-    fn fetch_session_info(&self, id: &str) { self.send_request(Request::Info(id.to_owned())); }
+    fn fetch_session_info(&self, id: &str) { self.send_request(Request::Info(id.to_owned(), self.deletion_generation())); }
 
     /// Opens session `id` (invoked when a session mention badge is pressed).
     fn open_session(&mut self, id: &str, tx: &mut Tx);

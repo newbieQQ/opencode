@@ -27,6 +27,8 @@ pub struct ServerData {
     pub(super) requests: Tracked<HashSet<(String, String)>>,
     pub(super) pending: Tracked<Vec<Pending>>,
     pub(super) inboxes: Tracked<HashMap<String, Inbox>>,
+    /// Sessions deleted on this server (`session.deleted`) until created again, shared by its windows.
+    pub(super) deleted_sessions: crate::events::incoming::deleted::DeletedTombstones,
     /// The prompts on their way to the server, from any of its windows (`send_failed`).
     pub(super) unsent: Tracked<crate::send_failed::Log>,
     /// The index the palette and Home search the sessions in: one for all the server's windows.
@@ -49,6 +51,7 @@ macro_rules! swap_with_app {
             requests,
             pending,
             inboxes,
+            deleted_sessions,
             unsent,
             session_search,
         } = $data;
@@ -63,6 +66,7 @@ macro_rules! swap_with_app {
         std::mem::swap(requests, &mut $app.requests);
         std::mem::swap(pending, &mut $app.pending);
         std::mem::swap(inboxes, &mut $app.inboxes);
+        std::mem::swap(deleted_sessions, &mut $app.deleted_sessions);
         std::mem::swap(unsent, &mut $app.unsent);
         std::mem::swap(session_search, &mut $app.session_search);
     }};
@@ -134,6 +138,7 @@ impl ServerData {
             requests,
             pending,
             inboxes,
+            deleted_sessions: _,
             unsent,
             session_search: _,
         } = self;
@@ -161,6 +166,17 @@ impl ServerData {
     /// A window joins with what it read: what this copy lacks goes in (sessions and transcripts
     /// no other window loaded, its projects while none are listed).
     pub(super) fn absorb(&mut self, mut from: ServerData) {
+        self.deleted_sessions.absorb(from.deleted_sessions);
+        // A window may bring an older saved reading when it reconnects to an existing peer.
+        // Only a fresh server read or creation event can supersede a deletion.
+        let live = |id: &str| !self.deleted_sessions.contains(id);
+        from.sessions.retain(|info| live(info.id.as_str()));
+        from.transcripts.retain(|id, _| live(id));
+        from.transcript_edits.retain_gaps(live);
+        from.running.retain(|id| live(id));
+        from.requests.retain(|(id, _)| live(id));
+        from.pending.retain(|p| live(p.session()));
+        from.inboxes.retain(|id, _| live(id));
         if self.sessions.is_empty() {
             *self.recent_page = std::mem::take(&mut *from.recent_page);
             self.recent_reload = from.recent_reload;

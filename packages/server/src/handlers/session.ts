@@ -508,6 +508,15 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
+        "session.takeBack",
+        Effect.fnUntraced(function* (ctx) {
+          const taken = yield* session
+            .takeBack(ctx.params.sessionID, ctx.payload.messageID)
+            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          return { taken }
+        }),
+      )
+      .handle(
         "session.revert.stage",
         Effect.fnUntraced(function* (ctx) {
           yield* Effect.log("session.revert.stage", {

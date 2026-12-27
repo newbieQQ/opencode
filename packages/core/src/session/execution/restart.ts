@@ -1,6 +1,6 @@
 export * as SessionRestart from "./restart.js"
 
-import { Cause, Context, Effect, Exit, Layer, Option, Schema } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Ref, Result, Schema, Semaphore } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -63,9 +63,15 @@ export interface Options {
    * never accumulate: the budget is per-turn, not per-session.
    */
   readonly maxAttempts?: number
+  /**
+   * How many directly driven claimed Sessions may drain at once during one
+   * boot sweep. Other resumes stay owned (active) and wait for a permit.
+   */
+  readonly directConcurrency?: number
 }
 
 const DEFAULT_MAX_ATTEMPTS = 10
+const DIRECT_RESUME_CONCURRENCY = 4
 
 type Notices = Pick<Session.Interface, "synthetic">
 
@@ -142,6 +148,13 @@ export const layer = (options?: Options) =>
       const db = (yield* Database.Service).db
       const scope = yield* Effect.scope
       const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
+      const directConcurrency =
+        options?.directConcurrency !== undefined &&
+        Number.isSafeInteger(options.directConcurrency) &&
+        options.directConcurrency > 0
+          ? options.directConcurrency
+          : DIRECT_RESUME_CONCURRENCY
+      const directResumeGate = yield* Semaphore.make(directConcurrency)
 
       const { stopTree } = SessionStopTree.make(sessions, jobs)
 
@@ -155,7 +168,10 @@ export const layer = (options?: Options) =>
         )
       })
 
-      const prepareResume = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      const prepareResume = Effect.fnUntraced(function* (
+        sessionID: SessionSchema.ID,
+        onExhausted?: Job.SubagentOutboxReport,
+      ) {
         // Durable before the resume runs, so a crash inside the resumed turn is
         // counted by the next sweep and the budget cannot be dodged.
         const attempts = yield* store.countResume(sessionID)
@@ -167,7 +183,15 @@ export const layer = (options?: Options) =>
             SessionEvent.Execution.Failed,
             { sessionID, error: RESUME_EXHAUSTED },
             {
-              commit: () => store.release(sessionID).pipe(Effect.andThen(SessionDoorbell.silence(db, sessionID))),
+              commit: () =>
+                store
+                  .release(sessionID)
+                  .pipe(Effect.andThen(SessionDoorbell.silence(db, sessionID)))
+                  .pipe(
+                    Effect.andThen(() =>
+                      onExhausted === undefined ? Effect.void : jobs.recordSubagentReport(onExhausted),
+                    ),
+                  ),
             },
           )
           return false
@@ -874,22 +898,28 @@ export const layer = (options?: Options) =>
         )
       })
 
-      // A shell job the previous server left running is watched again if its command is still known (running or
-      // finished during the restart); otherwise it is reported as lost.
+      // A shell job the previous server left running is attached again if its command is still known (running or
+      // finished during the restart); otherwise it is reported as lost. Activation and completed-row cleanup are
+      // deferred to Pass 3 so settlement can publish Tool.Success before any notice or row deletion.
       const recoverShellJob = Effect.fnUntraced(function* (
         background: Job.Background,
         recovery: Extract<Job.Recovery, { kind: "shell" }>,
         notices: Notices,
         reattached: Set<string>,
+        pendingActivations: Array<Effect.Effect<void>>,
       ) {
         const shell = background.status === "running" ? yield* shellOf(recovery.sessionID) : undefined
         const info =
           shell && Schema.is(ID)(recovery.shellID)
             ? yield* shell.get(recovery.shellID).pipe(Effect.option)
             : Option.none()
-        if (!shell || Option.isNone(info)) return yield* recoverToolJob(background, recovery, notices)
+        if (!shell || Option.isNone(info)) {
+          if (Schema.is(ID)(recovery.shellID)) reattached.add(recovery.shellID)
+          pendingActivations.push(Effect.asVoid(recoverToolJob(background, recovery, notices)))
+          return
+        }
         reattached.add(info.value.id)
-        yield* ShellTool.reattach({
+        const activate = yield* ShellTool.attach({
           shell,
           jobs,
           sessions: notices,
@@ -897,14 +927,17 @@ export const layer = (options?: Options) =>
           info: info.value,
           notificationID: background.notificationID,
         })
+        if (activate !== undefined) pendingActivations.push(activate)
       })
 
       // A server that stopped (shut down or killed) during a foreground shell call leaves the call unsettled, its
-      // command still running in the daemon. Settle the call as moved to the background and watch the command.
+      // command still running in the daemon. Attach its background job first so a persisted running row exists,
+      // then settle the call as moved to the background. Activation runs in Pass 3.
       const settleBackgroundedCalls = Effect.fnUntraced(function* (
         sessionID: SessionSchema.ID,
         notices: Notices,
-        reattached: ReadonlySet<string>,
+        reattached: Set<string>,
+        pendingActivations: Array<Effect.Effect<void>>,
       ) {
         const calls = runningShellCalls(yield* SessionHistory.incompleteAssistants(db, sessionID))
         if (calls.length === 0) return
@@ -921,6 +954,19 @@ export const layer = (options?: Options) =>
             if (!info) return
             const result = ShellTool.backgroundToolResult(info)
             if (!isReadonlyArrayNonEmpty(result.content)) return
+            // Backgrounded but stopped before the call was settled: its job row was already attached (and, for a
+            // command that already finished, may even be done).
+            if (!reattached.has(info.id)) {
+              reattached.add(info.id)
+              const activate = yield* ShellTool.attach({
+                shell,
+                jobs,
+                sessions: notices,
+                sessionID,
+                info,
+              })
+              if (activate !== undefined) pendingActivations.push(activate)
+            }
             yield* bus.publish(SessionEvent.Tool.Success, {
               sessionID,
               assistantMessageID: call.assistantMessageID,
@@ -928,16 +974,6 @@ export const layer = (options?: Options) =>
               content: result.content,
               metadata: result.metadata,
               executed: call.part.executed === true,
-            })
-            // Backgrounded but stopped before the call was settled: its job row was already reattached (and, for a
-            // command that already finished, may even be done).
-            if (reattached.has(info.id)) return
-            yield* ShellTool.reattach({
-              shell,
-              jobs,
-              sessions: notices,
-              sessionID,
-              info,
             })
           }),
           { discard: true },
@@ -1022,7 +1058,7 @@ export const layer = (options?: Options) =>
         notices: Notices,
         suspendedClaims: ReadonlySet<SessionSchema.ID>,
         unaccounted: Set<SessionSchema.ID>,
-      ): Effect.fn.Return<"resume" | "held" | "none"> {
+      ): Effect.fn.Return<"resume" | "held" | "none" | "unknown"> {
         const child = yield* store.get(recovery.childSessionID)
         if (!child || child.parentID !== recovery.parentSessionID || !(yield* store.get(recovery.parentSessionID))) {
           yield* jobs.completeBackground(background.notificationID)
@@ -1036,12 +1072,99 @@ export const layer = (options?: Options) =>
         }
 
         if (yield* execution.isActive(recovery.childSessionID)) return "none" as const
-        // An unclaimed running subagent row is a held child whose turn already settled and released
-        // its execution claim. Keep it out of suspended/resume and rehydrate it as held below.
-        if (!suspendedClaims.has(recovery.childSessionID)) return "held" as const
+        // A running job can predate its first claim or outlive a settled execution. Only replay a
+        // terminal that can be attributed to this job.
+        if (!suspendedClaims.has(recovery.childSessionID)) {
+          const range = { sessionID: recovery.childSessionID, afterSeq: recovery.afterSeq }
+          const terminal = yield* store.lastIdleAfter(range).pipe(Effect.result)
+          if (Result.isFailure(terminal)) {
+            yield* Effect.logWarning("Failed to decode a recovered subagent idle message", {
+              sessionID: recovery.childSessionID,
+              error: terminal.failure,
+            })
+            return "unknown" as const
+          }
+          const idle = terminal.success
+          // Older held jobs can have a completed answer without an idle summary. Keep their
+          // saved boundary, or let the cursorless report select only the latest answer.
+          if (
+            child.outcome === undefined &&
+            (idle === undefined || (recovery.afterSeq === undefined && idle.message.outcome === "succeeded")) &&
+            (yield* store.lastAssistantAfter(range).pipe(Effect.orElseSucceed(() => undefined)))
+          )
+            return "held" as const
+          if (recovery.afterSeq !== undefined) {
+            if (idle === undefined || child.outcome !== idle.message.outcome) {
+              yield* Effect.logWarning("Leaving an unclaimed recovered subagent without a matching terminal", {
+                jobID: background.id,
+                childSessionID: recovery.childSessionID,
+                afterSeq: recovery.afterSeq,
+                outcome: child.outcome,
+                idleOutcome: idle?.message.outcome,
+              })
+              return "unknown" as const
+            }
+            if (idle.message.outcome === "succeeded") return "held" as const
+            if (idle.message.outcome === "interrupted") {
+              yield* deliverSubagentSafe(notices, background.notificationID, recovery, {
+                status: "cancelled",
+                error: "Subagent cancelled",
+              })
+              return "none" as const
+            }
+            if (idle.message.outcome === "failed") {
+              const error = idle.message.error?.message ?? "Subagent failed"
+              yield* deliverSubagentSafe(notices, background.notificationID, recovery, { status: "error", error })
+              return "none" as const
+            }
+            yield* Effect.logWarning("Leaving an unclaimed recovered subagent with an unknown terminal", {
+              jobID: background.id,
+              childSessionID: recovery.childSessionID,
+              outcome: idle.message.outcome,
+            })
+            return "unknown" as const
+          }
+          // SubagentTool admits the prompt without a wake, then persists the job before Execution.Started.
+          // With no cursor or execution history, that prompt still needs its first, fresh drain.
+          if (
+            idle === undefined &&
+            child.outcome === undefined &&
+            child.time.busy === undefined &&
+            child.time.idle === undefined &&
+            (yield* SessionInbox.listPromotable(db, [child.id])).some((item) => item.type === "user")
+          )
+            return "resume" as const
+          if (
+            idle !== undefined &&
+            child.outcome === "failed" &&
+            idle.message.outcome === "failed" &&
+            idle.message.error?.type === RESUME_EXHAUSTED.type &&
+            idle.message.error?.message === RESUME_EXHAUSTED.message
+          ) {
+            yield* deliverSubagentSafe(notices, background.notificationID, recovery, {
+              status: "error",
+              error: RESUME_EXHAUSTED.message,
+            })
+            return "none" as const
+          }
+          yield* Effect.logWarning("Leaving an unclaimed recovered subagent unresolved", {
+            jobID: background.id,
+            childSessionID: recovery.childSessionID,
+            outcome: child.outcome,
+            idleOutcome: idle?.message.outcome,
+          })
+          return "unknown" as const
+        }
         // prepareResume publishes Execution.Failed directly on the bus outside the
         // coordinator, so the settle hook never reports an exhausted child.
-        if (!(yield* prepareResume(recovery.childSessionID))) {
+        if (
+          !(yield* prepareResume(recovery.childSessionID, {
+            notificationID: background.notificationID,
+            recovery,
+            status: "error",
+            error: RESUME_EXHAUSTED.message,
+          }))
+        ) {
           unaccounted.delete(recovery.childSessionID)
           yield* deliverSubagentSafe(notices, background.notificationID, recovery, {
             status: "error",
@@ -1059,8 +1182,8 @@ export const layer = (options?: Options) =>
         readonly recovery: Extract<Job.Recovery, { kind: "subagent" }>
       }
 
-      return Service.of({
-        resumeSuspendedSessions: Effect.gen(function* () {
+      const sweepBody = () => {
+        return Effect.gen(function* () {
           yield* transferWakeOnRestart()
           const active = yield* execution.active
           const allPending = yield* jobs.pendingBackground
@@ -1189,6 +1312,7 @@ export const layer = (options?: Options) =>
             // Shell and tool outcomes first, then calls a killed server left unsettled, and only then recovered children,
             // whose first resume would otherwise fail their own unsettled shell calls.
             const reattached = new Set<string>()
+            const pendingShellActivations: Array<Effect.Effect<void>> = []
             const pendingIDs = new Set(pending.map((item) => item.id))
             const protectedCodeModeCalls = new Map<SessionSchema.ID, Set<string>>()
             /** Execute calls whose job this boot refused, so the shell sweep stops the commands they started. */
@@ -1459,7 +1583,8 @@ export const layer = (options?: Options) =>
                 const recovery = background.recovery
                 if (recovery.kind === "subagent" || recovery.kind === "codemode") return
                 if (!(yield* recoverable(background))) return
-                if (recovery.kind === "shell") return yield* recoverShellJob(background, recovery, notices, reattached)
+                if (recovery.kind === "shell")
+                  return yield* recoverShellJob(background, recovery, notices, reattached, pendingShellActivations)
                 if (recovery.kind === "video") return yield* recoverVideoJob(background, recovery, notices)
                 yield* recoverToolJob(background, recovery, notices)
               }),
@@ -1473,7 +1598,9 @@ export const layer = (options?: Options) =>
               new Set([...suspended, ...codeModeSessions]),
               (sessionID) =>
                 Effect.suspend(() =>
-                  suspended.has(sessionID) ? settleBackgroundedCalls(sessionID, notices, reattached) : Effect.void,
+                  suspended.has(sessionID)
+                    ? settleBackgroundedCalls(sessionID, notices, reattached, pendingShellActivations)
+                    : Effect.void,
                 ).pipe(
                   Effect.catch((error) =>
                     Effect.logWarning("failed to settle backgrounded shell calls", { sessionID, error }),
@@ -1494,6 +1621,9 @@ export const layer = (options?: Options) =>
                 ),
               { discard: true },
             )
+            // Pass 3: activate deferred shell watchers and replay completed shell rows only after every
+            // interrupted call was settled above.
+            yield* Effect.forEach(pendingShellActivations, (activate) => activate, { discard: true })
             // Every script and child is classified and every shell is settled: a resumed script may now wait on its
             // agent() children. Start the deepest children first (recovery appends them after the parent that kept them),
             // so a kept child's call is settled before its parent's wait resumes that child.
@@ -1526,9 +1656,15 @@ export const layer = (options?: Options) =>
                 }
                 const to = abandoned.has(recovery.parentSessionID) ? quiet : notices
                 const recovered = yield* recoverSubagent(background, recovery, to, suspendedClaims, unaccounted)
-                if (recovered === "resume") resumable.push({ background, recovery })
-                else if (recovered === "held") heldSubagents.push({ background, recovery })
-                else unaccounted.delete(recovery.childSessionID)
+                if (recovered === "resume") {
+                  resumable.push({ background, recovery })
+                  return
+                }
+                if (recovered === "held") {
+                  heldSubagents.push({ background, recovery })
+                  return
+                }
+                if (recovered === "none") unaccounted.delete(recovery.childSessionID)
               }),
               { discard: true },
             )
@@ -1561,7 +1697,7 @@ export const layer = (options?: Options) =>
               Effect.fnUntraced(function* (sessionID) {
                 // Start at once so the resume owns the Session before Phase 4 looks for doorbells.
                 yield* execution
-                  .resume(sessionID, { continued: true })
+                  .resume(sessionID, { continued: true, gate: directResumeGate })
                   .pipe(Effect.ignore, Effect.forkIn(scope, { startImmediately: true }))
               }),
               { concurrency: "unbounded", discard: true },
@@ -1575,7 +1711,7 @@ export const layer = (options?: Options) =>
               Effect.fnUntraced(function* ({ background, recovery }) {
                 yield* SubagentJob.start(jobs, execution, recovery, {
                   notificationID: background.notificationID,
-                  continued: true,
+                  continued: suspendedClaims.has(recovery.childSessionID),
                   stopTree,
                 })
                 unaccounted.delete(recovery.childSessionID)
@@ -1630,7 +1766,37 @@ export const layer = (options?: Options) =>
             ),
             Effect.ignoreCause,
           )
-        }),
+        })
+      }
+      const activeSweep = yield* Ref.make<Option.Option<Deferred.Deferred<void>>>(Option.none())
+      return Service.of({
+        resumeSuspendedSessions: Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const action = yield* Ref.modify(
+              activeSweep,
+              (
+                current,
+              ): readonly [
+                (
+                  | { readonly _tag: "join"; readonly waiting: Deferred.Deferred<void> }
+                  | { readonly _tag: "lead"; readonly mine: Deferred.Deferred<void> }
+                ),
+                Option.Option<Deferred.Deferred<void>>,
+              ] => {
+                if (Option.isSome(current)) return [{ _tag: "join", waiting: current.value }, current] as const
+                const mine = Deferred.makeUnsafe<void>()
+                return [{ _tag: "lead", mine }, Option.some(mine)] as const
+              },
+            )
+            if (action._tag === "join") return yield* restore(Deferred.await(action.waiting))
+            const exit = yield* Effect.exit(restore(sweepBody()))
+            yield* Deferred.done(action.mine, exit)
+            yield* Ref.update(activeSweep, (current) =>
+              Option.isSome(current) && current.value === action.mine ? Option.none() : current,
+            )
+            return yield* exit
+          }),
+        ),
       })
     }),
   )

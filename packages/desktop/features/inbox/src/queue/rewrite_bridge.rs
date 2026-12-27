@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell};
 use opencode_kit::model::Delivery;
 use rune::machine::Attempt;
 pub use super::core_ops::wasm::{CoreQueueHooks, install_core_hooks};
-use super::{QueueHost, edit::ConfirmedEdit, machine::{Effect, Operation, Queue}, restore::Removed, run::{QueueJob, QueueReply}};
+use super::{QueueHost, edit::ConfirmedEdit, machine::{Effect, First, Operation, Queue}, restore::Removed, run::{QueueJob, QueueReply}};
 
 const MAX_PENDING_FIRST: usize = 32;
 const MAX_PENDING_UNWITHDRAW: usize = 64;
@@ -27,7 +27,7 @@ const MAX_PENDING_UNWITHDRAW: usize = 64;
 pub enum LoadState { #[default] Idle, Loading, Ready, Failed { stale: bool } }
 
 /// Deferred queue-first request preserved while `inbox_rewrite` downloads.
-pub struct PendingFirst { pub origin_id: u64, pub session: String, pub id: String, pub after: Vec<String>, pub force: bool, pub was_queued: bool }
+pub struct PendingFirst { pub origin_id: u64, pub session: String, pub first: First, pub force: bool, pub was_queued: bool }
 
 /// Accepted busy-session undo-removal entry kept in FIFO order independently of `PendingAction`
 /// because clicking Undo already consumed its toast offer (`composer_undo`).
@@ -65,7 +65,7 @@ struct RewriteHooks {
     edit_queued: fn(&mut dyn QueueHost, &str, &str) -> bool,
     confirm_edit: fn(&mut dyn QueueHost, bool) -> ConfirmedEdit,
     reorder_queued: fn(&mut dyn QueueHost, &str, Vec<String>),
-    first_queued: fn(&mut dyn QueueHost, &str, &str, Vec<String>, bool),
+    first_queued: fn(&mut dyn QueueHost, &str, First, bool),
     unwithdraw: fn(&mut dyn QueueHost, &str, Removed),
     run_rewrite: fn(&mut dyn QueueHost, &str, Attempt, Operation),
     apply_reply: fn(&mut dyn QueueHost, QueueReply),
@@ -198,10 +198,10 @@ pub fn install() {
 }
 
 /// Replays a buffered queue-first entry via installed hooks without unsizing `QueueHost` in `inbox_rewrite`.
-pub fn replay_first(host: &mut dyn Any, session: &str, id: &str, after: Vec<String>, force: bool) -> Result<(), Vec<String>> {
-    let Some(hooks) = HOOKS.get() else { return Err(after) };
-    let Some(h) = super::core_ops::wasm::as_host_mut(host) else { return Err(after) };
-    (hooks.first_queued)(h, session, id, after, force);
+pub fn replay_first(host: &mut dyn Any, session: &str, first: First, force: bool) -> Result<(), First> {
+    let Some(hooks) = HOOKS.get() else { return Err(first) };
+    let Some(h) = super::core_ops::wasm::as_host_mut(host) else { return Err(first) };
+    (hooks.first_queued)(h, session, first, force);
     Ok(())
 }
 
@@ -261,7 +261,7 @@ pub(super) fn cancel_for_session(host: &mut dyn QueueHost, session: &str, item_i
         let q = cell.borrow();
         let act = q.action.as_ref().filter(|a| a.session() == session).map(PendingAction::origin_id);
         let first: Vec<u64> = item_id
-            .map(|t| q.first.iter().filter(|f| f.session.as_str() == session && f.id.as_str() == t).map(|f| f.origin_id).collect())
+            .map(|t| q.first.iter().filter(|f| f.session.as_str() == session && f.first.id.as_str() == t).map(|f| f.origin_id).collect())
             .unwrap_or_default();
         (act, first)
     });
@@ -320,9 +320,11 @@ pub(super) fn reorder_queued(host: &mut dyn QueueHost, session: &str, ids: Vec<S
     request_load_or_retry();
 }
 
-pub(super) fn first_queued(host: &mut dyn QueueHost, session: &str, id: &str, after: Vec<String>, force: bool) {
-    if let Some(hooks) = HOOKS.get() { (hooks.first_queued)(host, session, id, after, force); return; }
+pub(super) fn first_queued(host: &mut dyn QueueHost, session: &str, first: First, force: bool) {
+    if let Some(hooks) = HOOKS.get() { (hooks.first_queued)(host, session, first, force); return; }
     if host.has_staged_revert(session) { toast_reverted(host); return; }
+    let First { id, after, .. } = &first;
+    let id = id.as_str();
     let existing = host.inboxes().get(session).and_then(|ib| ib.items.iter().find(|i| i.id == id));
     if existing.is_some_and(|i| i.delivery != Delivery::Queue) { return; }
     let was_queued = existing.is_some();
@@ -334,7 +336,7 @@ pub(super) fn first_queued(host: &mut dyn QueueHost, session: &str, id: &str, af
     }
     if is_stale() { return; }
     let origin_id = capture_origin(host, session, false);
-    push_pending_first(PendingFirst { origin_id, session: session.to_owned(), id: id.to_owned(), after, force, was_queued });
+    push_pending_first(PendingFirst { origin_id, session: session.to_owned(), first, force, was_queued });
     request_load_or_retry();
 }
 

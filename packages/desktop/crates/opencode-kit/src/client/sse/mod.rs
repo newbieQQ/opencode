@@ -741,6 +741,11 @@ fn parse_payload_value(payload: &str) -> Result<Option<Incoming>, WireError> {
         return Ok(None);
     }
     let mut data = v["data"].take();
+    if matches!(ty.as_str(), "session.inbox.delivered" | "session.step.started" | "session.prompted" | "session.user.message")
+        && let Some(seq) = v["durable"]["seq"].as_u64() && data.is_object()
+    {
+        data["eventSeq"] = seq.into();
+    }
     // Compaction and notice events keep `eventID`; execution events use `executionEventID` for
     // sound dedup and `Transcript::apply_idle`.
     if let Some(id) = v["id"].as_str() {

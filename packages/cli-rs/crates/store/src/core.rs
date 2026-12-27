@@ -230,7 +230,7 @@ pub(crate) enum Effect {
     Websearch(Location),
     /// The running jobs of a synced tree (already invalidated).
     Jobs(SessionID),
-    /// A location's permission requests, after an overflowed read (already invalidated).
+    /// A location's permission requests, after connection, interruption or an overflowed read.
     Permissions(Location),
     /// A location's forms, after an overflowed read (already invalidated).
     Forms(Location),
@@ -439,6 +439,8 @@ impl State {
                 let token = self.token();
                 self.active_updates = Some((token, Default::default()));
                 effects.extend([Effect::Active(token), Effect::Rehydrate]);
+                // A descendant may already be asking before any view has loaded its ancestors.
+                effects.push(Effect::Permissions(self.default_location().clone()));
                 self.job_roots(effects);
                 self.reconnect_assets(effects);
             }
@@ -526,13 +528,20 @@ impl State {
                 Outcome::Failed(&event.data.error),
                 effects,
             ),
-            V2Event::SessionExecutionInterrupted(event) => self.on_execution_ended(
-                &event.id,
-                event.created,
-                &event.data.session_id,
-                Outcome::Interrupted { shutdown: event.data.reason == SessionExecutionInterruptedDataReason::Shutdown },
-                effects,
-            ),
+            V2Event::SessionExecutionInterrupted(event) => {
+                if event.data.reason == SessionExecutionInterruptedDataReason::User {
+                    self.refresh_interrupted_permissions(event, effects);
+                }
+                self.on_execution_ended(
+                    &event.id,
+                    event.created,
+                    &event.data.session_id,
+                    Outcome::Interrupted {
+                        shutdown: event.data.reason == SessionExecutionInterruptedDataReason::Shutdown,
+                    },
+                    effects,
+                );
+            }
             V2Event::SessionViewed(event) => self.revalidate(&event.data.session_id, effects),
             V2Event::SessionRevertStaged(event) => self.on_revert_staged(&event.data, effects),
             V2Event::SessionRevertCleared(event) => self.on_revert_cleared(&event.data.session_id, effects),

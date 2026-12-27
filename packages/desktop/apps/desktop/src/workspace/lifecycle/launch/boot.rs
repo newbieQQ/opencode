@@ -703,11 +703,13 @@ impl App {
             *self.projects = projects;
         }
         if let Some(mut active) = f.active.filter(|_| !joined) {
-            active.retain(|id| !self.stops.pending(id));
+            active.retain(|id| !self.stops.pending(id) && !self.deleted_sessions.contains(id));
             *self.running = active;
             self.stops.active_sync.mark_boot_synced();
         }
-        if let Some(sessions) = f.sessions {
+        if let Some(mut sessions) = f.sessions.filter(|_| !joined || self.sessions.is_empty()) {
+            // Boot reads can predate a deletion in the window that owns the live copy.
+            sessions.retain(|info| !self.deleted_sessions.contains(info.id.as_str()));
             // The saved list stood in for this one: a session the server no longer lists goes.
             let key = crate::servers::runtime::active(self).as_str().to_owned();
             if let Some(saved) = self.launch.saved_lists.remove(&key) { saved.retire(&mut self.sessions); }
@@ -771,7 +773,7 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         let inbox_wake = s.launch.inbox_wake.clone().unwrap_or(waker);
         let (r, w, inbox) = crate::windows::connect(server, inbox_wake.clone());
         *writes = Some(w);
-        if let Some(id) = routed_lookup { r.send(Request::Lookup(id)).ok(); }
+        if let Some(id) = routed_lookup { r.send(Request::Lookup(id, s.deleted_sessions.generation())).ok(); }
         *requests = Some(r);
         *s.inbox = Some(crate::servers::runtime::InboxRx::new(inbox));
         crate::windows::peer::join(s, Some(inbox_wake.clone()));
