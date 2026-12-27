@@ -60,6 +60,9 @@ pub fn setup(app: &mut App, waker: Waker) {
     let before_epoch = crate::plugin_host::contrib::epoch();
     let was_ready = all_plugins_loaded(app);
     core::setup(app, waker);
+    if crate::plugin_host::navigation::apply(app) && app.tab_layout() != app.settings.effective_tab_layout() {
+        *app.layout = crate::layout_state::Shell::at_rest(app.settings.effective_tab_layout());
+    }
     sync_overrides_if_changed(app, before_epoch, was_ready);
 }
 

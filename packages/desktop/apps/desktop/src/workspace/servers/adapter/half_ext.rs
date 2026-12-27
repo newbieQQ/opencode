@@ -273,6 +273,11 @@ impl Checkout {
             .flatten()
     }
 
+    pub(crate) fn parked_used_projects(&self, key: &ServerKey) -> &[String] {
+        self.slot.parked.iter().find(|(k, ..)| k == key)
+            .map_or(&[], |(_, _, half)| Tracked::untracked(&half.used).as_slice())
+    }
+
     /// Visits parked server `key`'s navigation data inputs without swapping or subscribing.
     #[inline]
     pub(crate) fn with_parked_nav<R>(
@@ -343,6 +348,7 @@ impl Checkout {
                 key,
                 (Tracked::id(&data.source), Tracked::version(&data.source)),
                 (Tracked::id(&half.closed), Tracked::version(&half.closed)),
+                (Tracked::id(&half.used), Tracked::version(&half.used)),
                 Tracked::untracked(&half.branches).version(),
                 host.working_jobs_version(key),
                 (

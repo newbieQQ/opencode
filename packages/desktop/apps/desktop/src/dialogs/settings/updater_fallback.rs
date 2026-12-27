@@ -120,7 +120,7 @@ fn disabled_description(error: Option<&str>) -> String {
     if error == Some(opencode_feature_updater::ISOLATED) {
         return msg("check.isolated", "Updates are off in this isolated run (RUNE_DIRS_ROOT).");
     }
-    msg("check.unavailable", "This build is updated outside OpenCode, for example by your package manager.")
+    msg("check.unavailable", "This build is updated outside MYOC, for example by your package manager.")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -142,7 +142,7 @@ fn view(app: &App, p: &Pal) -> El {
             "action.unavailable",
             "Updates unavailable",
             "check.unavailable",
-            "This build is updated outside OpenCode, for example by your package manager.",
+            "This build is updated outside MYOC, for example by your package manager.",
             None,
         ),
         Some(_) => ("action.checkNow", "Check now", "check.description", "Manually check for updates and install if available", Some("check")),
@@ -199,7 +199,7 @@ fn view(app: &App, p: &Pal) -> El {
         let auto_title = msg("autoCheck.title", "Check for updates automatically");
         let auto_desc = msg(
             "autoCheck.description",
-            "Check when OpenCode starts and every 10 minutes while it runs",
+            "Check when MYOC starts and every 10 minutes while it runs",
         );
         let mut auto_sw = rune_kit::Switch::new(auto_on)
             .web()
@@ -228,7 +228,7 @@ fn view(app: &App, p: &Pal) -> El {
             let quit_title = msg("installOnQuit.title", "Install updates on quit");
             let quit_desc = msg(
                 "installOnQuit.description",
-                "Automatically install downloaded updates when you quit OpenCode",
+                "Automatically install downloaded updates when you quit MYOC",
             );
             let mut quit_sw = rune_kit::Switch::new(quit_on)
                 .web()

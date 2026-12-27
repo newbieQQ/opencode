@@ -117,6 +117,10 @@ fn resolve_retained_change(
             let sidebar = (sidebar_shows_draft_title(s)
                 && slot.last_draft_title_hash.get() != Some(dock::draft_title_hash(s)))
                 .then_some(&slot.sidebar_draft_region);
+            // Clearing the last word can remove the entire project row, including its height.
+            if sidebar.is_some() && s.settings.new_navigation.project_sidebar() && rune::Tracked::untracked(&s.composer).text.trim().is_empty() {
+                return None;
+            }
             (
                 &slot.draft_region, &slot.draft_submit_region, slot.last_draft_submit_flags.get()?,
                 shell, slot.last_draft_multiline_fade.get(), sidebar,

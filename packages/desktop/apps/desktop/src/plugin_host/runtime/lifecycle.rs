@@ -307,14 +307,16 @@ fn reload_inner(
             Err(e) => return console::push(host.plugin_id(i), LogLevel::Error, &e),
         },
     };
-    // A folder plugin runs from what was read now; validate and adopt files, manifest, and
-    // capabilities atomically so a bad candidate never replaces the running snapshot.
-    if s.has_origin_dir
-        && let Err(e) = host.adopt_dir_snapshot(i, prepared.files.clone().into(), prepared.manifest)
-    {
-        console::push(host.plugin_id(i), LogLevel::Error, &e);
-        return;
-    }
+    // Setup needs the candidate's capabilities and assets. Keep the old snapshot until the
+    // script swap commits, so its navigation and other contributions stay with the running VM.
+    let previous = if s.has_origin_dir {
+        match host.adopt_dir_snapshot(i, prepared.files.clone().into(), prepared.manifest) {
+            Ok(previous) => previous,
+            Err(e) => return console::push(host.plugin_id(i), LogLevel::Error, &e),
+        }
+    } else {
+        None
+    };
     host.run(A::ClearPrecompiledAt(i));
     if s.tier.needs_trust() {
         host.run(A::StepTrustLocal { index: i, event: TrustEvent::FilesChanged(prepared.hash.clone()) });
@@ -331,7 +333,8 @@ fn reload_inner(
     host.install_reload_assets(i, prepared.catalogs, &prepared.files);
     drive_host(host.as_lifecycle_mut(), i, LifeEvent::Reload);
     let Some(reloaded) = host.reload_plugin_script(i, prepared.sources, prepared.compiled, prepared.compile) else {
-        return;
+        if let Some(previous) = previous { host.restore_dir_snapshot(i, previous); }
+        return drive_host(host.as_lifecycle_mut(), i, LifeEvent::Reloaded(Err("No running script to reload".into())));
     };
     let id = host.plugin_id(i).to_owned();
     let outcome = match reloaded.result {
@@ -354,6 +357,7 @@ fn reload_inner(
             Ok(())
         }
         Err(message) => {
+            if let Some(previous) = previous { host.restore_dir_snapshot(i, previous); }
             // `Inner::swap` rolls `script.vm_id()` back to `prev_vm` on failure, so inspect
             // `half.made` as well to withdraw contracts/resources registered by the aborted VM
             // (leaving `prev_vm`'s stacked contract provider intact in `contracts::CONTRACTS`).

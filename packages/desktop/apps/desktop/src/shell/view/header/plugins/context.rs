@@ -136,13 +136,13 @@ fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> Context
 
 pub(in crate::shell::view) fn in_composer(s: &App, info: &SessionInfo) -> bool {
     !cfg!(target_arch = "wasm32")
-        && rune::Tracked::untracked(&s.settings).new_navigation.islands()
+        && rune::Tracked::untracked(&s.settings).new_navigation.composer_usage()
         && info.parent.is_none()
         && !crate::location_missing::replaces_composer(s)
 }
 
 pub(in crate::shell::view) fn composer_snapshot(s: &App) -> Option<ContextSnapshot> {
-    if cfg!(target_arch = "wasm32") || !rune::Tracked::untracked(&s.settings).new_navigation.islands() {
+    if cfg!(target_arch = "wasm32") || !rune::Tracked::untracked(&s.settings).new_navigation.composer_usage() {
         return None;
     }
     let crate::Route::Session { id, .. } = rune::Tracked::untracked(&s.route) else { return None };
@@ -340,7 +340,7 @@ pub(super) fn context_button(
                 .on_press(toggle_context_panel)
                 .child(circle);
             if display == UsageDisplay::Ring {
-                return btn;
+                return row().center_y().child(btn);
             }
 
             let tokens_el = match (usage.reading.total(), tokens_text) {
@@ -395,7 +395,7 @@ fn toggle_context_panel(app: &mut App, tx: &mut Tx) {
             let pane = crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, key);
             crate::panels::state::shown_new_tab(app, &root, pane, Some(key)).is_some()
         });
-    let narrow_composer = !cfg!(target_arch = "wasm32") && app.settings.new_navigation.islands() && app.narrow();
+    let narrow_composer = !cfg!(target_arch = "wasm32") && app.settings.new_navigation.composer_usage() && app.narrow();
     if !narrow_composer && app.tab_state(&session, key) == 3 && !covered_by_new_tab {
         app.close_side_tab(key, tx);
     } else {

@@ -23,7 +23,7 @@
   "remote.error": "无法更新远程访问。请重试。",
   "remote.title": "远程访问",
   "retry": "重试",
-  "screenActive.description": "在 OpenCode 运行时，防止这台电脑的显示器进入睡眠。",
+  "screenActive.description": "在 MYOC 运行时，防止这台电脑的显示器进入睡眠。",
   "screenActive.error": "无法更新屏幕活动设置。请重试。",
   "screenActive.title": "保持屏幕常亮",
   "setup.description": "这可能需要一分钟。",

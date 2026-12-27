@@ -99,8 +99,8 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[&s
 /// Horizontal `PinnedArea` for top tabs (`pinned-area.tsx`, `orientation="horizontal"`):
 /// leading divider, icon-only pinned sessions and outlined groups, trailing divider.
 pub(crate) fn horizontal(s: &App, p: &Pal) -> Option<El> {
-    // Islands keeps pins in the project sidebar and open tabs in the titlebar.
-    if s.settings.new_navigation.islands() || !has_visible_items(s) {
+    // A project sidebar owns pins while the titlebar shows open tabs.
+    if s.settings.new_navigation.project_sidebar() || !has_visible_items(s) {
         return None;
     }
     split_call!(horizontal, s, p)
@@ -470,7 +470,7 @@ fn seed_tabs_scene(s: &mut App, side: bool) {
     use crate::tabs::pins::PinRef;
     crate::scenes::open_scene(s);
     s.finish_stream();
-    s.settings.new_navigation.mode = if side { NavMode::Sessions } else { NavMode::Tabs };
+    s.settings.new_navigation.select_native(if side { NavMode::Sessions } else { NavMode::Tabs });
     s.settings.new_navigation.sidebar_sort = SidebarSort::Manual;
     *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
     let server = crate::servers::runtime::active(s).clone();

@@ -1,11 +1,11 @@
-//! First-launch startup splash screen and outlined OpenCode wordmark draw animation.
+//! First-launch startup splash screen and outlined MYOC wordmark draw animation.
 //!
 //! Official Electron references:
 //! - `packages/desktop/src/renderer/startup/splash.tsx` (geometry, insets, wordmark placement)
 //! - `packages/desktop/src/renderer/startup/splash.css` (1000 ms ease-out normalized stroke draw)
 //! - `packages/desktop/src/renderer/startup/machine.ts` (`Booting -> Hydrating -> Fading -> Revealed`)
 //! - `packages/desktop/src/renderer/desktop-app.tsx` (300 ms ease-out opacity fade, `pointer-events-none`)
-//! - `packages/app/src/new-session/wordmark.tsx` (exact 8-path `234×42` outline geometry + `fitStage` pitch grid)
+//! - `packages/app/src/new-session/wordmark.tsx` (`234×42` view box and `fitStage` pitch grid)
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::cell::Cell;
@@ -99,7 +99,7 @@ const WORDMARK_VIEW_W: f32 = 234.0;
 #[cfg(not(target_arch = "wasm32"))]
 const WORDMARK_VIEW_H: f32 = 42.0;
 
-/// Exact 8-path `234×42` OpenCode wordmark outline (`packages/app/src/new-session/wordmark.tsx:16-67`),
+/// The four paths of the `234×42` MYOC wordmark,
 /// matching `features/egg/src/view.rs::logo_at`'s integer `78×14` pitch grid vertex-for-vertex so the
 /// splash outline and New Session wordmark overlap with zero sub-pixel shift.
 #[cfg(not(target_arch = "wasm32"))]
@@ -498,7 +498,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 /// Computes the exact `[x, y, w, h]` of the New Session wordmark in `inner` view points, matching
-/// `draft.rs` (`48 + (0.25375 * panel_h - 48).max(0)`) and `features/egg/src/lib.rs::Geo::stage`
+/// `draft.rs` (`draft_logo_top`) and `features/egg/src/lib.rs::Geo::stage`
 /// (`78×14` whole-point pitch grid rounded inside `panel`) so the splash outline and New Session
 /// wordmark overlap with zero horizontal, vertical, or scale shift.
 #[cfg(not(target_arch = "wasm32"))]
@@ -507,8 +507,9 @@ fn wordmark_rect(s: &App, cx: &Cx<App>, safe: [f32; 4]) -> ([f32; 2], [f32; 4]) 
     let win_w = (if raw_w > 0.0 { raw_w } else { 1280.0 } - safe[1] - safe[3]).max(0.0);
     let win_h = (if raw_h > 0.0 { raw_h } else { 800.0 } - safe[0] - safe[2]).max(0.0);
     let c = super::chrome();
-    let inset = if s.narrow() { 1.0 } else { 8.0 };
+    let inset = if s.narrow() { 1.0 } else if s.settings.new_navigation.project_sidebar() { 5.0 } else { 8.0 };
     let sidebar_open = *s.sidebar_open && s.shows_sidebar();
+    let rail = if s.narrow() || s.settings.new_navigation.rail().is_empty() { 0.0 } else { super::titlebar::rail_width(sidebar_open) };
     let main_x = match *s.gestures.sidebar_drag {
         super::sidebar::Resize::Dragging(from) if sidebar_open => from,
         _ => s.sidebar_shown_w(),
@@ -516,9 +517,9 @@ fn wordmark_rect(s: &App, cx: &Cx<App>, safe: [f32; 4]) -> ([f32; 2], [f32; 4]) 
     let main = [main_x, c.main_top()];
     let rtl = super::ui_direction() == Direction::Rtl;
     let fallback_panel = [
-        if rtl { inset } else { main_x + inset },
+        if rtl { inset } else { rail + main_x + inset },
         c.top(),
-        (win_w - main_x - 2.0 * inset).max(0.0),
+        (win_w - rail - main_x - 2.0 * inset).max(0.0),
         (win_h - c.top() - (8.0 + c.foot())).max(0.0),
     ];
     let [panel_x, panel_y, panel_w, panel_h] = cx
@@ -539,7 +540,7 @@ fn wordmark_rect(s: &App, cx: &Cx<App>, safe: [f32; 4]) -> ([f32; 2], [f32; 4]) 
     let bh = bw * (f64::from(WORDMARK_VIEW_H) / f64::from(WORDMARK_VIEW_W));
     let content = (pw - 48.0).min(880.0);
     let bx = 24.0 + (pw - 48.0 - content) / 2.0 + (content - bw) / 2.0;
-    let by = f64::from(48.0 + (0.25375 * draft_h - 48.0).max(0.0));
+    let by = f64::from(super::draft::draft_logo_top(draft_h));
     let pitch = (bw / 78.0).round().max(3.0);
     let stage_w = pitch * 78.0;
     let stage_h = pitch * 14.0;
@@ -548,7 +549,7 @@ fn wordmark_rect(s: &App, cx: &Cx<App>, safe: [f32; 4]) -> ([f32; 2], [f32; 4]) 
     (main, [panel_x + stage_x as f32, panel_y + stage_y as f32, stage_w as f32, stage_h as f32])
 }
 
-/// Builds the 8-path `234×42` outlined OpenCode wordmark trimmed to normalized `progress` (`0..=1`),
+/// Builds the `234×42` outlined MYOC wordmark trimmed to normalized `progress` (`0..=1`),
 /// matching SVG `pathLength="1"` (`wordmark.tsx:24-56`, `splash.css:1-14`) with a non-scaling `1.0`
 /// stroke (`Shape::view_box` preserves point stroke width).
 #[cfg(not(target_arch = "wasm32"))]

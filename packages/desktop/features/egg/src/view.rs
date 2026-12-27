@@ -38,7 +38,6 @@ fn wordmark_parts(s: &dyn EggHost, p: &Pal, width: f32, top: Option<f32>, dark: 
     // The egg's parts come and go at once: their motion is the egg's own.
     let mut boxed = el().key("wordmark-box").w(bw as f32).h(bh as f32).instant_changes();
     let (stem, weak) = letter_colors(p);
-    let (stem, weak) = (stem.alpha(stem.a * 0.16), weak.alpha(weak.a * 0.16));
     let still = logo_at(k, stem, weak).key("wordmark").absolute(at[0], at[1]);
     // While the egg draws the letters (or the board stands in for them), the page's own hide at
     // once, in the frame the egg's show: never both, never a fade between.
@@ -289,9 +288,7 @@ pub fn over<H: EggHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
 /// The score (`font-mono text-[11px] leading-[16px] tabular-nums`).
 const SCORE: rune::TextStyle = rune::TextStyle::new(11.0, 400.0).mono().lh(16.0).features("\"tnum\"");
 
-/// The flat wordmark's ink (`wordmark.tsx:240-242`, `wordmark.css:44-46`): Desktop's v1
-/// `--icon-base` for the letters and `--icon-weak-base` for the counters' lower halves (in
-/// light, the letters' at 30%); a chosen theme's nearest tokens.
+/// MYOC's two letter colors, with a lighter pair on dark backgrounds.
 pub fn letter_colors(p: &Pal) -> (rune::Color, rune::Color) {
     let hex = |h: &str| rune::color::hex(h).unwrap_or(rune::Color::BLACK);
     if p.dark { (hex("#60A5FA"), hex("#E0EDFF")) } else { (hex("#2563EB"), hex("#172554")) }

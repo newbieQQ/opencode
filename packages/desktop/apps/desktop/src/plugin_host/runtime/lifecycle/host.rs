@@ -31,6 +31,7 @@ use rune_psychoscript::bridge::{HostCtx, Val};
 use rune_psychoscript::{Compiled, Data, JsVal, Reload, Sources};
 use serde_json::Value;
 
+use super::super::plugin::DirSnapshot;
 use super::Restarts;
 #[cfg(not(target_arch = "wasm32"))]
 use super::sync::PluginAuth;
@@ -195,6 +196,7 @@ pub(in crate::plugin_host::runtime) enum HostQuery<'a> {
     EngineReady, EngineStale, HasBadgeScopesUntracked, MetricsFlagEnabled, BootStarted,
     Headless, HarnessWrites, HasPendingRequests, WakerMissing, PluginHotFlag, PluginsEagerFlag,
     WindowIsSettings, SettingsOpen, KeepScreenActive, DebugBarShown,
+    DraftHeaderVisible(&'a str),
     #[cfg(not(target_arch = "wasm32"))] BootLaterEmpty,
     #[cfg(not(target_arch = "wasm32"))] MenubarActive,
     #[cfg(not(target_arch = "wasm32"))] Realtime,
@@ -471,7 +473,8 @@ pub(super) trait PluginLifecycleVmHost: PluginLifecycleHost {
     fn vm_run_ro(&self, action: VmRoAction<'_>);
     fn half_id(&self, index: usize) -> &str;
     fn plugin_id_and_dir_files(&self, index: usize) -> (String, Option<DirFiles>);
-    fn adopt_dir_snapshot(&mut self, index: usize, files: DirFiles, manifest: Option<Manifest>) -> Result<(), String>;
+    fn adopt_dir_snapshot(&mut self, index: usize, files: DirFiles, manifest: Option<Manifest>) -> Result<Option<Box<DirSnapshot>>, String>;
+    fn restore_dir_snapshot(&mut self, index: usize, previous: Box<DirSnapshot>);
     fn prepare_reload_sync(&self, index: usize) -> Result<Prepared, String>;
     fn spawn_dir_reload(&self, index: usize);
     fn install_reload_assets(&self, index: usize, catalogs: Catalogs, files: &[(String, String)]);

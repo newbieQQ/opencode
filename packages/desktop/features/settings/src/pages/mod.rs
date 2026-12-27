@@ -691,9 +691,9 @@ pub(crate) fn resolved_page(s: &dyn SettingsHost) -> Page {
 }
 
 /// Whether `page` embeds plugin-contributed surfaces whose internal revisions live outside
-/// `SettingsHost`'s tracked cells (`General`, `Servers`, `Extensions`, `Plugin`).
+/// `SettingsHost`'s tracked cells (`General`, `Servers`, `Plugins`, `Plugin`).
 pub(crate) fn page_uses_plugin_surfaces(page: &Page) -> bool {
-    matches!(page, Page::General | Page::Servers | Page::Extensions | Page::Plugin(_))
+    matches!(page, Page::General | Page::Servers | Page::Plugins | Page::Plugin(_))
 }
 
 #[inline(never)]
@@ -723,6 +723,11 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         Page::Models => models::view(s, p),
         Page::Roles => roles::view(s, p),
         Page::Extensions => extensions::view(s, p),
+        Page::Plugins => self::page(
+            p, "settings-plugins-page",
+            header(p, page.label(), t!("rune.plugins.description")),
+            s.plugin_extensions_section(p).unwrap_or_else(|| text(t!("project.settings.extensions.empty.plugins.title")).color(p.muted)),
+        ),
         Page::Projects => projects::view(s, p),
         Page::Worktrees => worktrees::view(s, p),
         Page::General => general::view(s, p),

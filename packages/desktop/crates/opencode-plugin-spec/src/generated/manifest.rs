@@ -44,6 +44,9 @@ pub struct Manifest {
     /// An SPDX license expression.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    /// Optional desktop navigation layout, selected in Settings > Plugins. Available since 1.24. Disabling the provider restores the built-in layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation: Option<Box<ManifestNavigation>>,
     /// The stores it uses, by name and scope. Every store of a plugin is in memory before its setup runs, declared or not; the list documents them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stores: Vec<ManifestStore>,
@@ -54,6 +57,27 @@ pub struct Manifest {
 
 fn default_manifest_entry() -> String {
     "init.js".to_owned()
+}
+
+/// Optional desktop navigation layout, selected in Settings > Plugins. Available since 1.24. Disabling the provider restores the built-in layout.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ManifestNavigation {
+    /// Combine horizontal tabs with a compact project tree grouped by folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_sidebar: Option<bool>,
+    /// Move navigation actions into a leading rail in this order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rail: Vec<RailAction>,
+    /// Minimum width of ordinary horizontal tabs in points, clamped to 28–224 before scrolling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_min_width: Option<i64>,
+    /// Order available side panel tools by plugin.action. Remaining tools follow in provider order. Omit for the default launcher.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panel_tools: Vec<String>,
+    /// Place the context usage indicator in the composer toolbar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_usage: Option<bool>,
 }
 
 /// The stores it uses, by name and scope. Every store of a plugin is in memory before its setup runs, declared or not; the list documents them.

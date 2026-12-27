@@ -327,6 +327,8 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         #[cfg(not(target_arch = "wasm32"))] Q::WindowAlive(id) => crate::windows::handle(id).is_some(),
         Q::WindowIsSettings => app.window.is_settings(),
         Q::SettingsOpen => App::settings_open(app),
+        Q::DraftHeaderVisible(id) => plugins_untracked(app).list.iter().find(|p| p.manifest.id == id)
+            .is_none_or(|owner| crate::plugin_host::ui::slots::shows_header(app, owner)),
         Q::KeepScreenActive => app.settings.keep_screen_active,
         Q::AnyPaneOpen(session) => !App::narrow(app) && { let (s, open) = side_pane_open(app, session, false); open || s.is_some_and(|st| st.bottom_open) },
         Q::ServerSourceRemembers(id) => server_sources::remembers(id),
@@ -685,7 +687,12 @@ impl PluginLifecycleVmHost for App {
         let files = match &p.origin { Origin::Dir { files, .. } => Some(files.clone()), Origin::Embedded { .. } => None };
         (p.manifest.id.clone(), files)
     }
-    fn adopt_dir_snapshot(&mut self, index: usize, files: DirFiles, manifest: Option<Manifest>) -> Result<(), String> { self.plugins.list[index].adopt_dir_snapshot(files, manifest) }
+    fn adopt_dir_snapshot(&mut self, index: usize, files: DirFiles, manifest: Option<Manifest>) -> Result<Option<Box<plugin::DirSnapshot>>, String> {
+        self.plugins.list[index].adopt_dir_snapshot(files, manifest)
+    }
+    fn restore_dir_snapshot(&mut self, index: usize, previous: Box<plugin::DirSnapshot>) {
+        self.plugins.list[index].restore_dir_snapshot(*previous);
+    }
     fn prepare_reload_sync(&self, index: usize) -> Result<Prepared, String> {
         let p = &self.plugins.list[index];
         #[cfg(target_arch = "wasm32")] if psbc_web::has_pack(&p.manifest.id) { return psbc_web::prepare_reload(&p.origin, &p.manifest); }

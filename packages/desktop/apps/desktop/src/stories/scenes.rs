@@ -38,7 +38,7 @@ pub(crate) fn busy_scene(s: &mut App) {
 /// Shows the scene in side tabs (the Sidebar sorted by Manual) rather than Desktop's default top tabs.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn side_tabs(s: &mut App) {
-    s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
+    s.settings.new_navigation.select_native(crate::settings::new_navigation::NavMode::Sessions);
     s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Manual;
     *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
 }
@@ -58,7 +58,6 @@ fn sidebar_rows(s: &mut App, time: bool, project: bool, server: bool) {
     busy_scene(s);
     side_tabs(s);
     let nav = &mut s.settings.new_navigation;
-    nav.mode = crate::settings::new_navigation::NavMode::Sessions;
     nav.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
     nav.group_by = crate::settings::new_navigation::GroupBy::Status;
     (nav.show_time, nav.show_project, nav.show_server) = (time, project, server);
@@ -249,7 +248,7 @@ rune_register::register!(SCENE_LIST: Scene = [
     ("no-project", |s| {
         side_tabs(s);
         s.fixture_run.fixture["scratch"] = "/demo/opencode/scratch/560fc64f-cce4-40d2-8f1b-f23716d1f6b6".into();
-        s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
+        s.settings.new_navigation.select_native(crate::settings::new_navigation::NavMode::Sessions);
         s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
         s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Project;
         crate::session::meta::flags::set_fixture(s, None, "no_project", true);
@@ -258,7 +257,7 @@ rune_register::register!(SCENE_LIST: Scene = [
     ("new-navigation-busy", |s| {
         busy_scene(s);
         side_tabs(s);
-        s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
+        s.settings.new_navigation.select_native(crate::settings::new_navigation::NavMode::Sessions);
         s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
         let srv = crate::servers::runtime::active(s).clone();
         for id in ["ses_fx0003aaaaaaaaaaaaaaaaaa", "ses_fx0006aaaaaaaaaaaaaaaaaa"] {

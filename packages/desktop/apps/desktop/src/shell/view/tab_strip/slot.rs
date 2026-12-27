@@ -433,6 +433,7 @@ pub(super) fn item<'a>(
                 ctx.count,
                 ctx.viewport_bits,
                 ctx.width_lock_bits,
+                ctx.min_width,
                 ctx.nav_ids_ver,
                 ctx.order_ver,
                 prev_id,

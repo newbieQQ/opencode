@@ -158,8 +158,20 @@ impl PanelsHost for App {
         self.settings.shared_side_panel
     }
 
-    fn island_layout(&self) -> bool {
-        self.settings.new_navigation.islands() && !self.narrow()
+    fn project_sidebar(&self) -> bool {
+        self.settings.new_navigation.project_sidebar() && !self.narrow()
+    }
+
+    fn panel_tools(&self) -> &[String] {
+        if self.narrow() { return &[]; }
+        self.settings.new_navigation.panel_tools()
+    }
+
+    fn session_tools_stamp(&self, session: &str) -> u64 {
+        if !self.settings.sources() { return 0; }
+        let mut h = DefaultHasher::new();
+        (self.own_transcript_summary_version(session), self.busy(session), self.session_untracked(session).and_then(|s| s.revert())).hash(&mut h);
+        h.finish()
     }
 
     fn panel_chrome(&self) -> PanelChrome {
@@ -174,7 +186,8 @@ impl PanelsHost for App {
             std::mem::discriminant(&c.layout),
             c.narrow,
             c.bottom,
-            self.island_layout(),
+            self.project_sidebar(),
+            self.panel_tools(),
         )
             .hash(&mut h);
         PanelChrome {

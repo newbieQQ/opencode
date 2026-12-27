@@ -26,7 +26,7 @@
 //!   starts; the composer asks for it as it draws (`surfaces::pill_views`), so it starts at the
 //!   next turn.
 //! - **Home and a draft:** only matching route/chrome slots (`home.main`,
-//!   `new-session.composer.after`, `window.*`, `sidebar.*`) and the every-route items above.
+//!   `new-session.header`, `new-session.composer.after`, `window.*`, `sidebar.*`) and the every-route items above.
 //!
 //! All host inspection operates through [`PluginLifecycleHost`]; [`debug_bar_shown`] forwards its
 //! zero-argument check to `lifecycle::adapter::debug_bar_shown`.
@@ -55,7 +55,7 @@ fn slot_at(e: &Entry) -> Option<&str> {
 /// (excluding `session.panel.new*`, which are gated separately by `empty_side` / `shows_launchers`).
 fn session_slot_at_shown(host: &dyn PluginLifecycleHost, session: &str, at: Option<&str>) -> bool {
     match at {
-        Some("home.main" | "new-session.composer.after" | "session.panel.new" | "session.panel.new.list") => {
+        Some("home.main" | "new-session.header" | "new-session.composer.after" | "session.panel.new" | "session.panel.new.list") => {
             false
         }
         Some("session.panel.end") => host.query(Q::AnyPaneOpen(session)),
@@ -67,7 +67,7 @@ fn session_slot_at_shown(host: &dyn PluginLifecycleHost, session: &str, at: Opti
 
 /// Whether a single recorded slot entry `e` renders on `host`'s current window, Settings, and route
 /// state (`session.panel.new*` are gated separately by `empty_side` / `shows_launchers`).
-fn slot_entry_shown(host: &dyn PluginLifecycleHost, e: &Entry) -> bool {
+fn slot_entry_shown(host: &dyn PluginLifecycleHost, e: &Entry, header: bool) -> bool {
     let at = slot_at(e);
     match at {
         Some("window.top" | "window.bottom" | "window.right" | "window.overlay" | "titlebar.end") => return true,
@@ -81,6 +81,7 @@ fn slot_entry_shown(host: &dyn PluginLifecycleHost, e: &Entry) -> bool {
     }
     match host.route(ReadMode::Untracked) {
         ActiveRoute::Other => at == Some("home.main"),
+        ActiveRoute::Draft if at == Some("new-session.header") => header,
         ActiveRoute::Draft => matches!(at, Some("new-session.composer.after" | "composer.before" | "composer.toolbar")),
         ActiveRoute::Session { id: session, .. } => session_slot_at_shown(host, session, at),
     }
@@ -92,7 +93,10 @@ pub(super) fn record_slot_shown(host: &dyn PluginLifecycleHost, id: &str, record
     if id == "debug" {
         return false;
     }
-    record.window.get("slots").is_some_and(|es| es.iter().any(|e| slot_entry_shown(host, e)))
+    record.window.get("slots").is_some_and(|es| {
+        let header = host.query(Q::DraftHeaderVisible(id));
+        es.iter().any(|e| slot_entry_shown(host, e, header))
+    })
 }
 
 /// Whether plugin `id`'s cached dormant `record` contributes any slot rendered when routing to or
@@ -319,7 +323,7 @@ pub(super) fn start_dormant_app_halves(host: &mut dyn PluginLifecycleHost) {
 
 /// Computes the built-in plugins `host`'s first screen needs: full window-half boots (`full`) and
 /// remembered `ServerSource` plugins that boot `app_half`-only (`app_only`).
-pub(super) fn plan(host: &dyn PluginLifecycleHost, builtins: &[Found]) -> Plan {
+pub(super) fn plan(host: &dyn PluginLifecycleHost, builtins: &[Found], layout: Option<&str>) -> Plan {
     let record = |id: &str| {
         let found = builtins.iter().find(|f| f.manifest.id == id)?;
         host.kept_dormant_record(id, &found.origin, found.tier)
@@ -345,7 +349,10 @@ pub(super) fn plan(host: &dyn PluginLifecycleHost, builtins: &[Found]) -> Plan {
         // `debug_bar_shown()` below.
         if id != "debug"
             && has(id, &["Slot"])
-            && record(id).is_none_or(|rec| record_slot_shown(host, id, rec))
+            && record(id).is_none_or(|rec| {
+                let header = layout == Some(id) || !builtins.iter().any(|f| f.manifest.id == id && f.manifest.navigation.is_some());
+                rec.window.get("slots").is_some_and(|es| es.iter().any(|e| slot_entry_shown(host, e, header)))
+            })
         {
             out.push(id);
         }

@@ -30,6 +30,7 @@ static NEXT_STRIP_MOTION_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0100_0000_0
 
 /// The strip's half of a change whose page went first.
 pub struct Pending {
+    revealed_route: Cell<Option<u64>>,
     /// Tabs to close, their pages already left.
     close: Vec<PendingClose>,
     /// Tabs back in the list whose pages opened, kept out of the strip until they move in.
@@ -43,6 +44,7 @@ pub struct Pending {
 impl Default for Pending {
     fn default() -> Self {
         Self {
+            revealed_route: Cell::new(None),
             close: Vec::new(),
             coming: Vec::new(),
             at: Cell::new(0.0),
@@ -237,6 +239,13 @@ fn later<'a>(s: &'a mut App, tx: &mut Tx) -> &'a mut Pending {
 
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let pending = s.kernel.slots.untracked(&STRIP_MOTION);
+    // Sidebar picks, shortcuts and new drafts bypass the strip's own selection handler.
+    // Reveal only on a route change so the user can still scroll away from the active tab.
+    let route = rune::Tracked::version(&s.route);
+    if pending.revealed_route.get() != Some(route) {
+        pending.revealed_route.set(Some(route));
+        crate::view::tab_strip::reveal_current(s, tx);
+    }
     if pending.close.is_empty() && pending.coming.is_empty() {
         cancel_if_empty(pending, tx);
         return false;

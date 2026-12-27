@@ -7,6 +7,7 @@ use rune_kit::shell::TabOrientation;
 use super::*;
 use crate::layout_state::SidebarPeekState;
 use opencode_i18n::t;
+use opencode_plugin_spec::RailAction;
 
 mod dock;
 pub(crate) mod list_stamp;
@@ -152,9 +153,9 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     } else {
         (if open { 0.0 } else { 1.0 - FADE_FLOOR }, rune::Anim::new(rune::Curve::tween(0.22, rune::Easing::EASE_OUT)))
     };
-    let islands = s.settings.new_navigation.islands();
-    let row_h = if islands { chrome().top() } else { chrome().row_h };
-    let body = contents_region(s, p, if islands { 6.0 } else { chrome().top() - row_h }, peek_shown);
+    let tree = s.settings.new_navigation.project_sidebar();
+    let row_h = if tree { chrome().top() } else { chrome().row_h };
+    let body = contents_region(s, p, if tree { 6.0 } else { chrome().top() - row_h }, peek_shown);
     let dim = el()
         .key("sidebar-dim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -165,7 +166,7 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     let mut inner = col()
         .key("sidebar-inner")
         .w(surface)
-        .pin(start, Some(row_h), (!peek_shown).then_some(GAP_ROOM), Some(if islands { 5.0 } else { 0.0 }))
+        .pin(start, Some(row_h), (!peek_shown).then_some(GAP_ROOM), Some(if tree { 5.0 } else { 0.0 }))
         .fill(p.bg_deep)
         .frame_motion(slide)
         .motion_snaps()
@@ -173,7 +174,7 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
         .opacity_motion(inner_fade)
         .child(body)
         .child(dim);
-    if islands {
+    if tree {
         inner = inner.fill(p.bg_base).radius(14.0).clip_rounded(14.0).border(1.0, p.border_muted);
     }
     // Lifted off the panel along its end edge while peeking; omit the shadows while docked
@@ -262,9 +263,10 @@ impl Default for SidebarLive {
 pub(crate) static SIDEBAR_LIVE: opencode_kernel::Slot<SidebarLive> = opencode_kernel::Slot::new();
 
 fn width_limit(s: &App) -> f32 {
-    if !s.settings.new_navigation.islands() || s.narrow() { return SIDEBAR_MAX; }
+    if !s.settings.new_navigation.project_sidebar() || s.narrow() { return SIDEBAR_MAX; }
     let main = s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.get();
-    let available = if main > 0.0 { main } else { crate::narrow::machine::BREAKPOINT - super::titlebar::rail_width(true) };
+    let rail = if s.settings.new_navigation.rail().is_empty() { 0.0 } else { super::titlebar::rail_width(true) };
+    let available = if main > 0.0 { main } else { crate::narrow::machine::BREAKPOINT - rail };
     let gutters = 2.0 * crate::panels::PanelsHost::panel_gap(s);
     (available - gutters - crate::panels::width::SESSION_MIN_W).clamp(SIDEBAR_MIN, SIDEBAR_MAX)
 }
@@ -325,7 +327,7 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
             hover_none,
             touch_buckets,
             s.settings.new_navigation.mode,
-            s.settings.new_navigation.islands().then(|| effective_w_untracked(s).to_bits()),
+            s.settings.new_navigation.project_sidebar().then(|| effective_w_untracked(s).to_bits()),
         ),
         chrome(),
         opencode_i18n::locale().id(),
@@ -374,6 +376,7 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
         let route = rune::Tracked::untracked(&s.route);
         let automations_open = *route == Route::Automations && !settings_open;
         let home = *route == Route::Home && *rune::Tracked::untracked(&s.gestures.home_open) && !settings_open;
+        let rail = if s.narrow() { &[][..] } else { s.settings.new_navigation.rail() };
         let actions_inputs = (
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),
@@ -381,29 +384,30 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
             crate::keymap::overrides::version(),
             (home, automations_open, settings_open),
             s.search_label(),
+            rail,
         );
         rune::region_with("sidebar-actions", actions_inputs, || {
             col()
                 .key("sidebar-actions")
                 .w_full()
                 .gap(3.0)
-                .children(actions(p, home, automations_open, s.search_label()))
+                .children(actions(p, home, automations_open, s.search_label(), rail))
         })
     });
     let header_slots = crate::plugin_host::sidebar_header_slots(s, p);
     let has_native_header = chrome.sidebar_header();
     let header_standalone = !has_native_header && !header_slots.is_empty();
     let mut header_slots_iter = Some(header_slots);
-    let islands = s.settings.new_navigation.islands();
+    let tree = s.settings.new_navigation.project_sidebar();
     col()
         .key("sidebar-contents")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .pt(top)
-        .pl(if islands { 7.0 } else { INSET_START })
-        .pr(if islands { 7.0 } else if peek_shown { INSET_END + GAP_ROOM } else { INSET_END })
-        .pb(if islands { 6.0 } else { 10.0 })
+        .pl(if tree { 7.0 } else { INSET_START })
+        .pr(if tree { 7.0 } else if peek_shown { INSET_END + GAP_ROOM } else { INSET_END })
+        .pb(if tree { 6.0 } else { 10.0 })
         // Shares the session header's 48px centre line with the traffic lights; drags the window.
         // A titlebar row above holds the toggle instead (`titlebar.tsx` on Windows).
         .children(has_native_header.then(|| native_header(s, p, chrome.lights_end, header_slots_iter.take().unwrap_or_default())))
@@ -470,7 +474,7 @@ fn native_header(
     rune::region_with("sidebar-header", inputs, || build_row(None))
 }
 
-fn actions(p: &Pal, home: bool, automations_open: bool, search_label: &'static str) -> Vec<El> {
+fn actions(p: &Pal, home: bool, automations_open: bool, search_label: &'static str, rail: &[RailAction]) -> Vec<El> {
     let new = action_row(p, "new", &ic::EDIT, t!("command.session.new"), crate::keymap::Bind::TabNew.keycaps(), false)
         .matched(super::titlebar::NAV_NEW).matched_crop().motion(GLIDE)
         .preserve_focus_on_press(true)
@@ -491,7 +495,11 @@ fn actions(p: &Pal, home: bool, automations_open: bool, search_label: &'static s
     let automations = action_row(p, "vertical-tabs-automations", &crate::automations::CLOCK, t!("automations.title"), vec![], automations_open)
         .matched(super::titlebar::NAV_AUTOMATIONS).matched_crop().motion(GLIDE)
         .on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx));
-    vec![new, home, search, automations]
+    let mut actions = vec![new];
+    for (action, item) in [(RailAction::Home, home), (RailAction::Search, search), (RailAction::Automations, automations)] {
+        if !rail.contains(&action) { actions.push(item); }
+    }
+    actions
 }
 
 /// The sidebar's list: shares `App::nav_surface` with `App::nav_order` so rendered order and
@@ -550,7 +558,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
     el().key("sidebar-resize")
         // Below a titlebar row, which moves the window instead.
         .absolute(anchor_w, chrome().row_h)
-        .w(if s.settings.new_navigation.islands() { 5.0 } else { 8.0 })
+        .w(if s.settings.new_navigation.project_sidebar() { 5.0 } else { 8.0 })
         .h_full()
         .cursor(Cursor::ResizeColumn)
         .on_drag(|s: &mut App, d: &mut Drag, tx: &mut Tx| {

@@ -1578,6 +1578,7 @@ dependencies = [
  "opencode-kernel",
  "opencode-kit",
  "opencode-platform",
+ "opencode-plugin-spec",
  "opencode-runtime",
  "opencode-search",
  "opencode-servers",

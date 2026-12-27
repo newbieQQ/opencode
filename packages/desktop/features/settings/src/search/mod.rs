@@ -223,6 +223,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
         };
         let keywords = match page {
             Page::Shortcuts => "keybind keyboard hotkey",
+            Page::Plugins => "desktop gui built-in layout",
             Page::About => "version license credits",
             Page::Experimental => "experiments preview beta",
             Page::Worktrees => "workspaces disk usage cleanup delete",
@@ -312,7 +313,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
     add(Page::Experimental, "record-glitches", key!("rune.settings.developer.rewind.title"), Some(key!("rune.settings.developer.title")), None, "glitch record frames developer");
     for (tab, id, title, keywords) in [
         (ExtensionsTab::Mcps, "mcps", t!("settings.extensions.tab.mcps"), "model context protocol tools"),
-        (ExtensionsTab::Plugins, "plugins", t!("settings.extensions.tab.plugins"), "extension gui built-in"),
+        (ExtensionsTab::Plugins, "plugins", t!("settings.extensions.tab.plugins"), "extension server"),
         (ExtensionsTab::Skills, "skills", t!("settings.extensions.tab.skills"), ""),
     ] {
         let mut e = entry(format!("extensions:{id}"), &Page::Extensions, title, Page::Extensions.label(), None, keywords, "", false);
@@ -453,12 +454,12 @@ fn append_shortcut_entries(s: &dyn SettingsHost, out: &mut Vec<Entry>) {
 }
 
 /// What plugins declare: their manifests' `[[settings_search]]` rows (known before they load),
-/// their settings rows (Extensions › Plugins) and their pages' entries.
+/// their settings rows (Plugins) and their pages' entries.
 fn plugin_entries(s: &dyn SettingsHost, items: &[PluginSearchItem], resolved: &[cache::ResolvedPage<'_>], out: &mut Vec<Entry>) {
     for e in items {
         let (page, where_) = match e.page.as_str() {
             "general" => (Page::General, format!("{} / {}", Page::General.label(), e.owner)),
-            "plugins" => (Page::Extensions, Page::Extensions.label().to_owned()),
+            "plugins" => (Page::Plugins, Page::Plugins.label().to_owned()),
             "servers" => (Page::Servers, Page::Servers.label().to_owned()),
             id => {
                 let (key, title) = resolved

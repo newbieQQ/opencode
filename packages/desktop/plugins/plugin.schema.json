@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "OpenCode plugin manifest (contract 1.23)",
+  "title": "OpenCode plugin manifest (contract 1.24)",
   "description": "plugin.toml: a plugin folder's manifest. Generated from crates/opencode-plugin-spec/contract.json.",
   "type": "object",
   "required": [
@@ -112,6 +112,48 @@
     "license": {
       "type": "string",
       "description": "An SPDX license expression."
+    },
+    "navigation": {
+      "type": "object",
+      "required": [],
+      "additionalProperties": false,
+      "properties": {
+        "project_sidebar": {
+          "type": "boolean",
+          "description": "Combine horizontal tabs with a compact project tree grouped by folder."
+        },
+        "rail": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "home",
+              "search",
+              "automations",
+              "spacer",
+              "settings"
+            ]
+          },
+          "description": "Move navigation actions into a leading rail in this order."
+        },
+        "tab_min_width": {
+          "type": "integer",
+          "description": "Minimum width of ordinary horizontal tabs in points, clamped to 28–224 before scrolling."
+        },
+        "panel_tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Order available side panel tools by plugin.action. Remaining tools follow in provider order. Omit for the default launcher."
+        },
+        "composer_usage": {
+          "type": "boolean",
+          "description": "Place the context usage indicator in the composer toolbar."
+        }
+      },
+      "description": "Optional desktop navigation layout, selected in Settings > Plugins. Available since 1.24. Disabling the provider restores the built-in layout."
     },
     "stores": {
       "type": "array",

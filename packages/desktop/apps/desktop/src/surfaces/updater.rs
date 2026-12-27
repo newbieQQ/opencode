@@ -183,7 +183,7 @@ pub fn check_with_dialog(s: &mut App) {
         let ok_title = msg("dialog.upToDate.title", "No Updates");
         let ok_msg = msg("dialog.upToDate.message", "You're up to date.");
         let installed_title = msg("section.title", "Updates");
-        let installed_tpl = msg("toast.installed.description", "Version {{version}} is installed. It will run the next time you open OpenCode.");
+        let installed_tpl = msg("toast.installed.description", "Version {{version}} is installed. It will run the next time you open MYOC.");
         let ready_title = msg("dialog.ready.title", "Update Ready");
         let ready_tpl = msg("dialog.ready.message", "Update {{version}} downloaded. Restart now?");
         let avail_title = msg("dialog.available.title", "Update Available");

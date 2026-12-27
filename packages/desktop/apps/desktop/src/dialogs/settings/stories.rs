@@ -25,7 +25,7 @@ pub const LAYOUT_KEYS: &[Trigger] = &[
     replay(|s, _| {
         crate::open_scene(s);
         s.finish_stream();
-        s.settings.new_navigation.mode = NavMode::Tabs;
+        s.settings.new_navigation.select_native(NavMode::Tabs);
         *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
         s.open_settings();
     }),
@@ -36,7 +36,7 @@ pub const LAYOUT_KEYS: &[Trigger] = &[
 
 fn pick_layout(s: &mut App, mode: NavMode, sort: SidebarSort, tx: &mut Tx) {
     s.change_settings(|x| {
-        x.new_navigation.mode = mode;
+        x.new_navigation.select_native(mode);
         x.new_navigation.sidebar_sort = sort;
     });
     s.sync_tab_layout(tx);
@@ -121,6 +121,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         on(s, Page::Roles);
     }),
     ("settings-extensions", |s| on(s, Page::Extensions)),
+    ("settings-plugins", |s| on(s, Page::Plugins)),
     // Extensions > Plugins matching official `app-dialog-settings--plugins` story (#64511).
     ("settings-extensions-plugins", |s| {
         use opencode_kit::model::{PluginFeatures, PluginInfo, PluginSource, PluginState};

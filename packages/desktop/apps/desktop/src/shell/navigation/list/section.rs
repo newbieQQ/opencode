@@ -67,7 +67,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
     // A project's group, in either sort, has the project's + and menu (`project_head`).
     let project = matches!(heading, SectionHeading::Project { .. });
     let nav = &s.settings.new_navigation;
-    let draggable = project && (!nav.islands() || nav.project_sort == opencode_feature_settings::new_navigation::ProjectSort::Manual);
+    let draggable = project && (!nav.project_sidebar() || nav.project_sort == opencode_feature_settings::new_navigation::ProjectSort::Manual);
     let has_context = project || has_marks || hide_all;
     let menu_server: Option<&ServerKey> = has_context.then(|| match heading {
         SectionHeading::Project { server: Some(srv), .. } => srv,
@@ -184,6 +184,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 .center_y()
                 .radius(if tray { 0.0 } else { section_head::RADIUS }),
         );
+        if nav.project_sidebar() && let Some(pr) = proj {
+            hdr = hdr.help(pr.directory.clone());
+        }
         // A header that can't fold (Group by Date's Today) is only its name (`SectionHeader`'s
         // fallback, `list.tsx`, `opencode#69418`).
         if sec.collapsible {

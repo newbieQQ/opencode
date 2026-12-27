@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.23)
+# OpenCode plugin API reference (contract 1.24)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.23`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.24`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -1082,6 +1082,18 @@ A submenu of the app menu bar.
 | `"window"` | Window. |
 | `"help"` | Help. |
 
+### RailAction
+
+A native action a navigation plugin can place in its leading rail, in display order.
+
+| Value | Meaning |
+|---|---|
+| `"home"` | Open Home. Since 1.24. |
+| `"search"` | Search sessions. Since 1.24. |
+| `"automations"` | Show automations. Since 1.24. |
+| `"spacer"` | Push the following actions to the bottom. Since 1.24. |
+| `"settings"` | Open Settings. Since 1.24. |
+
 ### SlotName
 
 A fixed place in the app's shell that a slot fills.
@@ -1097,6 +1109,7 @@ A fixed place in the app's shell that a slot fills.
 | `"session.panel.new.list"` | Below the launchers of the side panel's New tab view, before Recently closed. |
 | `"home.main"` | Rendered in the Home view above the session list. Receives `{ server?, directory? }`. Since 1.14. |
 | `"new-session.composer.after"` | Rendered directly below the new-session (draft) composer. Receives `{ server?, directory? }`. Since 1.14. |
+| `"new-session.header"` | Below the new-session wordmark, above the composer. Receives the active server, directory, available width, panel height and current minute. Navigation providers contribute here only while selected. Since 1.24. |
 | `"session.message.footer"` | Rendered beneath each assistant turn in the session timeline. Receives `{ sessionId, messageId, model?, provider?, inputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheWriteTokens, cost, steps, completed }`. Since 1.14. |
 | `"session.message.menu"` | Custom rows appended to a timeline message's action and context menu. Receives `{ sessionId, messageId, role, text }`. Since 1.14. |
 | `"sidebar.section"` | Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`. Since 1.14. |
@@ -4953,8 +4966,9 @@ What a slot's render receives.
 | `compact` | `boolean \| undefined` | `session.header`: the title needs the room, so draw the compact form. |
 | `shown` | `boolean \| undefined` | `session.location.menu`: the menu is open. |
 | `pane` | `string \| undefined` | New tab slots: the pane (`side`, `split`, or `bottom`). |
-| `width` | `number \| undefined` | New tab, `window.bottom`, and `window.right` slots: the available width in points. |
-| `height` | `number \| undefined` | `window.bottom` and `window.right` slots: the available height in points. Since 1.17. |
+| `width` | `number \| undefined` | New tab, window edge and `new-session.header` slots receive available width in points. |
+| `height` | `number \| undefined` | Window edge and `new-session.header` slots receive the panel height in points. Since 1.17. |
+| `minute` | `number \| undefined` | `new-session.header` receives Unix milliseconds rounded down to the current minute. Since 1.24. |
 | `focusToken` | `number \| undefined` | New tab slots: incremented when the user explicitly asked for this New tab, so its first field takes focus once. |
 | `server` | `string \| undefined` | Home, draft, sidebar, and overlay slots: the active server key. Since 1.14. |
 | `messageId` | `string \| undefined` | `session.message.footer` and `session.message.menu`: the message id. Since 1.14. |
@@ -6018,6 +6032,12 @@ plugin.toml: a plugin folder's manifest. Editors validate it with `plugins/plugi
 | `authors` | `string[]` | no | Its authors. |
 | `homepage` | `string` | no | Its homepage. |
 | `license` | `string` | no | An SPDX license expression. |
+| `navigation` | `table` | no | Optional desktop navigation layout, selected in Settings > Plugins. Available since 1.24. Disabling the provider restores the built-in layout. |
+| `navigation.project_sidebar` | `boolean` | no | Combine horizontal tabs with a compact project tree grouped by folder. |
+| `navigation.rail` | array of [`RailAction`](#railaction) | no | Move navigation actions into a leading rail in this order. |
+| `navigation.tab_min_width` | `integer` | no | Minimum width of ordinary horizontal tabs in points, clamped to 28–224 before scrolling. |
+| `navigation.panel_tools` | `string[]` | no | Order available side panel tools by plugin.action. Remaining tools follow in provider order. Omit for the default launcher. |
+| `navigation.composer_usage` | `boolean` | no | Place the context usage indicator in the composer toolbar. |
 | `stores` | `table[]` | no | The stores it uses, by name and scope. Every store of a plugin is in memory before its setup runs, declared or not; the list documents them. |
 | `stores.name` | `string` | yes | The name passed to `Store.Value` or `Store.SessionValue`. |
 | `stores.scope` | [`StoreScope`](#storescope) | no | One value for the app, or one per session. Defaults to `"global"`. |

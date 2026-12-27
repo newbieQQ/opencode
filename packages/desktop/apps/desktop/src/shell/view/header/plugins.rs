@@ -41,7 +41,7 @@ struct HeaderPluginsEntry {
     contrib_epoch: u64,
     keymap_ver: u64,
     locale_id: &'static str,
-    islands: bool,
+    composer_usage: bool,
     context_on: bool,
     details_on: bool,
     details_bind_found: bool,
@@ -49,13 +49,13 @@ struct HeaderPluginsEntry {
     details_keycaps: Rc<[String]>,
 }
 
-fn compute_native_enabled(plugins: &crate::plugin_host::PluginHost, id: &str, islands: bool) -> bool {
+fn compute_native_enabled(plugins: &crate::plugin_host::PluginHost, id: &str, composer_usage: bool) -> bool {
     if plugins.is_disabled(id) {
         return false;
     }
     if let Some(p) = plugins.list.iter().find(|p| p.manifest.id == id) {
         let eligible_tier = matches!(p.tier, Tier::Bundled | Tier::Dev);
-        let active_life = p.life.listed() || (!islands && matches!(p.life, Life::Loading | Life::Errored { script: None, .. }));
+        let active_life = p.life.listed() || (!composer_usage && matches!(p.life, Life::Loading | Life::Errored { script: None, .. }));
         let has_header_slot = || {
             p.half.contribs.borrow().slots.iter().any(|sl| sl.spec.at == SlotName::SessionHeader)
         };
@@ -95,7 +95,7 @@ fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
     let contrib_epoch = crate::plugin_host::contrib::epoch();
     let keymap_ver = crate::keymap::overrides::version();
     let locale_id = opencode_i18n::locale().id();
-    let islands = !cfg!(target_arch = "wasm32") && rune::Tracked::untracked(&s.settings).new_navigation.islands();
+    let composer_usage = !cfg!(target_arch = "wasm32") && rune::Tracked::untracked(&s.settings).new_navigation.composer_usage();
     CACHE.with_borrow_mut(|entries| {
         if let Some(pos) = entries.iter().position(|e| {
             e.plugins_id == plugins_id
@@ -103,14 +103,14 @@ fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
                 && e.contrib_epoch == contrib_epoch
                 && e.keymap_ver == keymap_ver
                 && e.locale_id == locale_id
-                && e.islands == islands
+                && e.composer_usage == composer_usage
         }) {
             f(&entries[pos]);
             return;
         }
         let plugins = rune::Tracked::untracked(&s.plugins);
-        let context_on = compute_native_enabled(plugins, "context", islands);
-        let details_on = compute_native_enabled(plugins, "details", islands);
+        let context_on = compute_native_enabled(plugins, "context", composer_usage);
+        let details_on = compute_native_enabled(plugins, "details", false);
         let (details_bind_found, details_bind_hash, details_keycaps) = if details_on {
             let mut found = false;
             let mut hash = 0u64;
@@ -136,7 +136,7 @@ fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
             contrib_epoch,
             keymap_ver,
             locale_id,
-            islands,
+            composer_usage,
             context_on,
             details_on,
             details_bind_found,
@@ -205,7 +205,7 @@ pub(crate) fn version(s: &App) -> u64 {
     );
     let mut h = std::hash::DefaultHasher::new();
     (
-        rune::Tracked::untracked(&s.settings).new_navigation.islands(),
+        rune::Tracked::untracked(&s.settings).new_navigation.composer_usage(),
         context_on,
         details_on,
         plugins.overlay.popover_open("context", "usage"),

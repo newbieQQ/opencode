@@ -239,21 +239,19 @@ fn extensions_page_frame(
     tab_id: &'static str,
     link: El,
     content: Vec<El>,
-    extra: Option<El>,
 ) -> El {
     let heading = row()
         .w_full()
         .min_h(24.0)
         .gap(8.0)
         .center_y()
-        .wrap()
+        .flex_wrap()
         .child(
             text(t!("settings.extensions.availableAll"))
                 .font(LINE)
                 .color(p.text)
                 .grow(1.0)
-                .shrink()
-                .min_w(0.0),
+                .wrap(),
         )
         .child(link);
     let panel = col()
@@ -261,8 +259,7 @@ fn extensions_page_frame(
         .role("tabpanel")
         .labelled_by(format!("settings-extensions-tab-{tab_id}"))
         .w_full()
-        .child(col().w_full().pt(24.0).gap(16.0).child(heading).children(content))
-        .children(extra.map(|e| e.mt(32.0)));
+        .child(col().w_full().pt(24.0).gap(16.0).child(heading).children(content));
     let body = col()
         .key("settings-extensions")
         .w_full()
@@ -393,7 +390,6 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> El {
         ExtensionsTab::Plugins => (plugins_header_actions(s, ops, p), plugins_body(s, ops, p)),
         ExtensionsTab::Skills => (ops.skills_link(p), skills_body(s, ops, p)),
     };
-    let extra = (tab == ExtensionsTab::Plugins).then(|| s.plugin_extensions_section(p)).flatten();
     let tab_id = match tab {
         ExtensionsTab::Mcps => "mcps",
         ExtensionsTab::Plugins => "plugins",
@@ -406,7 +402,6 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> El {
         tab_id,
         link,
         content,
-        extra,
     )
 }
 
@@ -495,7 +490,7 @@ fn plugins_header_actions(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal
             .key("settings-plugins-check")
             .busy(checking)
     });
-    row().gap(12.0).center_y().child(manage(p)).children(check_btn)
+    row().max_w_full().flex_wrap().gap(12.0).center_y().child(manage(p)).children(check_btn)
 }
 
 /// `.settings-extension-row`: 56 pt tall with its rule. The last row has no rule.
@@ -562,11 +557,7 @@ fn plugins_body(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> Vec<E
     let st = &s.settings_pages().extensions;
     let mut out = Vec::new();
     match &st.plugins {
-        None => {
-            if s.plugin_extensions_section(p).is_none() {
-                out.push(text(t!("common.loading")).font(BODY).color(p.muted));
-            }
-        }
+        None => out.push(text(t!("common.loading")).font(BODY).color(p.muted)),
         Some(Err(())) => {
             out.push(ops.load_failed(p, "settings-extensions-plugins-failed", t!("settings.extensions.plugins.loadFailed"), retry_plugins));
         }
@@ -598,6 +589,8 @@ fn plugins_body(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> Vec<E
             }).collect();
             if !rows.is_empty() {
                 out.push(catalog_card(p, "settings-plugins", rows, false));
+            } else {
+                out.push(text(t!("project.settings.extensions.empty.plugins.title")).font(BODY).color(p.muted));
             }
         }
     }

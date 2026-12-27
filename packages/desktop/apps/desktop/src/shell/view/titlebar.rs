@@ -11,6 +11,7 @@ pub(super) mod band;
 use super::*;
 use crate::layout_state::TabLayout;
 use opencode_i18n::t;
+use opencode_plugin_spec::RailAction;
 
 /// The tab strip's key, whose width at the last layout the tabs share.
 const STRIP: &str = "tab-strip";
@@ -151,6 +152,8 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     let route = rune::Tracked::untracked(&s.route);
     let home_open = *route == Route::Home && *s.gestures.home_open && !settings_open;
     let auto_open = *route == Route::Automations && !settings_open;
+    let rail = s.settings.new_navigation.rail();
+    let tree = s.settings.new_navigation.project_sidebar();
     let nav_ver = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),
@@ -158,21 +161,17 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         home_open,
         auto_open,
         s.search_label(),
+        rail,
+        tree,
     );
-    let nav = if s.settings.new_navigation.islands() {
-        toggle_button(s, p, *s.sidebar_open, false)
-    } else {
-        rune::memo("titlebar-nav", nav_ver, || {
-            row()
-                .gap(2.0)
-                .mr(-2.0)
-                .center_y()
-                .no_window_drag()
-                .child(home_button(p, home_open))
-                .child(search_button(p, s.search_label()))
-                .child(automations_button(p, auto_open))
-        })
-    };
+    let nav = row().gap(2.0).mr(-2.0).center_y().no_window_drag()
+        .children(tree.then(|| toggle_button(s, p, *s.sidebar_open, false)))
+        .child(rune::memo("titlebar-nav", nav_ver, || {
+            row().gap(2.0).center_y()
+                .children((!rail.contains(&RailAction::Home)).then(|| home_button(p, home_open)))
+                .children((!rail.contains(&RailAction::Search)).then(|| search_button(p, s.search_label())))
+                .children((!rail.contains(&RailAction::Automations)).then(|| automations_button(p, auto_open)))
+        }));
     let pinned_bar = super::sidebar::pinned_area::horizontal(s, p);
     let (visible_indices, sections) = crate::shell::navigation::tabs::horizontal_strip_indices(s);
     // Floor-quantize overflowing strip widths to 8 pt steps so the budget never exceeds the
@@ -244,23 +243,18 @@ pub(super) fn rail_width(open: bool) -> f32 {
 pub(super) fn rail(s: &App, p: &Pal) -> El {
     let settings = s.settings_open();
     let auto = *s.route == Route::Automations && !settings;
-    let commands = t!("command.commands.search");
-    let servers = t!("settings.section.server");
     let button = |item: El| item.h(36.0).radius(9.0);
-    col().key("island-rail").role("navigation").label_static(t!("rune.a11y.sidebar"))
+    col().key("navigation-rail").role("navigation").label_static(t!("rune.a11y.sidebar"))
         .w(RAIL_W).mt(chrome().top()).ml(5.0).mb(5.0).pt(5.0).pb(8.0).gap(5.0)
         .items_center().radius(14.0).fill(p.bg_base).border(1.0, p.border_muted)
-        .child(button(home_button(p, s.home_shown())))
-        .child(button(search_button(p, s.search_label())))
-        .child(button(automations_button(p, auto)))
-        .child(el().size(24.0, 1.0).fill(p.border_muted).a11y_hidden())
-        .child(button(nav_button(p, "rail-commands", commands, &ic::TERMINAL, false))
-            .help(commands).on_press(App::open_command_search))
-        .child(spacer())
-        .child(button(nav_button(p, "rail-settings", t!("sidebar.settings"), &ic::SETTINGS_GEAR, settings))
-            .help(t!("sidebar.settings")).on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)))
-        .child(button(nav_button(p, "rail-servers", servers, &ic::SERVER, false))
-            .help(servers).on_press(|s: &mut App, tx: &mut Tx| s.open_settings_page(crate::settings::pages::Page::Servers, tx)))
+        .children(s.settings.new_navigation.rail().iter().map(|action| match action {
+            RailAction::Home => button(home_button(p, s.home_shown())),
+            RailAction::Search => button(search_button(p, s.search_label())),
+            RailAction::Automations => button(automations_button(p, auto)),
+            RailAction::Spacer => spacer(),
+            RailAction::Settings => button(nav_button(p, "rail-settings", t!("sidebar.settings"), &ic::SETTINGS_GEAR, settings))
+                .help(t!("sidebar.settings")).on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)),
+        }))
 }
 
 fn automations_button(p: &Pal, open: bool) -> El {

@@ -59,6 +59,8 @@ impl PluginHostFeature {
                     !settings_open && live_slot
                 } else if surface.starts_with("slot:home.main:") {
                     !settings_open && on_home && live_slot
+                } else if surface.starts_with("slot:new-session.header:") {
+                    !settings_open && on_draft && live_slot && crate::plugin_host::ui::slots::shows_header(s, p)
                 } else if surface.starts_with("slot:new-session.composer.after:") {
                     !settings_open && on_draft && live_slot
                 } else if surface.starts_with("slot:session.message.menu:") {
@@ -89,7 +91,7 @@ impl PluginHostFeature {
                             })
                         })
                 } else if surface.starts_with("setting:") {
-                    active_page.is_some_and(|page| matches!(page, crate::settings::pages::Page::Extensions))
+                    active_page.is_some_and(|page| matches!(page, crate::settings::pages::Page::Plugins))
                 } else if surface.starts_with("server:") {
                     active_page.is_some_and(|page| matches!(page, crate::settings::pages::Page::Servers))
                 } else if surface.starts_with("cover:") {

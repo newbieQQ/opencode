@@ -543,7 +543,7 @@ pub(super) fn build_cached_strip_data(
         let (title_cow, title_cached, dir_session, dir, project, project_cached) = if draft {
             let project = super::draft_project(s, t);
             (
-                Cow::Borrowed(opencode_i18n::t!("session.tab.session")),
+                super::draft_label(s),
                 CachedTitle::Fallback,
                 None,
                 t.directory.as_str(),
@@ -630,6 +630,7 @@ pub(super) fn resolve_tab_meta<'a>(
     ctx: super::StripCtx<'a>,
 ) -> super::TabMeta<'a> {
     let title = match &cached.title {
+        CachedTitle::Fallback if t.is_draft() => super::draft_label(s),
         CachedTitle::Fallback => Cow::Borrowed(opencode_i18n::t!("session.tab.session")),
         CachedTitle::TabTrimmed => Cow::Borrowed(t.title.trim()),
         CachedTitle::SessionTrimmed(row) => sessions

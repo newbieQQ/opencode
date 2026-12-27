@@ -38,8 +38,10 @@ pub fn sync_keep_service_running(exclude_id: &str, enabled: bool) {
 /// `opencode#67759`): changes made in the popped-out Settings window or `settings_set` apply live.
 pub fn sync_settings(exclude_id: &str, next: &crate::settings::Settings) {
     for_each_other_live_window(exclude_id, |app| {
-        let next = next.clone();
+        let mut next = next.clone();
         app.update_if(move |s, tx| {
+            // Only the preference crosses windows. Each window resolves its own loaded plugin.
+            next.new_navigation.layout.clone_from(&s.settings.new_navigation.layout);
             if *s.settings == next {
                 return false;
             }
@@ -144,6 +146,7 @@ impl App {
         crate::knobs::reseed_mirrors(self);
         // Run last so `sync_tab_layout`'s `tx.animated()` flight is not clobbered by `tx.instant()`.
         let nav_changed = prev.new_navigation.mode != self.settings.new_navigation.mode
+            || prev.new_navigation.layout != self.settings.new_navigation.layout
             || prev.new_navigation.sidebar_sort != self.settings.new_navigation.sidebar_sort
             || prev.effective_tab_layout() != self.settings.effective_tab_layout();
         if nav_changed {

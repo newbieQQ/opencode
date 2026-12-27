@@ -300,7 +300,7 @@ impl App {
             // `horizontal` shows Tabs, `vertical` the Sidebar sorted by Manual (side tabs).
             use crate::settings::new_navigation::{NavMode, SidebarSort};
             let side = layout_state::TabLayout::parse(Some(&layout)) == layout_state::TabLayout::Vertical;
-            self.settings.new_navigation.mode = if side { NavMode::Sessions } else { NavMode::Tabs };
+            self.settings.new_navigation.select_native(if side { NavMode::Sessions } else { NavMode::Tabs });
             if side {
                 self.settings.new_navigation.sidebar_sort = SidebarSort::Manual;
             }

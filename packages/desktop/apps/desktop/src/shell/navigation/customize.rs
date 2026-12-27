@@ -3,7 +3,6 @@
 //! Show on row and Actions (sorted by Manual, its own Group by).
 
 use opencode_feature_settings::new_navigation::{GroupBy, HideAction, ManualGroupBy, ProjectSort, RowAction, SidebarSort, toggle_row_action};
-use opencode_feature_projects::ProjectsHost;
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -19,7 +18,7 @@ pub(crate) const ANCHOR: &str = "navigation-view";
 // Close in packages/app/src/shell/navigation/sidebar.tsx hides the project until it's used
 // again. Offer the reverse here too: otherwise even the last project can disappear with no
 // way to bring it back from the list. Only look up closed folders when opening the menu.
-fn closed_projects(s: &App, targets: &mut Vec<(ServerKey, String)>) -> Menu {
+fn closed_projects(s: &App, targets: &mut Vec<(ServerKey, String)>, title: &str) -> Menu {
     let (input, _) = super::cached_view(s);
     let mut items = Vec::new();
     for server in &input.servers {
@@ -27,16 +26,20 @@ fn closed_projects(s: &App, targets: &mut Vec<(ServerKey, String)>) -> Menu {
             if closed.is_empty() {
                 return;
             }
+            let rows = super::source::indexed_rows(s, &server.key);
             let mut seen = rustc_hash::FxHashSet::default();
-            for p in projects.iter().filter(|p| closed.contains(&p.id)) {
-                if !seen.insert(opencode_servers::home::same_directory_key(&p.directory)) {
+            for (i, p) in projects.iter().enumerate().filter(|(_, p)| closed.contains(&p.id)) {
+                if !seen.insert(opencode_servers::home::same_directory_cow(&p.directory)) {
                     continue;
                 }
-                let mut item = Item::new(format!("navv:open:{}", targets.len()), p.name.clone());
+                let row = rows.as_deref().and_then(|rows| rows.get(i));
+                let name = row.map_or(p.name.as_str(), |r| &*r.name);
+                let id = row.map_or(p.id.as_str(), |r| &*r.id);
+                let mut item = Item::new(format!("navv:open:{}", targets.len()), name.to_owned());
                 if input.servers.len() > 1 {
                     item = item.hint(server.name.clone());
                 }
-                targets.push((server.key.clone(), p.id.clone()));
+                targets.push((server.key.clone(), id.to_owned()));
                 items.push(item);
             }
         };
@@ -48,7 +51,7 @@ fn closed_projects(s: &App, targets: &mut Vec<(ServerKey, String)>) -> Menu {
             });
         }
     }
-    Menu::new(t!("command.project.open")).items(items)
+    Menu::new(title).items(items)
 }
 
 fn reopen(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
@@ -95,7 +98,7 @@ fn row_menu(s: &App) -> Menu {
 /// off, always one choice, or ask each time; Manual (open tabs) has no Hide.
 fn actions_menu(s: &App, manual: bool) -> Menu {
     let nav = &s.settings.new_navigation;
-    RowAction::ALL.iter().filter(|&&a| !(manual && a == RowAction::HideUntilReply || nav.islands() && a == RowAction::Pin)).fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
+    RowAction::ALL.iter().filter(|&&a| !(manual && a == RowAction::HideUntilReply || nav.project_sidebar() && a == RowAction::Pin)).fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
         let on = nav.row_actions.contains(&a);
         if a != RowAction::HideUntilReply {
             return m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(on).keep_open());
@@ -131,7 +134,7 @@ fn build_menu(s: &App) -> Menu {
         return manual_menu(s);
     }
     let nav = &s.settings.new_navigation;
-    if nav.islands() {
+    if nav.project_sidebar() {
         let sort = ProjectSort::ALL.into_iter().fold(Menu::new(t!("sidebar.recent.view.sortBy")), |m, o| {
             m.item(Item::new(format!("navv:projectSort:{}", o.name()), o.label()).radio(o == nav.project_sort))
         });
@@ -215,8 +218,9 @@ fn full_menu(s: &App, targets: &mut Vec<(ServerKey, String)>) -> Menu {
     if !(s.settings.new_navigation.recent_list() && s.settings.new_navigation.list_group() == GroupBy::Project) {
         return menu;
     }
-    let projects = closed_projects(s, targets);
-    if projects.is_empty() { menu } else { menu.separator().submenu("navv:open", t!("command.project.open"), projects) }
+    let title = if s.settings.new_navigation.project_sidebar() { t!("home.recentlyClosed") } else { t!("command.project.open") };
+    let projects = closed_projects(s, targets, title);
+    if projects.is_empty() { menu } else { menu.separator().submenu("navv:open", title, projects) }
 }
 
 /// Sliders icon button opening the List options menu (`NavigationViewMenu`). On a section

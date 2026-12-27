@@ -1,4 +1,4 @@
-//! Live Plugin DevTools / Inspector modal opened from Settings › Extensions › Plugins.
+//! Live Plugin DevTools / Inspector modal opened from Settings › Plugin manager.
 //!
 //! State lives in an explicit state machine ([`InspectorState`]) inside an
 //! `opencode_kernel::Slot` registered by `PluginHostFeature` so `struct App` gains zero fields.
@@ -528,7 +528,7 @@ fn close_button(p: &Pal) -> El {
         .child(icon(&DIALOG_CLOSE, 16.0).color(p.icon_muted))
 }
 
-fn status_meta(p: &Pal, life: &Life) -> (&'static str, &'static str, rune::Color) {
+pub(super) fn status_meta(p: &Pal, life: &Life) -> (&'static str, &'static str, rune::Color) {
     match life {
         Life::Running(_) => ("active", t!("rune.plugins.inspector.status.on"), p.success),
         Life::Reloading(_) => ("needs_auth", t!("rune.plugins.inspector.status.reloading"), p.warning),
@@ -742,15 +742,14 @@ fn repl_bar(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
         .child(run_btn)
 }
 
-// `--scene plugin-inspector`: opens Settings › Extensions › Plugins with the Plugin Inspector modal
+// `--scene plugin-inspector`: opens Settings › Plugins with the Plugin Inspector modal
 // live on the `browser` plugin, real console output, and a live evaluated REPL expression.
 #[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("plugin-inspector", |s| {
         crate::open_scene(s);
         s.finish_stream();
-        s.open_settings_at(crate::settings::pages::Page::Extensions);
-        s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).tab = crate::settings::pages::ExtensionsTab::Plugins;
+        s.open_settings_at(crate::settings::pages::Page::Plugins);
         let vm_logs = vec![
             r#"console.log("Browser plugin VM ready")"#.to_owned(),
             r#"console.warn("Live heap & console stream active")"#.to_owned(),

@@ -1,6 +1,6 @@
 # Writing a plugin
 
-An OpenCode plugin is a folder of CommonJS JavaScript (Psychoscript) source and a `plugin.toml`. There is nothing to compile: the app loads the source directly, and saving a file reloads the plugin in place. The full API is in the [reference](api.md); every name below links into it.
+A MYOC desktop plugin is a folder of CommonJS JavaScript (Psychoscript) source and a `plugin.toml`. The app loads the source directly. MYOC uses the OpenCode desktop plugin [API](api.md) and keeps the `@opencode/plugin` and `@opencode/ui` module names.
 
 ```mermaid
 flowchart LR
@@ -216,7 +216,7 @@ A plugin is its folder and nothing else: `plugin.toml`, `*.js`/`*.jsx`/`*.ts`/`*
 `<data>` and `<config>` are `%APPDATA%\rune-opencode` on Windows and `~/Library/Application Support/rune-opencode` on macOS; Linux follows XDG.
 
 - **Trust & capabilities.** Third-party installed and package plugins are default-deny and only receive the privileged capabilities declared in `plugin.toml` (`capabilities = [...]`); built-in admin APIs (`Updater`, `Plugins.UpdateAsync`, `Plugins.CheckUpdatesAsync`) stay reserved for built-in plugins. Before an installed, package, or overriding plugin first runs, the app asks *Enable plugin "<name>"?* and lists its source provenance and exact requested capabilities. The answer holds for the plugin's files as they are: the app remembers their SHA-256, and a changed file asks again, also when you reload the plugin after editing it. The plugin runs once the answer is saved, so a crash can't run it under an OK the app then forgets. *Not now* asks again on the next launch. Turning the plugin off in Settings forgets the OK: turning it on asks again.
-- **Reload.** Saving a file reloads the plugin in place in a development build, or in any build started with `--plugin-hot`. Settings › Extensions › Plugins also has Reload, and a switch that turns the plugin off.
+- **Reload.** Saving a file reloads the plugin in place in a development build, or in any build started with `--plugin-hot`. Use **Settings › Plugin manager** to reload a desktop plugin or switch it off. **Settings › Extensions** manages the selected server's plugins, MCP servers, and skills.
 - **Inspect.** `opencode-desktop --plugin-index` prints every plugin, where it runs from, its state and what it contributed.
 
 ## 9. Zero-build TypeScript, JSX, and bundling
@@ -238,9 +238,50 @@ OpenCode Desktop compiles `.ts`, `.jsx`, and `.tsx` entry files (`entry` / `app`
 
 ## 10. Surfaces, services, and widgets
 
-### Slots (19 `SlotName` targets)
+### Navigation layouts
 
-`window.top`, `window.bottom`, `window.right`, `window.overlay`, `titlebar.end`, `sidebar.header`, `sidebar.section`, `sidebar.footer`, `home.main`, `new-session.composer.after`, `session.header`, `session.location.menu`, `session.panel.end`, `session.panel.new`, `session.panel.new.list`, `session.message.footer`, `session.message.menu`, `composer.before`, and `composer.toolbar`.
+Starting with contract `1.24`, a desktop plugin can offer a layout in **Settings › Plugin manager**. Include a `[navigation]` table in `plugin.toml` and register any interactive content in the window entry. The host draws the native controls in the requested order and keeps the layout in place while the script sleeps.
+
+```toml
+id = "project-tabs"
+name = "Project tabs"
+version = "1.0.0"
+contract = "1.24"
+os = ["windows", "macos", "linux"]
+
+[navigation]
+project_sidebar = true
+rail = ["home", "search", "automations", "spacer", "settings"]
+tab_min_width = 144
+panel_tools = ["file.open", "review.open", "terminal.new"]
+composer_usage = true
+```
+
+List each [rail action](api.md#railaction) once. `panel_tools` puts matching `plugin.action` launchers first in the side panel and its **+** menu. Other available tools follow. MYOC restores the user's built-in navigation when the plugin is off, missing, or fails to load. Users can also choose a built-in layout while keeping the plugin enabled.
+
+To translate the layout description in the plugin manager, set `manifest.description` in `locales/<lang>.json`. The manager falls back to `description` in `plugin.toml`. It can show this text even when the plugin is off.
+
+```js
+const plugin = require("@opencode/plugin");
+const ui = require("@opencode/ui");
+
+module.exports = plugin.defineWindow((ctx) => {
+    ctx.AddSlot({
+        id: "folder",
+        at: "new-session.header",
+        render(view, props) {
+            if (!props.directory || props.width < 240) return null;
+            return ui.text(props.directory, { color: "text-muted", truncate: true });
+        },
+    });
+});
+```
+
+The slot sits below the MYOC wordmark. `width` and `height` are the available content width and panel height in points. `minute` is Unix time in milliseconds rounded down to the minute. Use the draft's `server` for server-scoped reads. A layout provider's header appears only while that layout is selected. Other plugins can use the same slot independently. See the [Islands plugin](../../../plugins/islands/init.js) for a server-backed example.
+
+### Slots (20 `SlotName` targets)
+
+`window.top`, `window.bottom`, `window.right`, `window.overlay`, `titlebar.end`, `sidebar.header`, `sidebar.section`, `sidebar.footer`, `home.main`, `new-session.header`, `new-session.composer.after`, `session.header`, `session.location.menu`, `session.panel.end`, `session.panel.new`, `session.panel.new.list`, `session.message.footer`, `session.message.menu`, `composer.before`, and `composer.toolbar`.
 
 Set `alwaysInTitlebar: true` on `TitlebarItemSpec` to keep a titlebar button in the top bar across both Top-Tabs and Side-Tabs layouts (otherwise it moves into the sidebar footer in Side-Tabs).
 
@@ -371,7 +412,7 @@ function load(query) {
 | --- | --- |
 | `Plugin.define(...)` | `plugin.defineWindow((ctx) => ...)` in `init.js`/`init.ts` and `plugin.defineApp((ctx) => ...)` in `app.js` |
 | `Registry.define`, `ctx.add`, `ctx.list` | `Contracts.Register(id, item)`, `Contracts.List(id)`, `Contracts.RegistryChanged(id)` |
-| `Slot` | `ctx.AddSlot({ id, at, render })` (19 `SlotName` targets) |
+| `Slot` | `ctx.AddSlot({ id, at, render })` ([available targets](api.md#slotname)) |
 | `Panel` | `ctx.AddPanel({ id, title, icon, render })` |
 | `Command` | `ctx.AddCommand({ id, title, bind, slash, run })` |
 | `MenuItem` | `ctx.AddMenuItem({ id, menu, title, icon, when, enabled, run })` (6 `MenuName` targets) |

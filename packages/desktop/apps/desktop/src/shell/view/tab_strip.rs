@@ -15,11 +15,12 @@ use rustc_hash::FxHasher;
 
 use rune_kit::shell::{
     TabDragPhase, TabDragState, TabGroupDragPhase, TabItemStatus, TabOrientation, TabSlot,
-    TabStrip, TearOutSpec,
+    TabOverflow, TabStrip, TearOutSpec,
 };
 pub(crate) use slot::TabBreaks;
 
 use super::*;
+use crate::layout_state::TabLayout;
 use crate::session_menu::{Spot, Target};
 use opencode_ui::virtual_key::with_prefixed_key;
 
@@ -27,6 +28,15 @@ use opencode_ui::virtual_key::with_prefixed_key;
 pub(crate) const MATCHED: &str = "shell-tab";
 /// The active session's tab or Inbox card, the same element in every layout.
 pub(crate) const ACTIVE: &str = "shell-active";
+
+pub(crate) fn reveal_current(s: &App, tx: &mut Tx) {
+    if !s.narrow() && s.tab_layout() == TabLayout::Horizontal
+        && s.settings.new_navigation.contribution().is_some_and(|c| c.tab_min_width.is_some())
+        && let Some(id) = s.current_tab_str()
+    {
+        tx.scroll_into_view_in("tab-strip-scroll", format!("t-{id}"));
+    }
+}
 
 /// The routed session's shared-element id (`El::matched`): its tab and its Inbox card fly as one
 /// element across a layout switch. A card on the Working shelf has its own, so a prompt that moves
@@ -78,6 +88,7 @@ pub(super) struct StripCtx<'a> {
     pub count: usize,
     pub viewport_bits: Option<u32>,
     pub width_lock_bits: Option<u32>,
+    pub min_width: Option<u8>,
     pub nav_ids_ver: u64,
     pub order_ver: u64,
     pub active_index: Option<usize>,
@@ -364,9 +375,11 @@ fn strip(
         }
     };
     let break_plan = sections.breaks.take_meta().map(|meta| slot::BreakPlan::new(tabs_len, vertical, meta));
+    let min_width = s.settings.new_navigation.contribution().and_then(|c| c.tab_min_width)
+        .filter(|_| !vertical).map(|w| w.clamp(28, 224) as u8);
     let ctx = StripCtx {
         pal_key, icons_ver, scale_bits, locale_id, vertical, count: tabs_len,
-        viewport_bits, width_lock_bits, nav_ids_ver,
+        viewport_bits, width_lock_bits, min_width, nav_ids_ver,
         order_ver, active_index, menu_on: menus.on.as_ref(), dragging_idx: tab_drag.dragging(),
         // Treat `drag_active` as true only once dragging actually moves (`Dragging`/`Dropping` or
         // incoming cross-window drag), while passing `drag_pressed` separately so `slot_ver`
@@ -413,6 +426,7 @@ fn strip(
         }
         (None, None)
     };
+    let tree = !vertical && s.settings.new_navigation.project_sidebar();
     let build = move || {
         let tabs_vec: Option<Vec<&crate::tabs::Tab>> = (!all_in_bounds)
             .then(|| indices.iter().filter_map(|&i| tabs_ref.get(i)).collect());
@@ -496,7 +510,7 @@ fn strip(
                     return;
                 }
                 s.select_tab_from_tablist(id, tx);
-                if !vertical && s.settings.new_navigation.islands() && *s.sidebar_open {
+                if tree && *s.sidebar_open {
                     crate::shell::navigation::list::reveal(s, id, tx);
                 }
             })
@@ -527,6 +541,9 @@ fn strip(
                     s.reorder_visible_tabs(&order, r.from, r.to);
                 }
             });
+        if let Some(width) = min_width && let TabOverflow::ShrinkThenScroll { max_width, pinned_width, fade_width, .. } = TabOverflow::HORIZONTAL_DEFAULT {
+            strip = strip.overflow(TabOverflow::ShrinkThenScroll { min_width: f32::from(width).min(max_width), max_width, pinned_width, fade_width });
+        }
         if !sel_mod {
             strip = strip.drag_state(&s.gestures.tab_drag, |s: &mut App| &mut s.gestures.tab_drag);
         }
@@ -556,13 +573,14 @@ fn strip(
             el.on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
                 tx.live_only();
                 s.strip_laid_out(r);
+                reveal_current(s, tx);
             })
         } else {
             el
         }
     };
     match strip_ver {
-        Some(ver) => rune::memo(key, ver, build),
+        Some(ver) => rune::memo(key, (ver, tree, min_width), build),
         None => build(),
     }
 }
@@ -571,6 +589,13 @@ fn strip(
 /// the window works against (`tab-nav.tsx:103-104`).
 pub(crate) fn target(_: &App, t: &crate::tabs::Tab) -> Target {
     Target::on(&t.server, &t.id, Spot::Tab)
+}
+
+fn draft_label(s: &App) -> Cow<'static, str> {
+    if s.settings.new_navigation.project_sidebar() {
+        return Cow::Borrowed(opencode_i18n::t!("rune.search.draft"));
+    }
+    Cow::Borrowed(opencode_i18n::t!("session.tab.session"))
 }
 
 /// Normalizes a tab title and reports whether it fell back to the localized default label.
@@ -632,7 +657,7 @@ pub(super) fn draft_project<'a>(s: &'a App, t: &crate::tabs::Tab) -> Option<&'a 
 
 fn tab_face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> TabFace<'a> {
     if t.is_draft() {
-        return TabFace { title: tab_title_cow(""), session_title: None, dir: &t.directory, project: draft_project(s, t) };
+        return TabFace { title: draft_label(s), session_title: None, dir: &t.directory, project: draft_project(s, t) };
     }
     if t.server != *s.checkout.active_untracked() {
         let known = s.checkout.known(&t.server, &t.id);

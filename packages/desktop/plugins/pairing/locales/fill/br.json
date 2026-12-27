@@ -23,7 +23,7 @@
   "remote.error": "Não foi possível atualizar o acesso remoto. Tente novamente.",
   "remote.title": "Acesso remoto",
   "retry": "Tentar novamente",
-  "screenActive.description": "Impede que a tela deste computador entre em repouso enquanto o OpenCode estiver em execução.",
+  "screenActive.description": "Impede que a tela deste computador entre em repouso enquanto o MYOC estiver em execução.",
   "screenActive.error": "Não foi possível atualizar a configuração de tela ativa. Tente novamente.",
   "screenActive.title": "Manter tela ativa",
   "setup.description": "Isso pode levar um minuto.",

@@ -45,8 +45,8 @@ pub(super) fn pane_slug(pane: SessionPane) -> &'static str {
 }
 
 /// Whether an empty side strip falls back to the launcher list (some launcher not opened yet).
-fn launchers_fill(reg: &ResolvedRegion, pane: SessionPane) -> bool {
-    pane == SessionPane::Side && reg.strip.is_empty() && reg.launchers.iter().any(|(_, d, _)| !d.opened)
+fn launchers_fill(host: &dyn PanelsHost, reg: &ResolvedRegion, pane: SessionPane) -> bool {
+    pane == SessionPane::Side && reg.strip.is_empty() && (!host.panel_tools().is_empty() || reg.launchers.iter().any(|(_, d, _)| !d.opened))
 }
 
 pub(crate) fn pane_shows_new_tab_view(host: &dyn PanelsHost, reg: &ResolvedRegion, pane: SessionPane) -> bool {
@@ -66,7 +66,7 @@ pub(crate) fn pane_shows_new_tab_view(host: &dyn PanelsHost, reg: &ResolvedRegio
     if routed_unlisted(host) && stored.all.iter().any(|k| host.side_tab_on_active_server(k)) {
         return false;
     }
-    launchers_fill(reg, pane)
+    launchers_fill(host, reg, pane)
 }
 
 /// Deterministic per-session fingerprint of `reg` and its visible side/split panes (excluding
@@ -144,6 +144,10 @@ pub(super) fn hash_side_region_stamp(
     }
     for (plugin, d, _) in &reg.launchers {
         (*plugin, d.id, d.order, d.opened, &d.title, &d.description).hash(&mut h);
+    }
+    host.panel_tools().hash(&mut h);
+    if !host.panel_tools().is_empty() && panes.iter().any(|&pane| pane_shows_new_tab_view(host, reg, pane)) {
+        host.session_tools_stamp(&reg.view_session).hash(&mut h);
     }
     h.finish()
 }
@@ -357,7 +361,7 @@ fn pane_box_inner(host: &dyn PanelsHost, ops: &dyn PaneBoxOps, p: &Pal, args: Pa
         // Desktop lists a restored tab hidden while its plugin loads the session's store (`btw/renderer.tsx`):
         // no tab is drawn and the pane stays blank; the placeholder is for a strip that stores no tab.
         col().key("side-pending").w_full().grow(1.0).min_h(0.0)
-    } else if launchers_fill(reg, pane) {
+    } else if launchers_fill(host, reg, pane) {
         ops.new_tab_view(p, reg, pane, pane_size.0, pose_input)
     } else {
         empty_pane_view(p)

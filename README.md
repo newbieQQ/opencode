@@ -7,7 +7,7 @@
     </picture>
   </a>
 </p>
-<p align="center">The open source AI coding agent.</p>
+<p align="center">MYOC is an open source AI coding agent based on OpenCode.</p>
 <p align="center">
   <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
   <a href="https://www.npmjs.com/package/@opencode/cli"><img alt="npm" src="https://img.shields.io/npm/v/@opencode/cli?style=flat-square" /></a>
@@ -43,7 +43,11 @@
 
 ---
 
-### Installation
+### Run MYOC Desktop
+
+[Build MYOC from this checkout](packages/desktop/README.md#run-from-source). In **Settings › Plugin manager**, select **浮岛模式 · Islands** for a project sidebar and top tabs. New sessions show daily model calls across all projects on the current server. Hover over a day to see the date, count and time zone.
+
+### Upstream OpenCode CLI installation
 
 ```bash
 # YOLO
@@ -62,7 +66,7 @@ nix run github:anomalyco/opencode  # Nix
 > [!TIP]
 > Remove versions older than 0.1.x before installing.
 
-### Desktop App (BETA)
+### Upstream OpenCode desktop downloads (BETA)
 
 OpenCode is also available as a desktop application. Download it from [opencode.ai/download](https://opencode.ai/download).
 
@@ -78,15 +82,13 @@ OpenCode is also available as a desktop application. Download it from [opencode.
 brew install --cask opencode-desktop
 ```
 
-To build OpenCode (Rune) from source or try `dev` desktop builds, see [`packages/desktop`](./packages/desktop).
-
 #### Installation Directory
 
 The install script installs OpenCode to `$HOME/.opencode/bin`.
 
 ### Agents
 
-OpenCode includes two built-in agents you can switch between with the `Tab` key.
+In MYOC, use `Tab` to switch between the two built-in agents.
 
 - **build** - Default, full-access agent for development work
 - **plan** - Read-only agent for analysis and code exploration
@@ -101,11 +103,11 @@ Learn more about [agents](https://opencode.ai/docs/agents).
 
 ### Documentation
 
-For more info on how to configure OpenCode, [**head over to our docs**](https://opencode.ai/docs).
+See the [MYOC desktop plugin guide](packages/desktop/crates/opencode-plugin-spec/docs/writing-a-plugin.md#navigation-layouts) and the [upstream OpenCode configuration docs](https://opencode.ai/docs).
 
 ### Contributing
 
-If you're interested in contributing to OpenCode, please read our [contributing docs](./CONTRIBUTING.md) before submitting a pull request.
+To contribute to MYOC, read the [contributing guide](./CONTRIBUTING.md) before submitting a pull request.
 
 ### Building on OpenCode
 

@@ -83,8 +83,6 @@ pub struct Found {
     pub server: Option<String>,
 }
 
-
-
 /// Build-time JSON form of `plugin.toml` embedded for built-in plugins so startup avoids
 /// `rune-toml` parsing on native targets (and `wasm32` omits `rune-toml` entirely).
 pub const MANIFEST_JSON: &str = "plugin.manifest.json";
@@ -103,15 +101,19 @@ fn validate_manifest(m: Manifest) -> Result<Manifest, String> {
     let version = ContractVersion::parse(&m.contract)
         .ok_or_else(|| format!("`contract` must be MAJOR.MINOR (got {:?})", m.contract))?;
     if ContractVersion::HOST.runs(version) == Compat::Unsupported {
-        return Err(format!(
-            "targets contract {version}; this app implements {}",
-            ContractVersion::HOST
-        ));
+        return Err(format!("targets contract {version}; this app implements {}", ContractVersion::HOST));
     }
     for path in std::iter::once(&m.entry).chain(&m.app) {
         if path.contains("..") || path.starts_with(['/', '\\']) {
             return Err(format!("{path:?} must be a path inside the plugin folder"));
         }
+    }
+    let Some(layout) = &m.navigation else { return Ok(m) };
+    if layout.rail.iter().enumerate().any(|(i, item)| layout.rail[..i].contains(item)) {
+        return Err("`navigation.rail` actions must be unique".to_owned());
+    }
+    if layout.panel_tools.iter().any(|key| !key.split_once('.').is_some_and(|(p, id)| !p.is_empty() && !id.is_empty())) {
+        return Err("`navigation.panel_tools` entries must be plugin.action".to_owned());
     }
     Ok(m)
 }
@@ -119,10 +121,7 @@ fn validate_manifest(m: Manifest) -> Result<Manifest, String> {
 fn unsupported_toml_value() -> serde_json::Value {
     // Private 1-key object (not `Null`, which `Option<T>` accepts as `None`) so Serde's
     // `IgnoredAny` skips unknown fields while every known `Manifest` field rejects it.
-    // Safe only while `Manifest` and its nested structs lack `Value`/map or all-default structs.
-    let mut map = serde_json::Map::with_capacity(1);
-    map.insert("$__toml_unsupported".to_owned(), serde_json::Value::Null);
-    serde_json::Value::Object(map)
+    serde_json::json!({"$__toml_unsupported": null})
 }
 
 fn toml_to_json(mut value: rune_toml::Value) -> serde_json::Value {
@@ -134,9 +133,7 @@ fn toml_to_json(mut value: rune_toml::Value) -> serde_json::Value {
             .map_or_else(unsupported_toml_value, serde_json::Value::Number),
         rune_toml::Value::Bool(b) => serde_json::Value::Bool(*b),
         rune_toml::Value::Datetime(_) => unsupported_toml_value(),
-        rune_toml::Value::Array(items) => {
-            serde_json::Value::Array(items.drain(..).map(toml_to_json).collect())
-        }
+        rune_toml::Value::Array(items) => serde_json::Value::Array(items.drain(..).map(toml_to_json).collect()),
         rune_toml::Value::Table(entries) => {
             let mut out = serde_json::Map::with_capacity(entries.len());
             for (key, val) in entries.drain(..) {
@@ -152,6 +149,11 @@ pub fn parse(src: &str) -> Result<Manifest, String> {
     // `rune-toml` parses TOML 1.0, so TOML 1.1-only `\xHH` and `\e` escapes are not accepted.
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let value = rune_toml::parse(src).map_err(|e| e.to_string())?;
+    // All navigation fields are optional. Serde would also accept an empty array or the
+    // unsupported datetime sentinel as an empty layout after conversion to JSON.
+    if value.get("navigation").is_some_and(|layout| !layout.is_table()) {
+        return Err("`navigation` must be a table".to_owned());
+    }
     // Reuse Manifest's existing StrRead deserializer instead of instantiating a Value tree one.
     parse_json(&toml_to_json(value).to_string())
 }

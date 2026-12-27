@@ -130,7 +130,7 @@ pub enum ContribsTarget<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPage<'a> {
     General,
-    Extensions,
+    Plugins,
     Shortcuts,
     Servers,
     Plugin(&'a str),
@@ -141,7 +141,7 @@ impl<'a> SettingsPage<'a> {
     pub(crate) fn id(self) -> &'a str {
         match self {
             Self::General => "general",
-            Self::Extensions => "extensions",
+            Self::Plugins => "plugins",
             Self::Shortcuts => "shortcuts",
             Self::Servers => "servers",
             Self::Plugin(id) | Self::Other(id) => id,
@@ -151,7 +151,7 @@ impl<'a> SettingsPage<'a> {
     pub(crate) fn into_owned(self) -> OwnedSettingsPage {
         match self {
             Self::General => OwnedSettingsPage::General,
-            Self::Extensions => OwnedSettingsPage::Extensions,
+            Self::Plugins => OwnedSettingsPage::Plugins,
             Self::Shortcuts => OwnedSettingsPage::Shortcuts,
             Self::Servers => OwnedSettingsPage::Servers,
             Self::Plugin(id) => OwnedSettingsPage::Plugin(id.to_owned()),
@@ -164,7 +164,7 @@ impl<'a> SettingsPage<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OwnedSettingsPage {
     General,
-    Extensions,
+    Plugins,
     Shortcuts,
     Servers,
     Plugin(String),
@@ -175,7 +175,7 @@ impl OwnedSettingsPage {
     pub(crate) fn as_ref(&self) -> SettingsPage<'_> {
         match self {
             Self::General => SettingsPage::General,
-            Self::Extensions => SettingsPage::Extensions,
+            Self::Plugins => SettingsPage::Plugins,
             Self::Shortcuts => SettingsPage::Shortcuts,
             Self::Servers => SettingsPage::Servers,
             Self::Plugin(id) => SettingsPage::Plugin(id),

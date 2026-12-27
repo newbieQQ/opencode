@@ -160,6 +160,22 @@ string_enum! {
 }
 
 string_enum! {
+    /// A native action a navigation plugin can place in its leading rail, in display order.
+    pub enum RailAction {
+        /// Open Home.
+        Home = "home",
+        /// Search sessions.
+        Search = "search",
+        /// Show automations.
+        Automations = "automations",
+        /// Push the following actions to the bottom.
+        Spacer = "spacer",
+        /// Open Settings.
+        Settings = "settings",
+    }
+}
+
+string_enum! {
     /// A fixed place in the app's shell that a slot fills.
     pub enum SlotName {
         /// A full-width strip under the window content, above toasts. Receives `{ server?, directory?, sessionId?, width?, height? }`.
@@ -180,6 +196,8 @@ string_enum! {
         HomeMain = "home.main",
         /// Rendered directly below the new-session (draft) composer. Receives `{ server?, directory? }`.
         NewSessionComposerAfter = "new-session.composer.after",
+        /// Below the new-session wordmark, above the composer. Receives the active server, directory, available width, panel height and current minute. Navigation providers contribute here only while selected.
+        NewSessionHeader = "new-session.header",
         /// Rendered beneath each assistant turn in the session timeline. Receives `{ sessionId, messageId, model?, provider?, inputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheWriteTokens, cost, steps, completed }`.
         SessionMessageFooter = "session.message.footer",
         /// Custom rows appended to a timeline message's action and context menu. Receives `{ sessionId, messageId, role, text }`.

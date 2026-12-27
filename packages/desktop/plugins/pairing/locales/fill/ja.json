@@ -16,7 +16,7 @@
   "remote.error": "リモートアクセスを更新できませんでした。もう一度お試しください。",
   "remote.title": "リモートアクセス",
   "retry": "再試行",
-  "screenActive.description": "OpenCode の実行中は、このコンピューターのディスプレイがスリープしないようにします。",
+  "screenActive.description": "MYOC の実行中は、このコンピューターのディスプレイがスリープしないようにします。",
   "screenActive.error": "画面のアクティビティ設定を更新できませんでした。もう一度お試しください。",
   "screenActive.title": "画面をオンのままにする",
   "setup.description": "これには 1 分ほどかかる場合があります。",

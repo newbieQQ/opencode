@@ -149,12 +149,12 @@ pub(crate) fn pane_add_key(pane: SessionPane) -> &'static str {
     }
 }
 
-fn island_side_menu(host: &dyn PanelsHost, pane: SessionPane) -> bool {
-    !cfg!(target_arch = "wasm32") && host.island_layout() && pane != SessionPane::Bottom
+fn custom_tools(host: &dyn PanelsHost, pane: SessionPane) -> bool {
+    !cfg!(target_arch = "wasm32") && !host.panel_tools().is_empty() && pane != SessionPane::Bottom
 }
 
 fn shown_tool<'a>(host: &'a dyn PanelsHost, reg: &'a ResolvedRegion, pane: SessionPane) -> Option<(&'static str, &'a str)> {
-    if !island_side_menu(host, pane) || crate::view::pane_shows_new_tab_view(host, reg, pane) {
+    if !custom_tools(host, pane) || crate::view::pane_shows_new_tab_view(host, reg, pane) {
         return None;
     }
     let entry = crate::keys::closing_side_entry(host, reg, pane).or_else(|| {
@@ -171,25 +171,19 @@ fn shown_tool<'a>(host: &'a dyn PanelsHost, reg: &'a ResolvedRegion, pane: Sessi
     Some((entry.plugin, action))
 }
 
-/// The Islands side menu also switches to open tools. Bottom and legacy menus keep the
+/// Custom side menus also switch to open tools. Bottom and default menus keep the
 /// providers' ordering and hide opened entries unless all entries are open.
 pub(crate) fn add_menu_entries(host: &dyn PanelsHost, reg: &ResolvedRegion, pane: SessionPane) -> Vec<(&'static str, PanelLauncherDesc, Launch)> {
-    if island_side_menu(host, pane) {
+    if custom_tools(host, pane) {
+        let order = host.panel_tools();
         let mut entries = reg.launchers.clone();
         for (plugin, desc) in host.session_menu_tools(&reg.view_session) {
             if !entries.iter().any(|(p, d, _)| *p == plugin && d.id == desc.id) {
                 entries.push((plugin, desc, Launch(plugin)));
             }
         }
-        entries.sort_by_key(|(plugin, desc, _)| match (*plugin, desc.id) {
-            ("file", "open") => 0,
-            ("review", "open") => 1,
-            ("terminal", "new") => 2,
-            ("browser", "open") => 3,
-            ("context", "main") => 4,
-            ("details", "toggle") => 5,
-            ("sources", "turn") => 6,
-            _ => 7,
+        entries.sort_by_key(|(plugin, desc, _)| {
+            order.iter().position(|k| k.split_once('.') == Some((*plugin, desc.id))).unwrap_or(order.len())
         });
         return entries;
     }
@@ -277,7 +271,9 @@ fn new_tab_view_in_pane_inner(
     let top_slots = host.panel_new_slots(p, &reg.session_id, pane, pane_w);
     let bottom_slots = host.panel_new_list_slots(p, &reg.session_id, pane, pane_w);
     let has_plugin_slots = !top_slots.is_empty() || !bottom_slots.is_empty();
-    let visible_cards = reg.launchers.iter().filter(|(_, d, _)| !d.opened).count();
+    let tools = custom_tools(host, pane).then(|| add_menu_entries(host, reg, pane));
+    let cards = tools.as_deref().unwrap_or(&reg.launchers).iter().filter(|(_, d, _)| tools.is_some() || !d.opened);
+    let visible_cards = cards.clone().count();
     let retain_pose = pose.pose_enabled
         && pose.is_owner
         && !has_plugin_slots
@@ -293,10 +289,7 @@ fn new_tab_view_in_pane_inner(
         .gap(12.0)
         .children(top_slots);
 
-    for &(plugin, ref desc, launch) in &reg.launchers {
-        if desc.opened {
-            continue;
-        }
+    for &(plugin, ref desc, launch) in cards {
         let id = desc.id;
         let card = wire_card(launcher_card_shell(host, p, plugin, desc, retain_pose), launch, id);
         list = list.child(card);
@@ -666,6 +659,9 @@ fn menu_row<H: PanelsHost + 'static>(
 }
 
 fn on_launch_card_press(host: &mut dyn PanelsHost, launch: Launch, id: &str, pane: SessionPane, tx: &mut Tx) {
+    if custom_tools(host, pane) {
+        return on_add_menu_pick(host, launch, id, pane, tx);
+    }
     tx.instant();
     launch.run(host, id, pane, tx);
 }
@@ -708,7 +704,7 @@ fn on_tab_menu_close_list(host: &mut dyn PanelsHost, keys: &[String], tx: &mut T
 fn on_add_menu_pick(host: &mut dyn PanelsHost, launch: Launch, id: &str, pane: SessionPane, tx: &mut Tx) {
     tx.instant();
     host.side_mut().menu = SideMenu::Closed;
-    if island_side_menu(host, pane)
+    if custom_tools(host, pane)
         && let Some(reg) = resolve_side_region(host)
         && let Some(entry) = reg.strip.iter().filter(|entry| {
             !entry.tab.hidden && entry.plugin == launch.0 && match (launch.0, id) {

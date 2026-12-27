@@ -268,7 +268,7 @@ fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], 
     let illustrator_links: Vec<(String, String)> = ILLUSTRATORS.iter().map(|w| ((*w).to_owned(), profile(w))).collect();
     let ink = p.muted;
     let hex = |h: &str| rune::color::hex(h).unwrap_or(ink);
-    let (stem, weak) = if p.dark { (hex("#60A5FA"), hex("#93C5FD")) } else { (hex("#2563EB"), hex("#93C5FD")) };
+    let (stem, weak) = if p.dark { (hex("#60A5FA"), hex("#E0EDFF")) } else { (hex("#2563EB"), hex("#172554")) };
     let wordmark = wordmark(&s.settings_pages().wordmark.letters, 178.0 / 234.0, stem, weak).key("settings-about-wordmark");
     let clipped = |key: &str, glyph: rune::IconSource, w: f32, h: f32| el().key(key.to_owned()).size(w, h).clip_soft(0.0).child(icon(glyph, w));
     #[cfg(not(target_arch = "wasm32"))]
@@ -343,7 +343,7 @@ const CHOICES: u8 = 4;
 const LETTER_PATHS: [(f32, &str); 4] = [
     (36.0, "M0 6L9 6L18 17L27 6L36 6L36 36L29 36L29 17L18 30L7 17L7 36L0 36Z"),
     (32.0, "M0 6L8 6L16 17L24 6L32 6L20 23L20 36L12 36L12 23Z"),
-    (24.0, "M24 6H6V36H24V6ZM18 12H6V30H18V12Z"),
+    (24.0, "M24 6H0V36H24V6ZM18 12H6V30H18V12Z"),
     (24.0, "M24 12H6V30H24V36H0V6H24V12Z"),
 ];
 /// Horizontal centres of the four wordmark slots in the 234x42 grid.
@@ -405,7 +405,7 @@ impl Wordmark {
         self.letters = TARGET;
     }
 
-    /// Formats the current 8 letters as a string (for diagnostic traces).
+    /// Formats the current letters as a string for diagnostic traces.
     pub fn letters_string(&self) -> String {
         const NAMES: [char; 4] = ['M', 'Y', 'O', 'C'];
         self.letters.iter().map(|&l| NAMES[usize::from(l) % NAMES.len()]).collect()
@@ -689,8 +689,8 @@ mod brush_web {
     }
 }
 
-/// The wordmark spelling `letters` in `stem`, drawn as vector paths so letters have no rect seams.
-fn wordmark(letters: &[u8; 4], k: f32, stem: rune::Color, _weak: rune::Color) -> El {
+/// Keep the same two-tone letter positions as the new-session wordmark during the scramble.
+fn wordmark(letters: &[u8; 4], k: f32, stem: rune::Color, weak: rune::Color) -> El {
     let h = (42.0 * k).round();
     let mut logo = el().size((234.0 * k).round(), h).dir(rune::Direction::Ltr).pixel_snap(false);
     for (i, &letter) in letters.iter().enumerate() {
@@ -698,7 +698,8 @@ fn wordmark(letters: &[u8; 4], k: f32, stem: rune::Color, _weak: rune::Color) ->
         let left = (CENTERS[i] - w / 2.0) * k;
         let width = (w * k).round();
         let path = Path::from_svg(d);
-        let shape = Shape::new().view_box(w, 42.0).fill_path_with(&path, FillRule::EvenOdd, stem);
+        let color = if i < 2 { stem } else { weak };
+        let shape = Shape::new().view_box(w, 42.0).fill_path_with(&path, FillRule::EvenOdd, color);
         logo = logo.child(
             el().key(format!("settings-about-letter-{i}"))
                 .absolute(left, 0.0)

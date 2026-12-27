@@ -173,6 +173,8 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.schedule(crate::tick::stage::INGEST_LOCAL, "plugin_host.engine", |s, _, tx| runtime::engine::poll(s, tx));
         builder.register_slot(&services::notifications::PLUGIN_NOTIFICATIONS);
         builder.register_slot(&ui::tooltip::TOOLTIP);
+        builder.register_slot(&super::navigation::STAMP);
+        builder.schedule(crate::tick::stage::REACT_SHELL, "plugin_host.navigation", |s, _, tx| super::navigation::poll(s, tx));
         builder.register_slot(&ui::titlebar_pill::PILL_ATTENTION);
         builder.schedule(crate::tick::stage::REACT_SHELL, "plugin_host.pill_attention", |s, _, tx| {
             ui::titlebar_pill::poll(s, tx)
