@@ -23,12 +23,14 @@ fn show_dev(app: &App) -> bool {
     !STABLE || (cfg!(feature = "knobs") && app.diag.knobs.open)
 }
 
+fn can_toggle(lp: &Plugin, dev: bool) -> bool {
+    dev || lp.tier != Tier::Bundled || lp.manifest.navigation.is_some()
+        || lp.manifest.id == crate::plugin_host::DSH_REMOTE || matches!(lp.life, Life::Disabled)
+}
+
 fn listed_in_settings(lp: &Plugin, dev: bool) -> bool {
-    if dev || lp.tier != Tier::Bundled || lp.manifest.navigation.is_some() {
-        return true;
-    }
-    // Keep broken built-ins visible for recovery and previously-disabled built-ins restorable.
-    matches!(lp.life, Life::Errored { .. } | Life::Refused(_) | Life::Disabled)
+    // Keep broken built-ins visible for recovery even when their switch is protected.
+    can_toggle(lp, dev) || matches!(lp.life, Life::Errored { .. } | Life::Refused(_))
 }
 
 /// Scoped plugin surface version for the inline Settings `rune::region_with` boundary.
@@ -102,7 +104,7 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
 }
 
 /// Client-wide management. A selected server on the Extensions page never hides desktop plugins.
-/// Stable builds keep core services protected and expose optional layout providers.
+/// Stable builds keep core services protected and expose optional desktop plugins.
 pub fn settings_section(s: &App, p: &Pal) -> Option<El> {
     let plugins = &rune::Tracked::untracked(&s.plugins).list;
     let dev = show_dev(s);
@@ -188,8 +190,7 @@ fn format_memory(bytes: usize) -> String {
 fn controls(p: &Pal, lp: &Plugin, dev: bool, active: bool) -> El {
     let id = lp.manifest.id.clone();
     let layout = lp.manifest.navigation.is_some();
-    let allow_toggle = dev || layout || lp.tier != Tier::Bundled || matches!(lp.life, Life::Disabled);
-    let switchable = allow_toggle
+    let switchable = can_toggle(lp, dev)
         && matches!(lp.life, Life::Running(_) | Life::Reloading(_) | Life::Disabled | Life::Errored { .. } | Life::AwaitingTrust | Life::Dormant);
     let toggle = switchable.then(|| {
         let id = id.clone();

@@ -12,7 +12,7 @@ use crate::palette::Pal;
 use crate::plugin_host::services::map;
 use crate::plugin_host::ui::surfaces::stamp_surface_deps;
 use crate::plugin_host::ui::{dep_stamps, titlebar_pill};
-use crate::plugin_host::{Half, LiveVm, Overlay, Plugin, SurfaceScope, commands, cx, dormant, requests, runtime::engine, scope_epoch};
+use crate::plugin_host::{DSH_REMOTE, Half, LiveVm, Overlay, Plugin, SurfaceScope, Tier, commands, cx, dormant, requests, runtime::engine, scope_epoch};
 
 /// Hashes every listed plugin's adopted VM and `$items` keys into `plugins.$vms`; when that moves,
 /// drops `$answers` entries whose VM or key went away. Evaluates to whether any plugin has `$items`.
@@ -89,6 +89,27 @@ pub(crate) fn composer_pill_fresh(
         && entry.version == view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), dir_h, &entry.deps)
 }
 
+// A dormant DSH item has a fixed appearance. Only pressing it needs the plugin's VMs.
+fn dormant_titlebar(app: &App, p: &Pal, pl: &Plugin, vertical: bool, out: &mut Vec<El>) {
+    let c = pl.half.contribs.borrow();
+    let Some(item) = c.titlebar_items.first() else { return };
+    if pl.tier == Tier::Bundled && pl.manifest.id == DSH_REMOTE {
+        if vertical { return; }
+        let pill = titlebar_pill::Pill {
+            key: item.key, label: "DSH".into(), title: Some(pl.manifest.name.clone()),
+            icon: crate::plugin_host::icons::resolve(DSH_REMOTE, DSH_REMOTE),
+            busy: false, working: false, pressed: false, popover_backed: false, popover_open: false,
+        };
+        out.push(titlebar_pill::view(app, p, false, pill, Some(|s: &mut App, tx: &mut Tx| {
+            commands::run_command(s, "dsh-remote-manager.open", tx);
+        })));
+        return;
+    }
+    if pl.manifest.id != "updater" || crate::updater::pending_version_untracked(app).is_some() {
+        dormant::want(app, &pl.manifest.id);
+    }
+}
+
 /// Titlebar items: each plugin's dependency-memoized `show()` answer as a
 /// [`titlebar_pill`](titlebar_pill), in the titlebar or, `vertical`, the sidebar's footer.
 fn titlebar_pills(app: &App, p: &Pal, vertical: bool, always_only: bool) -> Vec<El> {
@@ -122,10 +143,7 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool, always_only: bool) -> Vec<
         (eng.live_titlebar_pills)(app, p, vertical, always_only, &mut out);
     } else {
         for (_, pl) in rune::Tracked::untracked(&app.plugins).listed() {
-            let has_items = !pl.half.contribs.borrow().titlebar_items.is_empty();
-            if has_items && (pl.manifest.id != "updater" || crate::updater::pending_version_untracked(app).is_some()) {
-                dormant::want(app, &pl.manifest.id);
-            }
+            dormant_titlebar(app, p, pl, vertical, &mut out);
         }
     }
     out
@@ -145,9 +163,7 @@ pub(in crate::plugin_host) fn live_titlebar_pills_impl(app: &App, p: &Pal, verti
         }
         if !pl.running() {
             drop(c);
-            if pl.manifest.id != "updater" || crate::updater::pending_version_untracked(app).is_some() {
-                dormant::want(app, &pl.manifest.id);
-            }
+            dormant_titlebar(app, p, pl, vertical, out);
             continue;
         }
         let Some(script) = pl.adopted_script() else { continue };
@@ -206,10 +222,11 @@ pub(in crate::plugin_host) fn live_titlebar_pills_impl(app: &App, p: &Pal, verti
     }
 }
 
-/// True when any running plugin contributes `titlebar.end` or a `TitlebarItem` with `alwaysInTitlebar`.
+/// The bundled DSH item reserves the same space while asleep and while running.
 pub fn has_persistent_titlebar_items(app: &App) -> bool {
     let plugins = rune::Tracked::untracked(&app.plugins);
-    plugins.running().any(|(_, p)| {
+    plugins.listed().any(|(_, p)| {
+        if !(p.running() || (p.tier == Tier::Bundled && p.manifest.id == DSH_REMOTE)) { return false; }
         let c = p.half.contribs.borrow();
         c.slots.iter().any(|s| s.spec.at == opencode_plugin_spec::SlotName::TitlebarEnd)
             || c.titlebar_items.iter().any(|t| t.spec.always_in_titlebar == Some(true))

@@ -1,0 +1,21 @@
+#:schema ../plugin.schema.json
+id = "dsh-remote-manager"
+name = "DSH Remote 管理"
+version = "1.0.0"
+description = "连接自建 DSH Remote 服务器，通过一次性二维码配对 MYOC，管理设备与 OpenTunnel 隧道。"
+contract = "1.22"
+os = ["windows", "macos", "linux"]
+entry = "init.js"
+app = "app.js"
+capabilities = ["network", "secrets", "server-write", "process"]
+
+[[stores]]
+name = "config"
+scope = "global"
+
+[[settings_search]]
+id = "dsh-remote-settings"
+page = "dsh-remote-manager"
+title = "DSH Remote 管理"
+description = "配置自建 DSH Remote 服务端地址与 30 天账号登录"
+keywords = "dsh remote opentunnel tunnel pair 防蹭"

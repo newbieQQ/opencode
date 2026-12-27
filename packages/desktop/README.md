@@ -33,6 +33,12 @@
 
 [Run MYOC from source](#run-from-source) and open **Settings › Plugin manager**. The bundled [Islands plugin](plugins/islands/plugin.toml) adds a project sidebar, top tabs and a heatmap of daily model calls on the new-session page. The heatmap covers all projects on the current server, using the current UTC offset. Turning the plugin off restores your built-in layout. See the [navigation API guide](crates/opencode-plugin-spec/docs/writing-a-plugin.md#navigation-layouts) to build your own layout.
 
+## DSH Remote
+
+MYOC on Windows, macOS and Linux includes [DSH Remote](plugins/dsh-remote-manager/plugin.toml). Select **DSH** in the title bar or run `/dsh-remote` to sign in to your own DSH Remote server, pair a phone, or manage devices and OpenTunnel tunnels. Starting a pairing can enable remote access. Manage the plugin in **Settings › Plugin manager**. The standard **Pairing** page remains available independently.
+
+MYOC maintains a copy of the [DSH Remote 1.0.0 desktop plugin](https://github.com/newbieQQ/ds-harness-remote/tree/835bec3d0929ce96d4a5cf1ce2967d25ef1d213e/opencode) under its [MIT license](plugins/dsh-remote-manager/LICENSE). The built-in plugin takes precedence over the old `opencode-dsh-remote` entry in your local global configuration. MYOC leaves that configuration intact.
+
 ## Upstream OpenCode `dev` builds
 
 The downloads below come from the upstream OpenCode project.

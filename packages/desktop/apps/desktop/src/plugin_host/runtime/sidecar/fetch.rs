@@ -720,6 +720,12 @@ pub(super) fn resolve_packages(
             m.id = cid.clone();
             (cid, m, Some(read_err.clone()), None)
         } else if is_builtin {
+            // An existing global DSH install is superseded even when the user turns the built-in off.
+            if raw_id == crate::plugin_host::DSH_REMOTE && server_id == "opencode-dsh-remote"
+                && found.server.is_none() && pkg.project_scope_key.is_none()
+            {
+                continue;
+            }
             let cid = alloc_refusal_id(
                 server_id,
                 &claimed_real,
