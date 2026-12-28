@@ -1,5 +1,6 @@
 // Run from packages/desktop. Only the sign command needs the protected release key.
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import {
@@ -8,7 +9,7 @@ import {
 } from './myoc-manifest.mjs'
 
 const [operation, dir, version, ...previous] = process.argv.slice(2)
-if (!dir || !version) throw new Error('Expected <package|delta|sign|verify> <directory> <version> [prior release directories]')
+if (!dir || !version) throw new Error('Expected <package|delta|index|sign|verify|identify> <directory> <version> [prior release directories]')
 const root = path.resolve(dir)
 const stage = path.join(root, 'MYOC')
 const stem = `MYOC-V${version}-Windows-x64`
@@ -63,6 +64,33 @@ function patchName(from, sha) {
   return `${stem}.from-${from}-${sha}.ocpatch`
 }
 
+function patches() {
+  const result = readdirSync(root).filter((name) => name.endsWith('.ocpatch')).sort().map((name) => {
+    const match = /\.from-([0-9.]+)-([a-f0-9]{64})\.ocpatch$/.exec(name)
+    if (!match || patchName(match[1], match[2]) !== name) throw new Error('Unexpected patch')
+    return { name, version: match[1], sha: match[2] }
+  })
+  if (result.length > 3 || new Set(result.map((p) => p.version)).size !== result.length) throw new Error('Invalid patch set')
+  return result
+}
+
+// One job output binds the exact set of files (including optional patches) to the build.
+async function index() {
+  publicKey()
+  const manual = [stem + '.zip', stem + '-Setup.exe']
+  const names = [archive, catalog, ...manual, ...manual.map((n) => n + '.sha256'), ...patches().map((p) => p.name)].sort()
+  if (JSON.stringify(readdirSync(root).sort()) !== JSON.stringify(names)) throw new Error('Incomplete or unexpected build attachments')
+  const hash = createHash('sha256').update(`${process.env.MYOC_UPDATE_PUBLIC_KEY}\n`)
+  for (const name of names) {
+    const sha = await digest(file(name))
+    if (manual.includes(name) && readFileSync(file(name + '.sha256'), 'ascii') !== `${sha}  ${name}`) {
+      throw new Error(`Checksum mismatch for ${name}`)
+    }
+    hash.update(`${sha}  ${name}\n`)
+  }
+  console.log(hash.digest('hex'))
+}
+
 async function buildDelta(prior) {
   const doc = read(path.join(prior, manifestName))
   const from = doc.release.version
@@ -91,15 +119,12 @@ async function buildDelta(prior) {
 async function signRelease() {
   const key = signingKey()
   const target = await signedAsset(key, version, tag, archiveKey, file(archive), archive)
-  const patches = []
-  for (const name of readdirSync(root).filter((name) => name.endsWith('.ocpatch')).sort()) {
-    const match = /\.from-([0-9.]+)-([a-f0-9]{64})\.ocpatch$/.exec(name)
-    if (!match || patchName(match[1], match[2]) !== name || patches.length >= 3) throw new Error('Unexpected patch')
-    const from = { version: match[1], sha: match[2], to: target.sha256 }
-    patches.push(await signedAsset(key, version, tag, archiveKey, file(name), name, from))
+  const signed = []
+  for (const patch of patches()) {
+    signed.push(await signedAsset(key, version, tag, archiveKey, file(patch.name), patch.name, { ...patch, to: target.sha256 }))
   }
   const targets = {
-    [archiveKey]: { ...target, patches },
+    [archiveKey]: { ...target, patches: signed },
     [catalogKey]: await signedAsset(key, version, tag, catalogKey, file(catalog), catalog),
   }
   write(file(manifestName), {
@@ -111,11 +136,20 @@ async function signRelease() {
 async function verify() {
   const doc = read(file(manifestName))
   const target = verifyRelease(doc, version)
+  if (!target.url.endsWith(`/${tag}/${archive}`) || !doc.release.targets[catalogKey].url.endsWith(`/${tag}/${catalog}`)) {
+    throw new Error('Release tag does not match the signed targets')
+  }
   await checkFile(file(archive), target)
   await checkFile(file(catalog), doc.release.targets[catalogKey])
+  const expected = patches().map((p) => p.name)
+  if (JSON.stringify(target.patches.map((p) => patchName(p.from_version, p.from_sha256))) !== JSON.stringify(expected)) {
+    throw new Error('Signed patches differ from the release attachments')
+  }
   for (const patch of target.patches) {
     const name = patchName(patch.from_version, patch.from_sha256)
-    if (patch.format !== 'ocpatch-v1' || patch.size >= target.size) throw new Error('Invalid patch format or size')
+    if (!patch.url.endsWith(`/${tag}/${name}`) || patch.format !== 'ocpatch-v1' || patch.size >= target.size) {
+      throw new Error('Invalid patch tag, format or size')
+    }
     verifyAsset(publicKey(), version, archiveKey, patch, name, target.sha256)
     await checkFile(file(name), patch)
   }
@@ -123,6 +157,16 @@ async function verify() {
 }
 
 switch (operation) {
+  case 'index':
+    await index()
+    break
+  case 'identify': {
+    const target = verifyRelease(read(file(manifestName)), version)
+    if (!target.url.endsWith(`/${tag}/${archive}`) || previous[0] !== `sha256:${target.sha256}`) {
+      throw new Error('Latest release does not match its signed MYOC archive')
+    }
+    break
+  }
   case 'package':
     await pack()
     break

@@ -91,5 +91,6 @@ git commit -m "chore(mobile): update mobile submodule"
   试用构建保留仓库规则检查、Windows 编译、版本核验和 SHA-256 校验文件生成，跳过全量 Clippy 和 Web 检查。
   从 Actions 下载 `MYOC-Windows-x64-preview`（保留 5 天），校验内层 `MYOC-V0.0.2-preview.<短提交号>-Windows-x64.zip`，
   解压到独立目录后运行 `opencode-desktop.exe`。试用包不创建标签或 Release，正式发布仍需通过全量检查。
-- Windows 打包产出的 ZIP 含时间戳、不具确定性；若发布阶段上传或发布失败，应重跑原
-  `publish` Job 复用已有 artifact，不要重新触发 `build`。
+- 主仓库的 `Latest` 专用于 MYOC Windows x64 稳定版。移动端在移动仓库发布。
+  Windows 正式版使用签名的客户端内更新。密钥配置、首次升级、手动修复和重跑发布作业的说明见
+  [MYOC Windows 客户端内更新](myoc-windows-updates.md)。
