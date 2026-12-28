@@ -63,7 +63,7 @@ service.step = function (s, e) {
         return finish(e.message);
     }
     if (job.step === "setting" || job.step === "starting") {
-        if (job.step === "setting" && (request.kind === "set-remote" || s.relay.enabled)) {
+        if (job.step === "setting" && !request.reset) {
             return [exec(s, job, "starting", ["start"], 60)];
         }
         return [exec(s, job, "refreshing", ["get", "relay"], 20)];
@@ -76,6 +76,12 @@ service.step = function (s, e) {
         return finish(relay.api === request.api ? null : "Relay changed");
     }
     if (request.kind === "set-relay") {
+        if (request.reset) {
+            if (relay.external || relay.api !== request.api || relay.enabled || (relay.hostname || relay.pending) !== request.reset) {
+                return finish("Tunnel identity changed");
+            }
+            return [exec(s, job, "setting", ["set", "relay", request.api, `reset:${request.reset}`], 60)];
+        }
         if (relay.api === request.api && !relay.external) return finish();
         // A different window may have enabled access after the confirmation was shown.
         if (relay.api !== request.previous.api || relay.external !== request.previous.external ||

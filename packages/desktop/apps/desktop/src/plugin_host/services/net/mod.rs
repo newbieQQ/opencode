@@ -20,8 +20,15 @@ use super::fs_net_adapter::{fs_net_env, with_host, with_host_opt};
 use super::fs_net_host::{Caller, RequireCap};
 use response::dispatch_server_response;
 
-pub(super) fn build_http_host(ctx: &mut HostCtx<'_>, half: spec::Half, obj: Val) -> JsResult<()> {
-    http_binding::register(ctx, obj, half, Rc::new(http::HttpHost))
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use http::registration;
+
+pub(super) fn build_http_host(ctx: &mut HostCtx<'_>, half: &super::Half, obj: Val) -> JsResult<()> {
+    let host = http::HttpHost {
+        #[cfg(not(target_arch = "wasm32"))]
+        managed_registration: registration::owns(half),
+    };
+    http_binding::register(ctx, obj, super::spec_half(half.kind), Rc::new(host))
 }
 
 /// The apps that open a path, where the server the window works against shares this

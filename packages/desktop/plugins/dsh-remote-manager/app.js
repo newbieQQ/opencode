@@ -33,6 +33,7 @@ module.exports = plugin.defineApp((ctx) => {
   const Contracts = ctx.GetService('Contracts');
   const Secrets = ctx.GetService('Secrets');
   const System = ctx.GetService('System');
+  const Toast = ctx.GetService('Toast');
   const Http = ctx.GetService('Http');
   const api = createApiClient((request) => Http.FetchAsync(request));
   const config = ctx.GetService('Store').Value('config', { serverUrl: '', account: '', expiresAt: 0 });
@@ -45,6 +46,8 @@ module.exports = plugin.defineApp((ctx) => {
   }
 
   function request(input) {
+    // The next check can arrive while we're closing the registration it just used.
+    if (state.phase === 'closing' || state.phase === 'cancelling') return 'closing';
     if (state.phase !== 'idle') return null;
     dispatch({ type: 'begin', version: config.Version(), input });
     return state.id;
@@ -90,9 +93,11 @@ module.exports = plugin.defineApp((ctx) => {
     if (!action) return;
     if (action === 'answer' || action === 'cancel' || action === 'closed') {
       const error = action === 'cancel' ? 'cancelled' : event.error || previous.error || null;
-      result = { id, error, registration: current.phase === 'open', closed: action === 'closed' };
+      result = { id, error, registration: current.phase === 'open' };
       if (current.phase === 'open') timer = task.delay(120, () => { timer = null; release(id); });
       publish();
+      // A dismissed dialog has already released its subscriptions.
+      if (action === 'closed' && event.error) Toast.Error('DSH Remote', event.error);
       return;
     }
     if (action === 'close' && timer != null) {

@@ -545,7 +545,7 @@ pub(super) fn raw_workspace_dir(app: &App) -> String {
 }
 
 pub fn build_http(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    super::net::build_http_host(ctx, spec_half(vmx.half.kind), obj)
+    super::net::build_http_host(ctx, &vmx.half, obj)
 }
 
 /// Attaches handwritten `RequestAsync` onto the `Server` service object (lenient method-case

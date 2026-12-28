@@ -1,6 +1,6 @@
 // Request IDs cross the VM boundary synchronously. The asynchronous result is
 // published by DSH, which owns the credentials and the one-use registration.
-function create({ Contracts, Commands, Toast, I18n }, invalidate) {
+function create({ Contracts, Commands, I18n }, invalidate) {
     const live = Contracts.Use("dsh-remote-manager.service");
     const account = Contracts.Use("dsh-remote-manager.account");
     let state = { phase: "idle" };
@@ -26,6 +26,11 @@ function create({ Contracts, Commands, Toast, I18n }, invalidate) {
         if (state.phase === "waking") {
             if (!service || !currentAccount) return;
             const id = service.request(state.input);
+            // Keep listening. Closing publishes its result even if the first dialog went away.
+            if (id === "closing") {
+                version = currentAccount.version;
+                return;
+            }
             if (id != null) {
                 version = currentAccount.version;
                 state = { ...state, phase: "checking", id };
@@ -39,7 +44,6 @@ function create({ Contracts, Commands, Toast, I18n }, invalidate) {
             return;
         }
         const result = service?.result;
-        if (result?.closed && result.error && result.error !== "cancelled") Toast.Error(I18n.T("relay.server"), result.error);
         if (state.phase !== "checking" || (service && (!result || result.id < state.id))) return;
         const current = state;
         const error = result?.id === current.id ? result.error : I18n.T("relay.unavailable");

@@ -158,7 +158,7 @@ function fetchCode(s, out, address, pid, tunnel, staleRetries) {
     abortDialog(s, out);
     const attempt = nextAttempt(s);
     s.dialog = { status: "code", attempt, address, pid: pid ?? null, staleRetries: staleRetries ?? 0 };
-    out.push({ type: "fetch-code", attempt, address, pid: pid ?? null, tunnel, timeout: machine.CODE_TIMEOUT });
+    out.push({ type: tunnel ? "fetch-code" : "check-address", attempt, address, pid: pid ?? null, tunnel, timeout: machine.CODE_TIMEOUT });
     return out;
 }
 
@@ -297,7 +297,7 @@ function refresh(s) {
     d.refreshing = attempt;
     return [
         {
-            type: "fetch-code",
+            type: s.address == null ? "fetch-code" : "check-address",
             attempt,
             address: d.address,
             pid: d.pid ?? null,
@@ -384,11 +384,11 @@ machine.step = function (s, e) {
         if (changed && d.status !== "closed") return toDialog(s, out, { status: "blocked", message: "relay.changed" });
         return out;
     } else if (t === "relay.select") {
-        if (!s.relay || (s.relay.api === e.api && !s.relay.external) || s.selection.status === "switching" || isServiceChanging(s)) return [];
+        if (!s.relay || (!e.reset && s.relay.api === e.api && !s.relay.external) || s.selection.status === "switching" || isServiceChanging(s)) return [];
         const attempt = nextAttempt(s);
         s.selection = { status: "switching", attempt };
         const out = d.status === "closed" ? [] : toDialog(s, [], { status: "blocked", message: "relay.changed" });
-        out.push({ type: "set-relay", attempt, api: e.api, previous: s.relay });
+        out.push({ type: "set-relay", attempt, api: e.api, previous: s.relay, reset: e.reset });
         return out;
     } else if (t === "relay.selected") {
         if (s.selection.attempt !== e.attempt) return [];
@@ -493,6 +493,11 @@ machine.step = function (s, e) {
         s.server = e.available;
         return settle(s, []);
     } else if (t === "read.done") {
+        if (e.error && s.remote.status === "loading" && e.attempt === s.remote.attempt) {
+            s.remote = { status: "failed", error: e.error };
+            const out = [{ type: "abort", attempt: e.attempt }];
+            return d.status === "closed" ? out : toDialog(s, out, { status: "blocked", error: e.error });
+        }
         return readDone(s, "remote", e.attempt, e.enabled);
     } else if (t === "screen.read.done") {
         return readDone(s, "screen", e.attempt, e.enabled);
@@ -576,6 +581,12 @@ machine.step = function (s, e) {
             s.remote = { status: "ready", enabled: s.remote.previous === true };
         }
         return toDialog(s, out, { status: "closed" });
+    } else if (t === "address.checked") {
+        if (!currentCode(s, e.attempt)) return [];
+        if (!e.ok || !s.address || d.address !== s.address) return toDialog(s, [], { status: "blocked", message: "relay.changed" });
+        return [{ type: "abort", attempt: e.attempt }, {
+            type: "fetch-code", attempt: e.attempt, address: d.address, pid: d.pid, tunnel: false, timeout: machine.CODE_TIMEOUT,
+        }];
     } else if (t === "address.changed") {
         s.custom = e.address;
         const next = customAddress(s);

@@ -75,6 +75,13 @@ function render(v, ctrl) {
             onPress: ctrl.manage,
         })));
     }
+    if (relay?.managed && (relay.hostname || relay.pending)) {
+        rows.push(ui.settingsRow({ key: "relay-identity", title: relay.hostname || relay.pending,
+            description: I18n.T(relay.enabled ? "relay.resetOff" : "relay.resetHint") }, ui.button({
+            key: "relay-reset", text: I18n.T("relay.reset"), variant: "neutral", disabled: locked || relay.enabled,
+            onPress: ctrl.reset,
+        })));
+    }
     rows.push(pairRow(v, view.pairDisabled, ctrl));
     if (view.mainActive) {
         rows.push(

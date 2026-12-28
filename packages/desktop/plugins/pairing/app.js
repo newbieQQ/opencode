@@ -101,7 +101,8 @@ module.exports = plugin.defineApp((ctx) => {
                 Console.Error(
                     `[pairing] service command failed: ${args.join(" ")}: ${message} ${(out.stderr || "").trim()}`
                 );
-                dispatch({ type: "failed", attempt, message });
+                const obsolete = args[0] === "get" && (out.stderr || "").includes("Unknown service config key: relay");
+                dispatch({ type: "failed", attempt, message: obsolete ? "relay.upgrade" : message });
             });
         }
     }
@@ -145,7 +146,7 @@ module.exports = plugin.defineApp((ctx) => {
         if (kind === "remote") {
             dispatch({ type: "requested", call, request: { kind: "get-remote" } });
         } else if (kind === "setRelay") {
-            dispatch({ type: "requested", call, request: { kind: "set-relay", api: payload.api, previous: payload.previous } });
+            dispatch({ type: "requested", call, request: { kind: "set-relay", api: payload.api, previous: payload.previous, reset: payload.reset } });
         } else if (kind === "setRemote") {
             dispatch({
                 type: "requested",

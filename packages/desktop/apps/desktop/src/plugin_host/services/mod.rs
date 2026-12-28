@@ -72,6 +72,8 @@ pub(crate) use watch::{CachedSessionSweep, SessionInputs};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use opencode_plugin_runtime::contribs::Held;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use net::registration::finish_quit as finish_registration;
 
 /// Per-VM cache of built host service objects, stored in `Session` user data. Keyed by host
 /// service names only (an unknown name errors before insert), so Fx hashing is safe here.
@@ -84,6 +86,10 @@ pub fn reap(half: &Half, keep_vm: Option<u64>) {
     half.retain_store_defaults(keep_vm);
     #[cfg(not(target_arch = "wasm32"))]
     process::reap(half, keep_vm);
+    #[cfg(not(target_arch = "wasm32"))]
+    if net::registration::owns(half) {
+        net::registration::reap(keep_vm);
+    }
     #[cfg(all(feature = "office", not(target_arch = "wasm32")))]
     office::reap(half, keep_vm);
     websocket::reap(half, keep_vm);

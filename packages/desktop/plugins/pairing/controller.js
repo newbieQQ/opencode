@@ -406,10 +406,11 @@ function create(deps) {
                 type: "read.done",
                 attempt,
                 enabled: r.error ? null : r.value.enabled,
+                error: r.error === "relay.upgrade" ? I18n.T("relay.upgrade") : null,
             }));
         } else if (t === "set-relay") {
             timer(attempt, 170, { type: "relay.selected", attempt, ok: false });
-            ask(attempt, "setRelay", { api: effect.api, previous: effect.previous }, (r) => ({
+            ask(attempt, "setRelay", { api: effect.api, previous: effect.previous, reset: effect.reset }, (r) => ({
                 type: "relay.selected", attempt, ok: !r.error, enabled: r.value?.enabled,
             }));
         } else if (t === "set-remote") {
@@ -489,8 +490,12 @@ function create(deps) {
                     );
                 }
             });
+        } else if (t === "check-address") {
+            timer(attempt, getMachine().REMOTE_READ_TIMEOUT, { type: "code.failed", attempt });
+            ask(attempt, "remote", null, (result) => ({ type: "address.checked", attempt, ok: !result.error }));
         } else if (t === "fetch-code") {
-            timer(attempt, effect.timeout + (state.relay?.managed ? 35 : 0), { type: "code.failed", attempt });
+            // Managed pairing can wait for the close POST and then read tunnel status (25s each).
+            timer(attempt, effect.timeout + (state.relay?.managed ? 55 : 0), { type: "code.failed", attempt });
             const expectedPid = effect.pid ?? null;
             const expectedTunnel = effect.tunnel ? effect.address : null;
             const probeTimeout = Math.min(effect.timeout, 5);
@@ -736,6 +741,16 @@ function create(deps) {
                 confirmLabel: I18n.T("relay.confirm"), cancelLabel: I18n.T("common.cancel"), destructive: true,
             }))) return;
             if (state.relay === previous) dispatch({ type: "relay.select", api });
+        },
+        async reset() {
+            const relay = state.relay;
+            const hostname = relay?.hostname || relay?.pending;
+            if (!relay?.managed || relay.enabled || !hostname) return;
+            const confirmed = await Dialog.ConfirmAsync({
+                title: I18n.T("relay.reset"), body: I18n.T("relay.resetWarning", { hostname }),
+                confirmLabel: I18n.T("relay.reset"), cancelLabel: I18n.T("common.cancel"), destructive: true,
+            });
+            if (confirmed && state.relay === relay) dispatch({ type: "relay.select", api: relay.api, reset: hostname });
         },
         settings() {
             Dialog.Close();

@@ -17,7 +17,13 @@ const POOL_IDLE_AGE: Duration = Duration::from_secs(15);
 const MIN_HTTP_TIMEOUT_S: f64 = 0.1;
 const MAX_HTTP_TIMEOUT_S: f64 = 3600.0;
 
-pub(super) struct HttpHost;
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::plugin_host::services) mod registration;
+
+pub(super) struct HttpHost {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) managed_registration: bool,
+}
 
 impl http_binding::Service for HttpHost {
     fn fetch_async(
@@ -39,6 +45,10 @@ impl http_binding::Service for HttpHost {
         };
         let req = request.data;
         let done = done.into_raw();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.managed_registration && let Some(open) = registration::operation(&req) {
+            return registration::submit(ctx.vm_id(), req, open, done);
+        }
         opencode_plugin_runtime::tasks::run_async(send(req, req_bytes, done));
         Ok(())
     }

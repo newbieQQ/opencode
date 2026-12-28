@@ -385,6 +385,7 @@ fn run_dispose_all(app: Option<&App>) {
         services::store::withdraw_owner(&a.half.id, Kind::App, 0, None);
     }
     opencode_plugin_runtime::process::flush_detached(Duration::from_millis(500));
+    services::finish_registration();
     services::app_meta::cleanup_temp_dirs();
 }
 
