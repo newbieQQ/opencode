@@ -1,9 +1,8 @@
 name: MYOC Windows x64
-# Build branch trigger for the responsive Islands layout work.
 on:
   workflow_dispatch:
   push:
-    branches: [islands-ui, responsive-islands]
+    branches: [islands-ui]
     paths: ['.github/workflows/myoc-windows.yml']
 permissions:
   contents: read
