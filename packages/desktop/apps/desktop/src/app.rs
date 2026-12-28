@@ -760,6 +760,7 @@ impl App {
     /// or the open session's or draft's project. On Home and in Settings that's Home's project,
     /// else a fresh scratch folder when enabled, or the last used or first listed project.
     pub fn new_session(&mut self, tx: &mut Tx) {
+        self.set_compact_tree(false, tx);
         let home = self.settings_open() || self.route == Route::Home;
         if home && crate::projects::home::is_verifying(self) {
             return;

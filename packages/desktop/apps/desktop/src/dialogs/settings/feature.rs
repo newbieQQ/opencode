@@ -137,6 +137,7 @@ impl App {
     }
 
     pub fn toggle_settings(&mut self, tx: &mut Tx) {
+        self.set_compact_tree(false, tx);
         let was_open = self.settings_open();
         super::split::toggle_app(self, tx);
         if was_open && !self.settings_open() && self.window.focused {

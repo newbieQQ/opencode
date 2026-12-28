@@ -353,6 +353,7 @@ impl App {
 
 /// Home: every server's projects and their sessions by day.
     pub(crate) fn open_home(&mut self, tx: &mut Tx) {
+        self.set_compact_tree(false, tx);
         self.go_home(tx);
         *self.gestures.home_open = true;
     }
@@ -531,6 +532,7 @@ impl App {
     fn select_tab_mode_with_focus(&mut self, key: &str, mode: crate::session::meta::open::OpenMode, keep_tablist_focus: bool, tx: &mut Tx) {
         #[cfg(feature = "frame-profile")]
         let _profile = crate::tab_profile::scope("select_tab");
+        self.set_compact_tree(false, tx);
         crate::start_location::cancel_pending_new_session(self);
         let Some(tab) = self.tab(key).cloned() else { return self.open_mode_with_focus(key, mode, keep_tablist_focus, tx) };
         crate::tabs::strip_motion::cancel_user_close(self, &tab.uid());
