@@ -225,6 +225,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           ? Effect.logError(`${denied}; not starting the remote access tunnel`)
           : Effect.forkScoped(
               RemoteTunnel.run({
+                relay: RemoteTunnel.relay(config),
                 route: config.remote.route,
                 target,
                 onURL: (url) => {

@@ -13,11 +13,17 @@ import { RemoteTunnel } from "./remote-tunnel"
 // points the client package's service operations at this CLI: which
 // registration file (by channel), which version, and how to spawn opencode.
 
+const Relay = Schema.String.check(
+  Schema.makeFilter((value) => value.startsWith("https://") && URL.parse(value)?.origin === value),
+)
+
 export const Info = Schema.Struct({
   disabled: Schema.optional(Schema.Boolean),
   // Present when remote access is on. The route is generated, never user-set: the secret subdomain the service is
   // served on.
   remote: Schema.optional(Schema.Struct({ route: Schema.String })),
+  // The selected public API survives turning remote access off. The private route does not.
+  relay: Schema.optional(Relay),
   // Set once the user has accepted exposing the service to the internet, or had remote access on before, so turning
   // remote access off and on again does not ask a second time.
   remoteAccepted: Schema.optional(Schema.Literal(true)),
@@ -38,7 +44,7 @@ export class InvalidError extends Schema.TaggedError<InvalidError>()("ServiceCon
   }
 }
 
-const keys = ["disabled", "remote", "hostname", "port", "password", "cors", "env"] as const
+const keys = ["disabled", "remote", "relay", "hostname", "port", "password", "cors", "env"] as const
 type Key = (typeof keys)[number]
 
 const decodeInfo = Schema.decodeUnknownResult(Schema.fromJsonString(Info))
@@ -278,6 +284,17 @@ export const get = Effect.fn("cli.service-config.get")(function* (key?: string, 
     case "remote": {
       return String((yield* read()).remote !== undefined)
     }
+    case "relay": {
+      const config = yield* read()
+      const selected = RemoteTunnel.relay(config)
+      const api = URL.parse(selected.api)?.origin
+      if (!api || api === "null") throw new Error("Invalid OpenTunnel API")
+      // Only the public tunnel hostname, never the private route or identity.
+      const hostname = yield* RemoteTunnel.hostname(selected)
+      // An existing OPENTUNNEL_API can point to a server with no DSH management API.
+      const external = config.relay === undefined && api !== RemoteTunnel.official ? true : undefined
+      return JSON.stringify({ api, enabled: config.remote !== undefined, hostname: hostname ?? null, external })
+    }
     case "hostname": {
       return (yield* read()).hostname ?? ""
     }
@@ -298,9 +315,17 @@ export const get = Effect.fn("cli.service-config.get")(function* (key?: string, 
   }
 })
 
+const selectRelay = Effect.fnUntraced(function* (relay?: string) {
+  const existing = yield* read()
+  if (relay === undefined ? existing.relay === undefined : RemoteTunnel.relay(existing).api === relay) return
+  if (existing.remote) yield* Service.stop(yield* options())
+  const { remote, relay: _relay, ...rest } = existing
+  yield* write({ ...rest, ...(remote && { remoteAccepted: true }), relay })
+})
+
 export const set = Effect.fn("cli.service-config.set")(function* (key: string, value: string, nestedValue?: string) {
   const selected = configKey(key)
-  if (selected !== "env" && nestedValue !== undefined)
+  if (selected !== "env" && !(selected === "remote" && value === "true") && nestedValue !== undefined)
     throw new Error(`Usage: opencode service set ${selected} <value>`)
   switch (selected) {
     case "disabled": {
@@ -313,7 +338,14 @@ export const set = Effect.fn("cli.service-config.set")(function* (key: string, v
       if (value !== "true" && value !== "false") throw new Error("Remote must be true or false")
       const stopOptions = yield* options()
       // A tunnel that cannot be created leaves remote access off instead of a service that keeps retrying.
-      if (value === "true") yield* RemoteTunnel.ensure()
+      if (value === "true") {
+        const selected = RemoteTunnel.relay(yield* read())
+        if (nestedValue !== undefined && URL.parse(selected.api)?.origin !== nestedValue)
+          throw new Error("The remote relay changed. Select the connection again.")
+        yield* RemoteTunnel.ensure(selected)
+        if (RemoteTunnel.relay(yield* read()).api !== selected.api)
+          throw new Error("The remote relay changed during setup")
+      }
       yield* Service.stop(stopOptions)
       if (value === "true") {
         yield* remote()
@@ -321,6 +353,12 @@ export const set = Effect.fn("cli.service-config.set")(function* (key: string, v
       }
       yield* disableRemote()
       return
+    }
+    case "relay": {
+      if (value === "official") return yield* selectRelay(RemoteTunnel.official)
+      const origin = value.replace(/\/$/, "")
+      if (!Schema.is(Relay)(origin)) throw new Error("Relay must be official or an HTTPS origin")
+      return yield* selectRelay(origin)
     }
     case "hostname": {
       yield* Service.stop(yield* options())
@@ -376,6 +414,8 @@ export const unset = Effect.fn("cli.service-config.unset")(function* (key: strin
       yield* disableRemote()
       return
     }
+    case "relay":
+      return yield* selectRelay()
     case "hostname": {
       yield* Service.stop(yield* options())
       const { hostname: _hostname, ...next } = yield* read()

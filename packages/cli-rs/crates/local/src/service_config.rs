@@ -24,6 +24,8 @@ pub struct Info {
     /// The secret subdomain of remote access, present while it is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<Remote>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
     /// Set once the user accepted exposing the service; only `true` is valid.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub remote_accepted: bool,
@@ -124,6 +126,10 @@ fn decode_object(map: &Map<String, Value>) -> Result<Info, String> {
             None
         }
     };
+    let relay = string("relay", &mut issues);
+    if relay.as_deref().is_some_and(|api| !api.starts_with("https://") || !is_origin(api)) {
+        issues.push("Expected an HTTPS origin\n  at [\"relay\"]".into());
+    }
     let remote_accepted = match map.get("remoteAccepted") {
         None => false,
         Some(Value::Bool(true)) => true,
@@ -201,7 +207,7 @@ fn decode_object(map: &Map<String, Value>) -> Result<Info, String> {
     if !issues.is_empty() {
         return Err(issues.join("\n"));
     }
-    Ok(Info { disabled, remote, remote_accepted, hostname, port, password, cors, env })
+    Ok(Info { disabled, remote, relay, remote_accepted, hostname, port, password, cors, env })
 }
 
 // Earlier builds stored remote access as a boolean; the field is required in that schema.
@@ -564,6 +570,12 @@ mod tests {
         })
         .unwrap();
         ServiceConfig::new(&paths, channel)
+    }
+
+    #[test]
+    fn relay_survives_native_config_edits() {
+        let info = Info::parse(r#"{"relay":"https://one.example.com"}"#).unwrap();
+        assert_eq!(info.to_map()["relay"], "https://one.example.com");
     }
 
     #[test]

@@ -181,8 +181,7 @@ fn consent(local: &Local, config: &Info, yes: bool) -> error::Result<bool> {
 /// service config.
 async fn remote_url(local: &Local, client: &Client) -> error::Result<String> {
     let attempt = async || -> Option<String> {
-        let route = local.config().read().ok()?.remote?.route;
-        let hostname = delegate::tunnel_hostname(&local.paths, &route).ok()??;
+        let hostname = delegate::remote_hostname(&local.paths, &local.config().read().ok()?).ok()??;
         let info = client.server_info().await.ok()?;
         info.urls.into_iter().find(|candidate| {
             opencode_api::js::parse_url(candidate).is_ok_and(|url| url.host_str() == Some(hostname.as_str()))

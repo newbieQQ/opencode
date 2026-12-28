@@ -43,6 +43,12 @@ pub fn run(_context: &Context, args: &ServiceArgs) -> error::Result<()> {
             print(&(found.map_or("stopped".into(), |found| found.service.endpoint.url) + "\n"))
         }
         ServiceCommand::Stop => block_on(local.stop())?,
+        // The TypeScript CLI owns the SDK profile and the switch that invalidates an old route.
+        ServiceCommand::Get(get) if get.key.as_deref() == Some("relay") => Err(delegate::forward().into()),
+        ServiceCommand::Unset(unset) if unset.key == "relay" => Err(delegate::forward().into()),
+        ServiceCommand::Set(set) if set.key == "relay" || (set.key == "remote" && set.env_value.is_some()) => {
+            Err(delegate::forward().into())
+        }
         ServiceCommand::Get(get) => print(&(local.config().get(get.key.as_deref(), get.name.as_deref())? + "\n")),
         ServiceCommand::Set(set) => {
             let edit = Edit::set(&set.key, &set.value, set.env_value.as_deref())?;

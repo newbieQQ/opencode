@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 
 use opencode_local::paths::Paths;
+use opencode_local::service_config::Info;
 
 use crate::ts_command::TsCommand;
 
@@ -69,22 +70,37 @@ pub fn enable_remote(command: &TsCommand) -> Result<Child, StartError> {
 }
 
 /// Returns the route hostname once the OpenTunnel token, key, certificate and chain are present.
-pub fn tunnel_hostname(paths: &Paths, route: &str) -> io::Result<Option<String>> {
-    let data_home = paths.data.parent().unwrap_or(&paths.data);
-    let root = data_home.join("opentunnel").join("default");
+pub fn remote_hostname(paths: &Paths, config: &Info) -> io::Result<Option<String>> {
+    let Some(remote) = &config.remote else { return Ok(None) };
+    let data_home = config
+        .env
+        .as_ref()
+        .and_then(|vars| vars.get("XDG_DATA_HOME"))
+        .map(Path::new)
+        .or_else(|| paths.data.parent())
+        .unwrap_or(&paths.data);
+    // Keep the profile name in sync with RemoteTunnel.relay in the TypeScript CLI.
+    let profile = match &config.relay {
+        None => "default".to_owned(),
+        Some(api) => format!("myoc-{}", &opencode_util::hash::sha256_hex(api.as_bytes())[..32]),
+    };
+    let root = data_home.join("opentunnel").join(&profile);
     let Some(metadata) = read_optional(&root.join("tunnel.json"))? else { return Ok(None) };
     for name in ["token", "private-key.pem", "certificate.pem", "chain.pem"] {
         let content = read_optional(&root.join(name))?;
         // The SDK accepts an empty chain but no empty token, key, or certificate.
         if content.is_none_or(|content| content.is_empty() && name != "chain.pem") {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Incomplete tunnel identity for default"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Incomplete tunnel identity for {profile}"),
+            ));
         }
     }
     let hostname = serde_json::from_str::<serde_json::Value>(&metadata)
         .map_err(io::Error::other)?
         .get("hostname")
         .and_then(serde_json::Value::as_str)
-        .map(|hostname| format!("{route}.{hostname}"));
+        .map(|hostname| format!("{}.{hostname}", remote.route));
     Ok(hostname)
 }
 
@@ -154,16 +170,22 @@ mod tests {
         let error = exec(&TsCommand::new("/nonexistent/opencode"), []);
         assert!(error.to_string().starts_with("Failed to start"));
     }
+}
+
+#[cfg(test)]
+mod tunnel_tests {
+    use super::*;
 
     #[test]
     fn the_tunnel_hostname_needs_a_complete_identity() {
         let dir = opencode_util::temp::tempdir().unwrap();
         let paths = Paths::from_vars(|name| match name {
-            "HOME" => Some(dir.path().into()),
+            "HOME" | "USERPROFILE" => Some(dir.path().into()),
             _ => None,
         })
         .unwrap();
-        assert_eq!(tunnel_hostname(&paths, "r1").unwrap(), None);
+        let config = Info::parse(r#"{"remote":{"route":"r1"}}"#).unwrap();
+        assert_eq!(remote_hostname(&paths, &config).unwrap(), None);
         let root = dir.path().join(".local/share/opentunnel/default");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
@@ -171,12 +193,16 @@ mod tests {
             r#"{"id":"t","hostname":"abc.opentunnel.dev","certificateExpiry":"2027-01-01T00:00:00.000Z"}"#,
         )
         .unwrap();
-        let error = tunnel_hostname(&paths, "r1").unwrap_err();
+        let error = remote_hostname(&paths, &config).unwrap_err();
         assert_eq!(error.to_string(), "Incomplete tunnel identity for default");
         for name in ["token", "private-key.pem", "certificate.pem"] {
             std::fs::write(root.join(name), "x").unwrap();
         }
         std::fs::write(root.join("chain.pem"), "").unwrap();
-        assert_eq!(tunnel_hostname(&paths, "r1").unwrap().as_deref(), Some("r1.abc.opentunnel.dev"));
+        assert_eq!(remote_hostname(&paths, &config).unwrap().as_deref(), Some("r1.abc.opentunnel.dev"));
+        let selected = Info::parse(r#"{"relay":"https://one.example.com","remote":{"route":"r2"}}"#).unwrap();
+        assert_eq!(remote_hostname(&paths, &selected).unwrap(), None);
+        std::fs::rename(&root, root.with_file_name("myoc-933c13262492abd84a2c58e576ba3af6")).unwrap();
+        assert_eq!(remote_hostname(&paths, &selected).unwrap().as_deref(), Some("r2.abc.opentunnel.dev"));
     }
 }

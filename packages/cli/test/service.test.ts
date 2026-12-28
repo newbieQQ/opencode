@@ -14,6 +14,7 @@ import path from "node:path"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
 import { PortOwner } from "../src/services/port-owner"
+import { RemoteTunnel } from "../src/services/remote-tunnel"
 import { ServiceConfig } from "../src/services/service-config"
 import { ServiceRegistration } from "../src/services/service-registration"
 import { isolatedEnv, transpilerCache } from "./fixture/environment"
@@ -92,6 +93,55 @@ test.concurrent.each([
   ).join("")
   expect(log).toContain(`args=${JSON.stringify(JSON.stringify(logged))}`)
   expect(log).not.toContain("not-in-log")
+})
+
+test("relay switches retire the previous route without exposing it or changing legacy settings", async () => {
+  await using root = await tmpdir()
+  const layer = Global.layerWith({ config: path.join(root.path, "config"), state: path.join(root.path, "state") })
+  const run = <A, E>(effect: Effect.Effect<A, E, Global.Service | FileSystem.FileSystem>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.provide(NodeFileSystem.layer)))
+  const hosted = "https://tunnel.example.com"
+  const official = "https://opentunnel.xyz"
+  await run(ServiceConfig.set("env", "XDG_DATA_HOME", root.path))
+  await run(ServiceConfig.set("env", "OPENTUNNEL_API", ""))
+  const status = async () => JSON.parse(await run(ServiceConfig.get("relay")))
+  expect(await status()).toEqual({ api: official, enabled: false, hostname: null })
+  await run(ServiceConfig.set("env", "OPENTUNNEL_API", hosted))
+  const route = await run(ServiceConfig.remote())
+  expect(await status()).toEqual({ api: hosted, enabled: true, hostname: null, external: true })
+  expect(await run(ServiceConfig.get("relay"))).not.toContain(route)
+  for (const invalid of ["http://example.com", "https://user@example.com", hosted + "/app", hosted + "?q=1"]) {
+    await expect(run(ServiceConfig.set("relay", invalid))).rejects.toThrow("HTTPS")
+  }
+  await run(ServiceConfig.set("relay", hosted))
+  expect((await run(ServiceConfig.read())).remote?.route).toBe(route)
+  await run(ServiceConfig.set("relay", "official"))
+  expect(await status()).toEqual({ api: official, enabled: false, hostname: null })
+  expect(await run(ServiceConfig.get("env", "OPENTUNNEL_API"))).toBe(hosted)
+  await expect(run(ServiceConfig.set("remote", "true", hosted))).rejects.toThrow("relay changed")
+  await run(ServiceConfig.set("relay", hosted + "/"))
+  expect((await status()).api).toBe(hosted)
+  const directory = path.join(root.path, "opentunnel", RemoteTunnel.relay({ relay: hosted }).profile)
+  await fs.mkdir(directory, { recursive: true })
+  await fs.writeFile(path.join(directory, "tunnel.json"), JSON.stringify({ hostname: "local.tunnel.example.com" }))
+  for (const file of ["token", "private-key.pem", "certificate.pem", "chain.pem"]) {
+    await fs.writeFile(path.join(directory, file), "fixture")
+  }
+  expect((await status()).hostname).toBe("local.tunnel.example.com")
+  expect(await run(ServiceConfig.remote())).not.toBe(route)
+  await run(ServiceConfig.unset("relay"))
+  expect(await status()).toEqual({ api: hosted, enabled: false, hostname: null, external: true })
+})
+
+test("relay profiles are stable per selected origin and separate from an existing CLI profile", () => {
+  const original = RemoteTunnel.relay({ env: { OPENTUNNEL_API: "https://legacy.example.com" } })
+  const first = RemoteTunnel.relay({ relay: "https://one.example.com" })
+  const second = RemoteTunnel.relay({ relay: "https://two.example.com" })
+  const official = RemoteTunnel.relay({ relay: "https://opentunnel.xyz" })
+  expect(original.profile).toBe("default")
+  expect(first.profile).toBe("myoc-933c13262492abd84a2c58e576ba3af6")
+  expect(new Set([original.profile, first.profile, second.profile, official.profile]).size).toBe(4)
+  expect(RemoteTunnel.relay({ relay: first.api, env: { OPENTUNNEL_API: second.api } }).profile).toBe(first.profile)
 })
 
 // Enabling remote creates a real tunnel, so only the paths that stay local are covered here.
