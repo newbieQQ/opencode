@@ -277,6 +277,11 @@ pub(crate) fn build_updater_config() -> RuneUpdaterConfig {
     cfg.check_interval = DEFAULT_CHECK_INTERVAL;
     cfg.auto_check = crate::auto_check_enabled();
     cfg.auto_install_on_ready = env("OPENCODE_RUNE_AUTO_INSTALL_ON_READY").as_deref() == Some("1");
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if crate::build_info().product_name == "MYOC" {
+        cfg.auto_install_on_ready = false;
+        cfg.prewarm = false;
+    }
     cfg.install_on_quit = crate::install_on_quit_enabled();
     cfg.updates_dir = crate::updates_dir();
     cfg.gui_exe_names = GUI_EXE_NAMES.iter().map(|s| (*s).to_owned()).collect();

@@ -22,6 +22,10 @@ struct LocalizedPlatform {
     inner: Arc<dyn Platform>,
 }
 
+pub(crate) fn localized(inner: Arc<dyn Platform>) -> Arc<dyn Platform> {
+    Arc::new(LocalizedPlatform { inner })
+}
+
 impl Platform for LocalizedPlatform {
     fn version(&self) -> &str {
         self.inner.version()
@@ -133,6 +137,10 @@ impl Platform for LocalizedPlatform {
 
     fn stage_allows_external_fallback(&self) -> bool {
         self.inner.stage_allows_external_fallback()
+    }
+
+    fn cancel_in_flight(&self) {
+        self.inner.cancel_in_flight();
     }
 }
 
@@ -277,6 +285,9 @@ pub(crate) fn make_platform() -> Option<Arc<dyn Platform>> {
     {
         return None;
     }
-    crate::github::build_platform()
-        .map(|inner| Arc::new(LocalizedPlatform { inner }) as Arc<dyn Platform>)
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if crate::build_info().product_name == "MYOC" {
+        return crate::myoc::build_platform();
+    }
+    crate::github::build_platform().map(localized)
 }

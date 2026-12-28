@@ -17,6 +17,12 @@ mod config_os;
 mod github;
 #[cfg(not(target_arch = "wasm32"))]
 mod host;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod myoc;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod release;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod transport;
 #[cfg(not(target_arch = "wasm32"))]
 mod quit_timing;
 #[cfg(not(target_arch = "wasm32"))]
