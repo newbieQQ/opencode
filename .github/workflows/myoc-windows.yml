@@ -2,7 +2,7 @@ name: MYOC Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [islands-ui]
+    branches: [islands-ui, responsive-islands]
     paths: ['.github/workflows/myoc-windows.yml']
 permissions:
   contents: read
