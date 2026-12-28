@@ -319,14 +319,20 @@ export const get = Effect.fn("cli.service-config.get")(function* (key?: string, 
 const selectRelay = Effect.fnUntraced(function* (relay?: string) {
   const existing = yield* read()
   if (existing.relay === relay) return
-  if (existing.remote) yield* Service.stop(yield* options())
+  // Manual HTTPS pairing codes also live in this process when the tunnel is off.
+  yield* Service.stop(yield* options())
   const { remote, relay: _relay, ...rest } = existing
   yield* write({ ...rest, ...(remote && { remoteAccepted: true }), relay })
 })
 
 export const set = Effect.fn("cli.service-config.set")(function* (key: string, value: string, nestedValue?: string) {
   const selected = configKey(key)
-  if (selected !== "env" && !(selected === "remote" && value === "true") && nestedValue !== undefined)
+  if (
+    selected !== "env" &&
+    selected !== "relay" &&
+    !(selected === "remote" && value === "true") &&
+    nestedValue !== undefined
+  )
     throw new Error(`Usage: opencode service set ${selected} <value>`)
   switch (selected) {
     case "disabled": {
@@ -356,10 +362,15 @@ export const set = Effect.fn("cli.service-config.set")(function* (key: string, v
       return
     }
     case "relay": {
-      if (value === "official") return yield* selectRelay(RemoteTunnel.official)
-      const origin = value.replace(/\/$/, "")
+      const origin = value === "official" ? RemoteTunnel.official : value.replace(/\/$/, "")
       if (!Schema.is(Relay)(origin)) throw new Error("Relay must be official or an HTTPS origin")
-      return yield* selectRelay(origin)
+      if (nestedValue === undefined) return yield* selectRelay(origin)
+      if (!nestedValue.startsWith("reset:")) throw new Error("Expected reset:<tunnel-hostname>")
+      const config = yield* read()
+      if (origin === RemoteTunnel.official || config.relay !== origin)
+        throw new Error("Select the self-hosted relay first")
+      if (config.remote) throw new Error("Turn off remote access before resetting the tunnel")
+      return yield* RemoteTunnel.reset(RemoteTunnel.relay(config), nestedValue.slice(6))
     }
     case "hostname": {
       yield* Service.stop(yield* options())

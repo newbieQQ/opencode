@@ -544,7 +544,9 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
               Argument.withDescription("Setting value or environment variable name"),
             ),
             nestedValue: Argument.String("env-value").pipe(
-              Argument.withDescription("Environment variable value"),
+              Argument.withDescription(
+                "Environment value, expected remote API, or reset:<tunnel-hostname> for a self-hosted relay",
+              ),
               Argument.optional,
             ),
           },

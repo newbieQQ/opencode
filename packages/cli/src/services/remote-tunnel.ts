@@ -75,7 +75,8 @@ export const ensure = Effect.fnUntraced(function* (selected: Relay) {
     Effect.provide(OpenTunnelClient.layer({ api: selected.api, storage: OpenTunnelStorage.xdg(selected) })),
     Effect.timeoutOrElse({
       duration: "5 minutes",
-      orElse: () => Effect.fail(new Error("Timed out creating the remote access tunnel; run the command again to resume")),
+      orElse: () =>
+        Effect.fail(new Error("Timed out creating the remote access tunnel; run the command again to resume")),
     }),
   )
 })
@@ -91,4 +92,12 @@ export const identity = Effect.fnUntraced(function* (selected: Relay) {
   if (tunnel && (typeof tunnel.hostname !== "string" || !tunnel.hostname))
     return yield* Effect.fail(new Error("Missing tunnel hostname"))
   return { hostname: ready?.hostname ?? null, pending: pending?.hostname }
+})
+
+// A server-side deletion revokes the certificate. Forget only the identity the user confirmed.
+export const reset = Effect.fnUntraced(function* (selected: Relay, hostname: string) {
+  const current = yield* identity(selected)
+  if ((current.hostname ?? current.pending) !== hostname) throw new Error("Tunnel identity changed")
+  const { OpenTunnelStorage } = yield* Effect.promise(() => import("@opentunnel/client/effect"))
+  yield* OpenTunnelStorage.xdg(selected).remove(selected.profile)
 })

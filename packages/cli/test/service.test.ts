@@ -143,6 +143,63 @@ test("relay switches retire the previous route without exposing it or changing l
   expect(await status()).toEqual({ api: hosted, enabled: false, hostname: null, external: true })
 })
 
+test("a relay switch invalidates manual pairing codes even when remote access is off", async () => {
+  const service = await startManagedService("opencode-relay-")
+  try {
+    await waitForReady(service.info)
+    const issued = await fetch(new URL("/api/pair", service.info.url), {
+      method: "POST",
+      headers: { authorization: "Basic " + btoa(`opencode:${service.info.password}`) },
+    })
+    expect(issued.ok).toBe(true)
+    await issued.text()
+    await Effect.runPromise(
+      ServiceConfig.set("relay", "https://tunnel.example.com").pipe(
+        Effect.provide(
+          Global.layerWith({
+            config: path.join(service.root, "config", "opencode"),
+            state: path.dirname(service.registration),
+          }),
+        ),
+        Effect.provide(NodeFileSystem.layer),
+      ),
+    )
+    expect(await Bun.file(service.registration).exists()).toBe(false)
+    expect(await waitForExit(service.owner)).toBe(true)
+    await expectPortAvailable(service.port)
+  } finally {
+    await stopManagedService(service)
+  }
+}, 30_000)
+
+test("relay reset only removes the confirmed, disconnected self-hosted tunnel", async () => {
+  await using root = await tmpdir()
+  const layer = Global.layerWith({ config: path.join(root.path, "config"), state: path.join(root.path, "state") })
+  const run = <A, E>(effect: Effect.Effect<A, E, Global.Service | FileSystem.FileSystem>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.provide(NodeFileSystem.layer)))
+  const hosted = "https://tunnel.example.com"
+  const hostname = "revoked.tunnel.example.com"
+  const reset = () => run(ServiceConfig.set("relay", hosted, `reset:${hostname}`))
+  await run(ServiceConfig.set("env", "XDG_DATA_HOME", root.path))
+  await run(ServiceConfig.set("relay", hosted))
+  const directory = path.join(root.path, "opentunnel", RemoteTunnel.relay({ relay: hosted }).profile)
+  await fs.mkdir(directory, { recursive: true })
+  await fs.writeFile(path.join(directory, "tunnel.json"), JSON.stringify({ hostname }))
+  for (const file of ["token", "private-key.pem", "certificate.pem", "chain.pem"]) {
+    await fs.writeFile(path.join(directory, file), "fixture")
+  }
+  await run(ServiceConfig.remote())
+  await expect(reset()).rejects.toThrow("remote access")
+  await run(ServiceConfig.set("remote", "false"))
+  await expect(run(ServiceConfig.set("relay", hosted, "reset:other.example.com"))).rejects.toThrow("identity")
+  await run(ServiceConfig.set("relay", "official"))
+  await expect(reset()).rejects.toThrow("relay")
+  await run(ServiceConfig.set("relay", hosted))
+  expect(JSON.parse(await run(ServiceConfig.get("relay"))).hostname).toBe(hostname)
+  await reset()
+  expect(JSON.parse(await run(ServiceConfig.get("relay")))).toEqual({ api: hosted, enabled: false, hostname: null })
+})
+
 test("relay profiles are stable per selected origin and separate from an existing CLI profile", () => {
   const original = RemoteTunnel.relay({ env: { OPENTUNNEL_API: "https://legacy.example.com" } })
   const first = RemoteTunnel.relay({ relay: "https://one.example.com" })
