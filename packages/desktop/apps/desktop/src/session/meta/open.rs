@@ -339,6 +339,7 @@ impl App {
     }
 
     pub(crate) fn open_mode_with_focus(&mut self, id: &str, mode: OpenMode, keep_tablist_focus: bool, tx: &mut Tx) {
+        self.set_compact_tree(false, tx);
         crate::start_location::cancel_pending_new_session(self);
         crate::tabs::strip_motion::cancel_user_close(
             self,
