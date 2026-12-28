@@ -154,6 +154,8 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     let auto_open = *route == Route::Automations && !settings_open;
     let rail = s.settings.new_navigation.rail();
     let tree = s.settings.new_navigation.project_sidebar();
+    // Compact navigation (<1200 pt) moves the project-tree toggle into the 64 pt rail.
+    let tree_toggle = tree && !s.compact_nav();
     let nav_ver = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),
@@ -162,10 +164,10 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         auto_open,
         s.search_label(),
         rail,
-        tree,
+        tree_toggle,
     );
     let nav = row().gap(2.0).mr(-2.0).center_y().no_window_drag()
-        .children(tree.then(|| toggle_button(s, p, *s.sidebar_open, false)))
+        .children(tree_toggle.then(|| toggle_button(s, p, *s.sidebar_open, false)))
         .child(rune::memo("titlebar-nav", nav_ver, || {
             row().gap(2.0).center_y()
                 .children((!rail.contains(&RailAction::Home)).then(|| home_button(p, home_open)))

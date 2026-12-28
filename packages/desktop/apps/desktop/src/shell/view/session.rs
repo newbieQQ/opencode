@@ -39,7 +39,8 @@ pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
         return col().key("session").grow(1.0).w_full().child(panel);
     }
     // A narrow window hides the header under its view switcher (`screen.tsx`'s `hideHeader`).
-    if s.narrow() {
+    // The 768–959 pt tabbed tier reuses that view switcher for the folded side region.
+    if s.narrow() || s.tabbed_panels() {
         let mut showed_conversation = false;
         let page = crate::narrow::session::page(s, p, id, || {
             showed_conversation = true;

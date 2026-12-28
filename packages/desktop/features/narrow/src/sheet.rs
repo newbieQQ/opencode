@@ -68,7 +68,7 @@ fn dismiss_more<H: NarrowHost + 'static>(s: &mut H, tx: &mut Tx) {
 
 /// Both drawers, over the whole window (`Drawer.Portal`), while the window is narrow.
 pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
-    if !crate::narrow(s) {
+    if !crate::narrow(s) && !s.tabbed_panels() {
         return Vec::new();
     }
     let n = s.narrow_state();

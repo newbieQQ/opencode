@@ -343,9 +343,10 @@ fn restore_panel_focus(host: &mut dyn PanelsHost, saved: Option<&str>, fallback:
 }
 
 fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle: bool) {
-    // Narrow windows fold the side region into the mobile view switcher (`side_open` is false),
-    // so toggling it must not alter stored visibility or steal focus onto an unmounted panel (#2792).
-    if host.narrow() {
+    // Folded windows (narrow, and the 768–959 pt tabbed tier) put the side region in the view
+    // switcher (`side_open` is false), so toggling must not alter stored visibility or steal focus
+    // onto an unmounted panel (#2792).
+    if host.panels_folded() {
         return;
     }
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
@@ -442,9 +443,9 @@ pub fn sync_empty_side(host: &mut dyn PanelsHost, defer_route_settle: bool) -> b
 }
 
 pub fn toggle_bottom_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
-    // Narrow windows hide the bottom pane (`bottom_open` is false), so toggling it must not alter
+    // Folded windows hide the bottom pane (`bottom_open` is false), so toggling it must not alter
     // stored visibility or steal focus onto an unmounted panel (#2792).
-    if host.narrow() {
+    if host.panels_folded() {
         return;
     }
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };

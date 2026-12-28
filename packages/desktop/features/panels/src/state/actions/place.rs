@@ -42,7 +42,7 @@ fn activate_placed_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, m
     let (focus_pane, pre_woken, actual_pane) = match mode {
         PlaceMode::Open { target, preview, first } => {
             let pane_choice = target.or_else(|| panel.map(|p| p.default_pane));
-            let pre_woken = if is_active && !host.narrow() {
+            let pre_woken = if is_active && !host.panels_folded() {
                 let target_is_bottom = pane_choice == Some(SessionPane::Bottom);
                 let was_open = if target_is_bottom { was.1 } else { was_side_open };
                 (!was_open).then(|| {
@@ -112,7 +112,7 @@ fn activate_placed_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, m
         }
         revealed
     };
-    if is_active && !host.narrow() && let Some(is_bottom) = opened_pane && pre_woken != Some(is_bottom) {
+    if is_active && !host.panels_folded() && let Some(is_bottom) = opened_pane && pre_woken != Some(is_bottom) {
         host.wake_pane_plugins(session_id, is_bottom);
     }
 

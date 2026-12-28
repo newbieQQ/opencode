@@ -71,7 +71,7 @@ pub fn designated_pose_pane(
     bottom_w: f32,
     geom_known: bool,
 ) -> Option<(SessionPane, PosePaneTarget)> {
-    if !geom_known || host.settings_open() || host.narrow() {
+    if !geom_known || host.settings_open() || host.panels_folded() {
         return None;
     }
     let side = host.side_untracked();

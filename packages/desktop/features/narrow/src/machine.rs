@@ -13,6 +13,33 @@
 
 /// Desktop's breakpoint: narrow below 768 CSS px.
 pub const BREAKPOINT: f32 = 768.0;
+/// Islands compact navigation: the project tree folds into a 64 pt rail below 1200 CSS px.
+pub const COMPACT_BREAKPOINT: f32 = 1200.0;
+/// Islands tabbed panels: the side region folds into the session's tabs below 960 CSS px.
+pub const TABBED_BREAKPOINT: f32 = 960.0;
+/// Top actions keep their text labels from this width up; below it they are icon-only.
+pub const TOP_ACTIONS_BREAKPOINT: f32 = 1320.0;
+
+/// Quantizes a wide viewport into the responsive layout tiers so layout reads stay stable inside
+/// a tier. Narrow viewports keep their exact width for the mobile chrome.
+pub fn layout_width(width: f32) -> f32 {
+    if !width.is_finite() || width <= 0.0 {
+        return 0.0;
+    }
+    if width < BREAKPOINT {
+        return width;
+    }
+    if width < TABBED_BREAKPOINT {
+        return BREAKPOINT;
+    }
+    if width < COMPACT_BREAKPOINT {
+        return TABBED_BREAKPOINT;
+    }
+    if width < TOP_ACTIONS_BREAKPOINT {
+        return COMPACT_BREAKPOINT;
+    }
+    TOP_ACTIONS_BREAKPOINT
+}
 
 /// Touch phone-landscape height breakpoint: touch viewports shorter than 500 CSS px (such as a
 /// rotated phone at `932×430`) stay in [`Mode::Narrow`] instead of breaking into cramped desktop

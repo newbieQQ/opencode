@@ -71,7 +71,7 @@ module.exports = plugin.defineWindow((ctx) => {
         // leaves the strip.
         transient: true,
         pane: "dock",
-        mobile: { title: I18n.T("tab.title"), order: 30, kind: "menu", icon: "terminal" },
+        mobile: { title: I18n.T("tab.title"), order: 30, kind: "tab", icon: "terminal" },
         // One tab per terminal of the session; until the server lists them, the stored tabs stay
         // listed, hidden, so a restore keeps them.
         list(sid, open) {

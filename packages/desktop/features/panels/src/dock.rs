@@ -317,7 +317,7 @@ fn bottom_dock_inner(
         (
             host.composer_focused_untracked(),
             host.stage_active(),
-            host.narrow(),
+            host.panels_folded(),
             opencode_ui::style::a11y_active(),
         ),
         eh.finish(),

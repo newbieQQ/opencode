@@ -162,8 +162,12 @@ impl PanelsHost for App {
         self.settings.new_navigation.project_sidebar() && !self.narrow()
     }
 
+    fn panels_folded(&self) -> bool {
+        self.narrow() || crate::narrow::tabbed_panels(self)
+    }
+
     fn panel_tools(&self) -> &[String] {
-        if self.narrow() { return &[]; }
+        if self.narrow() || crate::narrow::tabbed_panels(self) { return &[]; }
         self.settings.new_navigation.panel_tools()
     }
 
@@ -216,7 +220,7 @@ impl PanelsHost for App {
             return false;
         }
         let narrow = &rune::Tracked::untracked(&self.layout).narrow;
-        if !narrow.is_narrow() || narrow.tabs.is_open() || narrow.more.is_open() {
+        if (!narrow.is_narrow() && !crate::narrow::tabbed_panels(self)) || narrow.tabs.is_open() || narrow.more.is_open() {
             return false;
         }
         let sid = match rune::Tracked::untracked(&self.route) {

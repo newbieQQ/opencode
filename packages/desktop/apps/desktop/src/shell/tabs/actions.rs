@@ -385,6 +385,11 @@ impl App {
         if !self.shows_sidebar() {
             return false;
         }
+        if self.compact_nav() && self.settings.new_navigation.project_sidebar() {
+            let open = !self.layout.narrow.compact_tree_open;
+            self.set_compact_tree(open, tx);
+            return true;
+        }
         crate::view::sidebar::toggle_dock(self, tx);
         *self.sidebar_open = !*self.sidebar_open;
         let event = if *self.sidebar_open { crate::layout_state::PeekEvent::DockOpened } else { crate::layout_state::PeekEvent::DockClosed };
@@ -395,9 +400,14 @@ impl App {
         true
     }
 
-    /// How wide the docked sidebar is: none for top tabs, or while it's closed.
+    /// How wide the docked sidebar is: none for top tabs, or while it's closed. The compact rail
+    /// (<1200 pt) stays visible without a docked tree.
     pub(crate) fn sidebar_shown_w(&self) -> f32 {
-        if *self.sidebar_open && self.shows_sidebar() { crate::view::sidebar::effective_w(self) } else { 0.0 }
+        if self.shows_sidebar() && (*self.sidebar_open || (self.compact_nav() && self.settings.new_navigation.project_sidebar())) {
+            crate::view::sidebar::effective_w(self)
+        } else {
+            0.0
+        }
     }
 
     /// The open draft's folder, where its session will start; off a draft, the folder last picked.

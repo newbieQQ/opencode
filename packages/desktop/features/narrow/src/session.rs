@@ -258,23 +258,21 @@ fn location_bar(host: &dyn NarrowHost, p: &Pal, id: &str, hairline: f32) -> El {
 /// The picked panel's narrow view, filling the rest of the panel.
 fn view(host: &dyn NarrowHost, p: &Pal, id: &str, shown: &str, all: &[NarrowView]) -> El {
     let body_key = format!("narrow-view-{shown}-body");
-    let height = rune::memo::layout_size(&body_key)
-        .map(|[_, h]| h)
-        .filter(|h| h.is_finite() && *h > 0.0)
-        .unwrap_or(600.0);
+    let measured = rune::memo::layout_size(&body_key).filter(|[w, h]| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0);
+    let width = measured.map_or_else(|| (host.narrow_state().width() - 2.0).max(0.0), |[w, _]| w);
+    let height = measured.map_or(600.0, |[_, h]| h);
     col()
         .key(body_key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(panel(host, p, id, shown, all, height))
+        .child(panel(host, p, id, shown, all, width, height))
 }
 
-/// A panel's own render as a narrow view: delegates to [`NarrowHost::render_narrow_panel`]
-/// with the matched narrow view's title, shell width, and measured body height.
-fn panel(host: &dyn NarrowHost, p: &Pal, id: &str, view: &str, all: &[NarrowView], height: f32) -> El {
+/// A panel's own render as a narrow or tabbed view: delegates to [`NarrowHost::render_narrow_panel`]
+/// with the matched view's title, measured width, and measured body height.
+fn panel(host: &dyn NarrowHost, p: &Pal, id: &str, view: &str, all: &[NarrowView], width: f32, height: f32) -> El {
     let title = all.iter().find(|v| v.id == view).map(|v| v.title.as_str());
-    let width = host.narrow_state().width() - 2.0;
     host.render_narrow_panel(p, id, view, title, (width, height))
 }
 
@@ -343,10 +341,11 @@ fn more_for_height_inner(s: &dyn NarrowHost, p: &Pal, win_h: f32, ops: &dyn More
         let build = |scroll_key: &str| {
             // Measure the clamped scroll viewport rather than `content` so scrolling or tall
             // content changes do not churn `h_px` in plugin-panel memo keys.
-            let height = rune::memo::layout_size(scroll_key)
-                .filter(|[_, h]| h.is_finite() && *h > 0.0)
-                .or_else(|| rune::memo::layout_size(&body_key).filter(|[_, h]| h.is_finite() && *h > 0.0))
-                .map_or(600.0, |[_, h]| h);
+            let measured = rune::memo::layout_size(scroll_key)
+                .filter(|[w, h]| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
+                .or_else(|| rune::memo::layout_size(&body_key).filter(|[w, h]| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0));
+            let width = measured.map_or_else(|| (s.narrow_state().width() - 2.0).max(0.0), |[w, _]| w);
+            let height = measured.map_or(600.0, |[_, h]| h);
             let body = col().key(body_key).w_full().shrink().min_h(0.0);
             // The drawer's hidden heading names the nested view (`MobileDrawerLabel`).
             let body = match nested {
@@ -360,7 +359,7 @@ fn more_for_height_inner(s: &dyn NarrowHost, p: &Pal, win_h: f32, ops: &dyn More
                 .key(content_key)
                 .w_full()
                 .min_h(0.0)
-                .child(panel(s, p, id, view, &all, height));
+                .child(panel(s, p, id, view, &all, width, height));
             let viewport = col().w_full().shrink().min_h(0.0);
             // No bar, matching the narrow tabs drawer (`no-scrollbar`).
             let scroller = opencode_ui::scroller::scroller(scroll_key);
