@@ -147,6 +147,7 @@ impl Transport for ReleaseTransport {
         if !req.url.starts_with(&self.downloads) || req.url.contains(['?', '#', '\\']) {
             return Err(TransportError::Policy("Unexpected MYOC asset URL".into()));
         }
+        crate::myoc::record_download();
         self.fetch(&req.url, req.timeout.unwrap_or(Duration::from_secs(3600)))
             .map(|pair| pair.0)
     }

@@ -130,6 +130,10 @@ pub fn run() -> i32 {
     let args = Args::parse();
     let p = product();
     if args.stage {
+        if win_install::myoc::stable(&p) {
+            args.log("MYOC does not use Electron preloading");
+            return 2;
+        }
         return match prestage::prepare(&p, &args) {
             Ok(()) => 0,
             Err(e) => {
@@ -183,11 +187,21 @@ pub fn install(p: &Product, location: &InstallLocation, desktop_shortcut: bool, 
     std::fs::create_dir_all(parent).map_err(|e| path_error(parent, &e))?;
     // Two installers must not interleave root swaps and registration. Preloading uses a
     // separate lock, so an unfinished stage never prevents a normal install.
-    let _setup = prestage::exclusive(root, "setup.lock")?;
+    let myoc = win_install::myoc::stable(p);
+    let _setup = prestage::exclusive(root, "setup.lock", myoc)?;
+    // WM_CLOSE can trigger a passive update. Exclude it before closing MYOC and keep
+    // the same supervisor lock through the swap, receipt and registration.
+    let _maintenance = myoc
+        .then(|| win_install::myoc::lock_for_update(root, Duration::ZERO))
+        .transpose()?;
     location.revalidate(p)?;
     let staging = beside(root, &format!("setup-{}", std::process::id()));
+    // Only clean up a directory that this MYOC installation actually created.
+    if myoc {
+        std::fs::create_dir(&staging).map_err(|e| path_error(&staging, &e))?;
+    }
     // Validate a cache hit or unpack the embedded archive while the running app closes.
-    let has_prestage = prestage::present(root);
+    let has_prestage = !myoc && prestage::present(root);
     let (closed, prepared) = std::thread::scope(|scope| {
         if has_prestage {
             let reader = scope.spawn(|| prestage::cached(root));
@@ -205,7 +219,13 @@ pub fn install(p: &Product, location: &InstallLocation, desktop_shortcut: bool, 
             };
             (closed, prepared)
         } else {
-            let unpacker = scope.spawn(|| unpack(&staging));
+            let unpacker = scope.spawn(|| {
+                if myoc {
+                    unpack_into(&staging)
+                } else {
+                    unpack(&staging)
+                }
+            });
             let closed = location.close_running(CLOSE_GRACE, !updated);
             let app = match unpacker.join() {
                 Ok(result) => result,
@@ -235,11 +255,12 @@ pub fn install(p: &Product, location: &InstallLocation, desktop_shortcut: bool, 
         win_install::remove_dir(&staging);
         result?;
     }
-    if let Err(e) = prestage::cleanup(root) {
-        log(&format!("preload cleanup: {e}"));
+    if !myoc {
+        if let Err(e) = prestage::cleanup(root) {
+            log(&format!("preload cleanup: {e}"));
+        }
+        sweep_superseded_updater_bundles(root, p.version());
     }
-    // Conservatively sweep superseded updater stages beside `root` now that `p.version()` is installed.
-    sweep_superseded_updater_bundles(root, p.version());
     // Other channels retain their best-effort receipt; the updater repairs it from registration.
     if !replaces_electron && let Err(e) = win_install::write_receipt(root) {
         log(&e);
@@ -259,7 +280,11 @@ pub fn install(p: &Product, location: &InstallLocation, desktop_shortcut: bool, 
     });
     let changed = changed?;
     location.finish(p, desktop_shortcut, log)?;
-    log(&format!("registered {} (Start menu{}, Apps & features, {}://, notification identity)", p.name(), if desktop_shortcut { ", desktop" } else { "" }, p.scheme()));
+    log(&format!(
+        "registered {} (Start menu{}, Apps & features, notification identity)",
+        p.name(),
+        if desktop_shortcut { ", desktop" } else { "" }
+    ));
     changed.iter().for_each(|line| log(line));
     log(&format!("installed in {} µs ({} µs to put the files in place, {} µs to register)", started.elapsed().as_micros(), unpacked.as_micros(), (started.elapsed() - unpacked).as_micros()));
     Ok(())
@@ -274,6 +299,10 @@ fn unpack(staging: &Path) -> Result<PathBuf, String> {
         return Err(format!("couldn't clear {}", staging.display()));
     }
     std::fs::create_dir(staging).map_err(|e| path_error(staging, &e))?;
+    unpack_into(staging)
+}
+
+fn unpack_into(staging: &Path) -> Result<PathBuf, String> {
     if tar_zst::is_zstd(PAYLOAD) {
         tar_zst::unpack_slice(PAYLOAD, staging, tar_zst::Policy { symlinks: false, ..Default::default() })?;
     } else {
@@ -357,22 +386,30 @@ enum Source<'a> {
 
 /// Put the bundle in place on the same volume. `false` means a cache donor couldn't move;
 /// the old install has been restored and it is safe to retry from the embedded archive.
-fn swap(p: &Product, location: &InstallLocation, mut source: Source<'_>, log: &dyn Fn(&str)) -> Result<bool, String> {
+fn swap(
+    p: &Product,
+    location: &InstallLocation,
+    mut source: Source<'_>,
+    log: &dyn Fn(&str),
+) -> Result<bool, String> {
     let root = location.root();
     let replaces_electron = location.atomic_receipt();
-    if win_install::myoc::stable(p) {
-        location.revalidate(p)?;
-    }
     // Keep the installed version available during the final inspection. Only the two renames
     // need the install path to change; the source files stay pinned until the second rename.
     if let Source::Preloaded(stage) = &source && let Err(e) = stage.check_pins() {
         log(&format!("ignoring preloaded update: {e}"));
         return Ok(false);
     }
-    // Share `.{root_name}.install.lock` with `rune-update`'s `--apply-update` supervisor across
-    // the entire swap, receipt check, and rollback critical section.
-    let _install_lock = win_install::acquire_install_lock(root, true)
-        .map_err(|e| format!("couldn't lock {} for installation: {e}", root.display()))?;
+    // MYOC already holds this lock in `install`, including while the running app exits.
+    let _install_lock = if win_install::myoc::stable(p) {
+        location.revalidate(p)?;
+        None
+    } else {
+        Some(
+            win_install::acquire_install_lock(root, true)
+                .map_err(|e| format!("couldn't lock {} for installation: {e}", root.display()))?,
+        )
+    };
     // Use the exact canonical `.{folder}.old-<pid>` path expected by `rune-update`'s startup
     // crash recovery (`repair_interrupted`) and sweep logic.
     let old = beside(root, &format!("old-{}", std::process::id()));

@@ -19,18 +19,18 @@ mod github;
 mod host;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod myoc;
-#[cfg(all(windows, target_arch = "x86_64"))]
-mod release;
-#[cfg(all(windows, target_arch = "x86_64"))]
-mod transport;
 #[cfg(not(target_arch = "wasm32"))]
 mod quit_timing;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod release;
 #[cfg(not(target_arch = "wasm32"))]
 mod requests;
 #[cfg(not(target_arch = "wasm32"))]
 mod state;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod transport;
 pub mod windows;
 
 #[cfg(not(target_arch = "wasm32"))]

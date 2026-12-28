@@ -106,7 +106,8 @@ async function buildDelta(prior) {
     const to = await digest(file(archive))
     mkdirSync(base)
     run(tar, ['-xf', baseArchive, '-C', base])
-    run(delta, ['diff', base, stage, patch, '--from-sha256', old.sha256, '--to-sha256', to, '--zstd-threads', '2'])
+    // Both the CLI and the desktop library are large. Avoid holding multiple compression jobs in memory.
+    run(delta, ['diff', base, stage, patch, '--from-sha256', old.sha256, '--to-sha256', to, '--zstd-threads', '1', '--level', '9'])
     if (statSync(patch).size >= statSync(file(archive)).size) throw new Error('Patch would not save bandwidth')
     run(delta, ['apply', base, patch, restored, '--expect-from-sha256', old.sha256, '--expect-to-sha256', to])
     if (JSON.stringify(await inventory(restored)) !== JSON.stringify(await inventory(stage))) throw new Error('Reconstructed files differ')

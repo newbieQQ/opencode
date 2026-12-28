@@ -3,9 +3,9 @@
 
 #![deny(unsafe_code)]
 
-mod product;
 #[cfg(all(target_os = "windows", feature = "runtime"))]
 pub mod myoc;
+mod product;
 #[cfg(all(target_os = "windows", feature = "runtime"))]
 mod win;
 

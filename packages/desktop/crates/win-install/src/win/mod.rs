@@ -145,6 +145,9 @@ pub fn installed_root(p: &Product) -> Option<PathBuf> {
 }
 
 pub fn registered_product_for_root(p: &Product, root: &Path) -> Option<Product> {
+    if crate::myoc::stable(p) {
+        return crate::myoc::registered_here(p, root).then(|| p.clone());
+    }
     if installed_root(p)
         .as_deref()
         .is_some_and(|r| same_path(r, root))
@@ -179,7 +182,7 @@ fn hand_back_legacy_scheme(p: &Product) -> Option<String> {
 }
 
 pub fn register(p: &Product, root: &Path, desktop_shortcut: bool) -> Result<Vec<String>, String> {
-    let spec = p.to_spec();
+    let spec = crate::myoc::shell_spec(p, root);
     ru::register(&spec, root, desktop_shortcut)?;
     let done: Vec<String> = hand_back_legacy_scheme(p).into_iter().collect();
     if !done.is_empty() {
@@ -253,7 +256,7 @@ pub(super) fn retire_legacy_rune(p: &Product, root: &Path) -> Vec<String> {
 }
 
 fn refresh_registered(p: &Product, root: &Path) -> Result<Vec<String>, String> {
-    let refreshed = ru::refresh(&p.to_spec(), root)?;
+    let refreshed = ru::refresh(&crate::myoc::shell_spec(p, root), root)?;
     let done: Vec<String> = if refreshed {
         hand_back_legacy_scheme(p).into_iter().collect()
     } else {
@@ -266,6 +269,9 @@ fn refresh_registered(p: &Product, root: &Path) -> Result<Vec<String>, String> {
 }
 
 pub fn refresh(p: &Product, root: &Path) -> Result<Vec<String>, String> {
+    if crate::myoc::stable(p) && !crate::myoc::registered_here(p, root) {
+        return Ok(Vec::new());
+    }
     match classify_refresh_owner(p, root) {
         RefreshOwner::RegisteredHere => refresh_registered(p, root),
         RefreshOwner::AdoptLegacyRune => {
@@ -288,15 +294,21 @@ pub fn refresh(p: &Product, root: &Path) -> Result<Vec<String>, String> {
 }
 
 pub fn settle_identity(p: &Product, root: &Path) -> Identity {
+    if crate::myoc::stable(p) && !crate::myoc::registered_here(p, root) {
+        return Identity::Copy;
+    }
     ru::settle_identity(&p.to_spec(), root)
 }
 
 pub fn repair_scheme(p: &Product, root: &Path) -> Option<String> {
-    ru::repair_scheme(&p.to_spec(), root)
+    if crate::myoc::stable(p) && !crate::myoc::registered_here(p, root) {
+        return None;
+    }
+    ru::repair_scheme(&crate::myoc::shell_spec(p, root), root)
 }
 
 pub fn unregister(p: &Product, root: &Path) -> Vec<String> {
-    let mut done = ru::unregister(&p.to_spec(), root);
+    let mut done = ru::unregister(&crate::myoc::shell_spec(p, root), root);
     let scheme_path = format!(r"Software\Classes\{}", p.scheme());
     if p.scheme().eq_ignore_ascii_case(OPENCODE_SCHEME)
         && done.iter().any(|line| line.contains(&scheme_path))

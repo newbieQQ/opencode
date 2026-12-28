@@ -10,17 +10,17 @@
 //!
 //! Without `--quiet` it asks first, with "Also delete my settings, tabs, drafts and caches" unticked:
 //! like OpenCode Desktop's uninstaller it keeps them unless asked. It closes the copies running
-//! from the install, removes the shortcuts, the uninstall entry, the URL schemes and the
-//! notification identity, then copies itself to the temp folder and starts the copy, which
-//! waits for this process to exit and deletes the install folder, the updater's folders beside
-//! it, and with `--delete-data` the app's caches, logs, settings and browser profile,
+//! from the install and starts a cleanup copy in the temp folder before removing the shortcuts,
+//! uninstall entry, URL schemes and notification identity. The copy waits for this process
+//! to exit and deletes the install folder, and with `--delete-data`
+//! the app's caches, logs, settings and browser profile,
 //! then itself. Only the folder the uninstall entry names is ever deleted, never the browser
 //! engine every app with a browser pane shares, and while another build that keeps its settings
 //! in the same folders is installed (another release channel; a pull request's build keeps its
 //! own, `rune-opencode.pr-<N>`) they stay. `--plan` prints what would go and does nothing.
 //!
 //! What it deletes is checked first: the install folder must hold the app and be none of the
-//! user's own folders; the updater's folders beside it are allow-listed by name; a data folder
+//! user's own folders. MYOC leaves sibling folders intact. A data folder
 //! must lie in the folder Windows names for it, with no junction or link on the way; and the data
 //! stays while any copy of the app holds it (an unpacked copy runs outside the install folder).
 // The confirmation is a Win32 task dialog; each block says what it relies on.
@@ -91,6 +91,23 @@ impl Args {
 fn uninstall(a: &Args) -> i32 {
     let built = crate::launch::product();
     let Some(root) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) else { return 1 };
+    if let Err(why) = check_root(&built, &root) {
+        a.log(&format!(
+            "{} can't be uninstalled from ({why}); nothing removed",
+            root.display()
+        ));
+        if !a.quiet {
+            dialog::error(
+                &built,
+                &format!(
+                    "{} can't be uninstalled from {}: {why}.",
+                    built.name(),
+                    root.display()
+                ),
+            );
+        }
+        return 1;
+    }
     let Some(p) = win_install::registered_product_for_root(&built, &root) else {
         let registered = win_install::installed_root(&built);
         a.log(&format!("{} isn't where {} is installed ({registered:?}); nothing removed", root.display(), built.name()));
@@ -99,14 +116,6 @@ fn uninstall(a: &Args) -> i32 {
         }
         return 1;
     };
-    // The uninstall entry is the user's to write: what it names must still be an install folder.
-    if let Err(why) = check_root(&root) {
-        a.log(&format!("{} can't be uninstalled from ({why}); nothing removed", root.display()));
-        if !a.quiet {
-            dialog::error(&p, &format!("{} can't be uninstalled from {}: {why}.", p.name(), root.display()));
-        }
-        return 1;
-    }
     // Builds that keep their settings in this build's folders (another release channel; a pull
     // request's build keeps its own) keep them while another is installed.
     let ours = crate::dirs::app().map(|d| d.id().to_owned()).unwrap_or_default();
@@ -124,7 +133,7 @@ fn uninstall(a: &Args) -> i32 {
     }
     // `--plan`: what the cleanup would delete, one path a line, and nothing done.
     if a.plan {
-        let plan = plan(&root, delete_data, delete_data);
+        let plan = plan(&p, &root, delete_data, delete_data);
         for path in plan.delete.iter().chain(&plan.files) {
             println!("delete {}", path.display());
         }
@@ -141,6 +150,21 @@ fn uninstall(a: &Args) -> i32 {
         }
         return 1;
     }
+    // Closing the last window would otherwise allow a staged install-on-quit to race
+    // unregistration. The updater checks this same lock before launching its helper.
+    let _maintenance = match win_install::myoc::stable(&p)
+        .then(|| win_install::myoc::lock_for_update(&root, Duration::ZERO))
+        .transpose()
+    {
+        Ok(lock) => lock,
+        Err(why) => {
+            a.log(&why);
+            if !a.quiet {
+                dialog::error(&p, &why);
+            }
+            return 1;
+        }
+    };
     a.log(&format!("uninstalling {} {} from {}{}", p.name(), p.version(), root.display(), if delete_data { ", with its data" } else { "" }));
     if !win_install::close_running(&root, CLOSE_GRACE) {
         a.log("a running copy didn't close; nothing removed");
@@ -149,11 +173,13 @@ fn uninstall(a: &Args) -> i32 {
         }
         return 1;
     }
-    let started = rune::time::Instant::now();
-    for line in win_install::unregister(&p, &root) {
-        a.log(&line);
+    if win_install::myoc::stable(&p)
+        && (check_root(&p, &root).is_err()
+            || win_install::registered_product_for_root(&p, &root).is_none())
+    {
+        a.log("MYOC installation changed while closing. Nothing removed.");
+        return 1;
     }
-    a.log(&format!("unregistered in {} µs", started.elapsed().as_micros()));
     // The caches and logs are every copy's, an unpacked one's too, which no uninstall entry
     // names: they go only with the user's data, as OpenCode Desktop's uninstaller keeps its app
     // data unless asked (`deleteAppDataOnUninstall: false`).
@@ -164,6 +190,15 @@ fn uninstall(a: &Args) -> i32 {
             return 1;
         }
     }
+    // The child waits for our exit. Keep the registration if it couldn't be started.
+    let started = rune::time::Instant::now();
+    for line in win_install::unregister(&p, &root) {
+        a.log(&line);
+    }
+    a.log(&format!(
+        "unregistered in {} µs",
+        started.elapsed().as_micros()
+    ));
     0
 }
 
@@ -196,13 +231,27 @@ fn start_cleanup(root: &Path, caches: bool, delete_data: bool, log: Option<&Path
 }
 
 fn cleanup(a: &Args) -> i32 {
+    let p = crate::launch::product();
+    wait_for_exit(a.wait);
     // Anyone can start this with any `--root`: it must be an install folder of the app.
-    if let Err(why) = check_root(&a.root) {
+    if let Err(why) = check_root(&p, &a.root) {
         a.log(&format!("{} isn't an install folder ({why}); nothing removed", a.root.display()));
         return 2;
     }
-    wait_for_exit(a.wait);
-    let plan = plan(&a.root, a.caches, a.delete_data);
+    let _maintenance = if win_install::myoc::stable(&p) {
+        let Ok(lock) = win_install::acquire_install_lock(&a.root, false) else {
+            a.log("MYOC installation in progress. Keeping the program folder.");
+            return 2;
+        };
+        if win_install::registered_product_for_root(&p, &a.root).is_some() {
+            a.log("MYOC is registered here. Keeping the program folder.");
+            return 2;
+        }
+        Some(lock)
+    } else {
+        None
+    };
+    let plan = plan(&p, &a.root, a.caches, a.delete_data);
     for why in &plan.kept {
         a.log(&format!("kept the app's data: {why}"));
     }
@@ -232,14 +281,22 @@ struct Plan {
     kept: Vec<String>,
 }
 
-/// The install folder, the updater's folders beside it and this install's browser socket; with
+/// The install folder, updater folders for other products and this install's browser socket. With
 /// `caches` the app's caches and logs, with `delete_data` its settings and this install's browser
 /// profile, unless a running copy holds them or a folder isn't where Windows says it is.
-fn plan(root: &Path, caches: bool, delete_data: bool) -> Plan {
+fn plan(p: &win_install::Product, root: &Path, caches: bool, delete_data: bool) -> Plan {
     let exe = root.join(win_install::EXE);
-    let mut plan = Plan { delete: std::iter::once(root.to_owned()).chain(updater_folders(root)).collect(), ..Plan::default() };
-    if let Some(receipt) = win_install::stage_receipt_path(root).filter(|p| p.exists() && !is_link(p)) {
-        plan.files.push(receipt);
+    let mut plan = Plan {
+        delete: vec![root.to_owned()],
+        ..Plan::default()
+    };
+    if !win_install::myoc::stable(p) {
+        plan.delete.extend(updater_folders(root));
+        if let Some(receipt) =
+            win_install::stage_receipt_path(root).filter(|p| p.exists() && !is_link(p))
+        {
+            plan.files.push(receipt);
+        }
     }
     // The browser engine's folder is shared by every app with a browser pane: only this
     // install's socket, and with its data its browser profile, are its own.
@@ -353,10 +410,14 @@ fn folder_of(id: &str) -> String {
     "rune-opencode".to_owned()
 }
 
-/// Refuses `root` unless it can be an install folder: absolute and below a drive's top, not one
-/// of the user's own folders (nor holding one), not a junction or link, and holding the app.
-fn check_root(root: &Path) -> Result<(), String> {
-    if !root.is_absolute() || root.file_name().is_none() || root.parent().and_then(Path::parent).is_none() {
+/// MYOC Setup accepts a folder directly under a drive. Its receipt, protected paths and
+/// complete program inventory are checked below, including in the cleanup child.
+fn check_root(p: &win_install::Product, root: &Path) -> Result<(), String> {
+    let myoc = win_install::myoc::stable(p);
+    if !root.is_absolute()
+        || root.file_name().is_none()
+        || (!myoc && root.parent().and_then(Path::parent).is_none())
+    {
         return Err("a drive or a folder at a drive's top".into());
     }
     if win_install::protected_folders().iter().any(|k| inside(k, root).is_some()) {
@@ -367,6 +428,13 @@ fn check_root(root: &Path) -> Result<(), String> {
     }
     if !root.join(win_install::EXE).is_file() {
         return Err(format!("it has no {}", win_install::EXE));
+    }
+    if myoc {
+        // The cleanup child runs after unregistration. A portable ZIP has no Setup receipt.
+        win_install::myoc::check_root(p, root, p.version())?;
+        if !win_install::has_receipt(root) {
+            return Err("MYOC Setup receipt missing. Keep this copy intact.".into());
+        }
     }
     Ok(())
 }

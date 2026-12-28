@@ -88,11 +88,30 @@ fn page(p: &Product, text: Text, buttons: &[(i32, &str)], common: i32, flags: i3
 }
 
 pub fn blocked(p: &Product, error: &str) {
-    let text = Text { instruction: "MYOC setup stopped", content: error, footer: "", verification: "" };
-    let mut dialog = page(p, text, &[], TDCBF_CLOSE_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, true);
+    let text = Text {
+        instruction: "MYOC setup stopped",
+        content: error,
+        footer: "",
+        verification: "",
+    };
+    let mut dialog = page(
+        p,
+        text,
+        &[],
+        TDCBF_CLOSE_BUTTON,
+        TDF_ALLOW_DIALOG_CANCELLATION,
+        true,
+    );
     dialog.config.pfCallback = None;
     // SAFETY: the page owns the strings until the modal call returns. All outputs are optional.
-    unsafe { TaskDialogIndirect(&dialog.config, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+    unsafe {
+        TaskDialogIndirect(
+            &dialog.config,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
 }
 
 struct Wizard<'a> {

@@ -34,6 +34,11 @@ impl Platform for LocalizedPlatform {
     fn check(&self) -> Result<Option<Target>, String> {
         self.inner.check().map_err(|why| {
             opencode_kernel::diag_eprintln!("updater: check failed: {why}");
+            // Keep the MYOC directory guard's recovery instructions visible on every retry.
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if crate::build_info().product_name == "MYOC" && why.starts_with("MYOC ") {
+                return why;
+            }
             opencode_i18n::t!("rune.updater.checkFailed").into()
         })
     }

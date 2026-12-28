@@ -19,11 +19,12 @@ const DELETE_ON_CLOSE: u32 = 0x0400_0000;
 
 /// Keep publication, consumption, and retirement mutually exclusive for this install root.
 /// A killed setup releases its handle. A busy cache never blocks the embedded-payload path.
-pub(super) fn exclusive(root: &Path, name: &str) -> Result<File, String> {
+pub(super) fn exclusive(root: &Path, name: &str, create_new: bool) -> Result<File, String> {
     let path = beside(root, name);
     OpenOptions::new()
         .write(true)
         .create(true)
+        .create_new(create_new)
         .truncate(false)
         .share_mode(0)
         .custom_flags(DELETE_ON_CLOSE | OPEN_REPARSE_POINT)
@@ -55,7 +56,7 @@ pub(super) fn prepare(p: &Product, args: &Args) -> Result<(), String> {
     let root = location.root();
     let parent = root.parent().ok_or("no install parent")?;
     fs::create_dir_all(parent).map_err(|e| path_error(parent, &e))?;
-    let _guard = exclusive(root, "prestage.lock")?;
+    let _guard = exclusive(root, "prestage.lock", false)?;
     let dest = beside(root, NAME);
     match fs::symlink_metadata(&dest) {
         Ok(meta) => {
@@ -125,7 +126,7 @@ impl Cached {
 /// Check every file against the embedded archive before trusting a persistent disk cache.
 /// Missing/extra files, links and mismatched contents all take the normal unpack path.
 pub(super) fn cached(root: &Path) -> Result<Cached, String> {
-    let guard = exclusive(root, "prestage.lock")?;
+    let guard = exclusive(root, "prestage.lock", false)?;
     let dir = beside(root, NAME);
     let pins = verify_and_pin(&dir)?;
     Ok(Cached {
@@ -212,7 +213,7 @@ pub(super) fn walk(root: &Path, visit: &mut dyn FnMut(&Path, bool) -> Result<(),
 }
 
 pub(super) fn cleanup(root: &Path) -> Result<(), String> {
-    let _guard = exclusive(root, "prestage.lock")?;
+    let _guard = exclusive(root, "prestage.lock", false)?;
     sweep(root, None)
 }
 

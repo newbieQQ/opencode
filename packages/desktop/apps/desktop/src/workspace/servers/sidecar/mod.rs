@@ -712,6 +712,8 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
     }
 
     let bundled_version = if reuse || !resolved.bundled { None } else { resolved.version.clone() };
+    let preserve_shared =
+        policy == VersionPolicy::Standard && cli::preserve_shared_service(isolated);
     let version = match policy {
         VersionPolicy::Standard => {
             bundled_version.as_deref().and_then(|v| cli::service_version(isolated, mode, v))
@@ -745,6 +747,7 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
             &service::EnsureOptions {
                 file: &file,
                 version: req_version,
+                preserve_shared,
                 command: &command,
                 env: &env,
                 timing: service::DEFAULT_TIMING,
@@ -757,7 +760,8 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
     let discovered = match run(version.as_deref()) {
         Ok(found) => found,
         Err(err)
-            if resolved.bundled
+            if !preserve_shared
+                && resolved.bundled
                 && cli::should_retry_ensure(version.as_deref(), &err)
                 && resolved.version.is_some() =>
         {

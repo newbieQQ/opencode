@@ -150,9 +150,9 @@ pub(super) fn resolve_version_fast(isolated: bool) -> Option<String> {
 
 /// Synchronous read of opencode-cli.version beside a bundled CLI for the fast initial probe
 /// (packages/desktop/src/main/service/sidecar-probe.ts:18-36). Returns None when no bundled
-/// CLI is present or when running on the beta channel.
+/// CLI is present or the running service can be adopted across CLI versions.
 pub(super) fn bundled_probe_version() -> Option<String> {
-    if build_channel() == "beta" {
+    if build_channel() == "beta" || preserve_shared_service(false) {
         return None;
     }
     let bundled = find_bundled_cli(false)?;
@@ -200,9 +200,18 @@ pub(super) fn parse_cli_version(output: &str) -> Result<String, String> {
     Ok(version.to_owned())
 }
 
+// A Windows desktop upgrade also updates the bundled CLI. The shared service can still
+// be serving other clients. Offer the existing version notice and explicit restart instead.
+pub(super) fn preserve_shared_service(isolated: bool) -> bool {
+    cfg!(all(windows, target_arch = "x86_64"))
+        && !isolated
+        && build_channel() == "stable"
+        && option_env!("OPENCODE_RUNE_WINDOW_TITLE") == Some("MYOC")
+}
+
 /// serviceVersion (packages/desktop/src/main/service/cli-version.ts:10-22).
 pub(super) fn service_version(isolated: bool, mode: ConnectMode, version: &str) -> Option<String> {
-    if mode == ConnectMode::Reconnect {
+    if mode == ConnectMode::Reconnect || preserve_shared_service(isolated) {
         return None;
     }
     if build_channel() == "beta" && !isolated {

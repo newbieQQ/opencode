@@ -99,6 +99,7 @@ pub(super) fn is_timed_out_error(message: &str) -> bool {
 pub(super) struct EnsureOptions<'a> {
     pub(super) file: &'a Path,
     pub(super) version: Option<&'a str>,
+    pub(super) preserve_shared: bool,
     pub(super) command: &'a [String],
     pub(super) env: &'a BTreeMap<String, String>,
     pub(super) timing: EnsureTiming,
@@ -577,6 +578,16 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
 
         let mut dangling = false;
         match (&outcome, &info) {
+            (ProbeOutcome::TimedOut, Some(current))
+                if opts.preserve_shared && process::is_alive(current.pid) =>
+            {
+                // A slow shared service must not be killed or raced by a replacement on startup.
+                streak = ProbeStreak::None;
+                std::thread::sleep(
+                    backoff.next_sleep(true, deadline.saturating_duration_since(Instant::now())),
+                );
+                continue;
+            }
             (ProbeOutcome::TimedOut, Some(current)) => {
                 let count = match &streak {
                     ProbeStreak::TimedOut { info: prev, count } if same_info(prev, current) => count + 1,

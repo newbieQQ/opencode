@@ -150,6 +150,10 @@ impl InstallLocation {
         desktop_written: bool,
         log: &dyn Fn(&str),
     ) -> Result<(), String> {
+        // MYOC shares the stable ID, but never migrates Electron or owns its registry trees.
+        if crate::myoc::stable(p) {
+            return Ok(());
+        }
         match &self.mode {
             InstallMode::SideBySide => Ok(()),
             InstallMode::Official { spec } => {
@@ -202,7 +206,9 @@ fn validate_location(
     }
     if crate::myoc::stable(p) {
         if !matches!(mode, InstallMode::Official { .. }) {
-            return Err("MYOC cannot replace another application. Use a separate portable folder.".into());
+            return Err(
+                "MYOC cannot replace another application. Use a separate portable folder.".into(),
+            );
         }
         return crate::myoc::setup(p, root);
     }
