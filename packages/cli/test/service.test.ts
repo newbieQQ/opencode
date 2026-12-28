@@ -113,8 +113,12 @@ test("relay switches retire the previous route without exposing it or changing l
   for (const invalid of ["http://example.com", "https://user@example.com", hosted + "/app", hosted + "?q=1"]) {
     await expect(run(ServiceConfig.set("relay", invalid))).rejects.toThrow("HTTPS")
   }
+  // Opting into DSH at the same URL must leave the unmanaged legacy profile behind.
   await run(ServiceConfig.set("relay", hosted))
-  expect((await run(ServiceConfig.read())).remote?.route).toBe(route)
+  expect(await status()).toEqual({ api: hosted, enabled: false, hostname: null })
+  const selected = await run(ServiceConfig.remote())
+  await run(ServiceConfig.set("relay", hosted))
+  expect((await run(ServiceConfig.read())).remote?.route).toBe(selected)
   await run(ServiceConfig.set("relay", "official"))
   expect(await status()).toEqual({ api: official, enabled: false, hostname: null })
   expect(await run(ServiceConfig.get("env", "OPENTUNNEL_API"))).toBe(hosted)
@@ -123,12 +127,18 @@ test("relay switches retire the previous route without exposing it or changing l
   expect((await status()).api).toBe(hosted)
   const directory = path.join(root.path, "opentunnel", RemoteTunnel.relay({ relay: hosted }).profile)
   await fs.mkdir(directory, { recursive: true })
+  await fs.writeFile(path.join(directory, "pending.json"), JSON.stringify({ hostname: "local.tunnel.example.com" }))
+  for (const file of ["token", "private-key.pem"]) await fs.writeFile(path.join(directory, file), "fixture")
+  expect(await status()).toEqual({ api: hosted, enabled: false, hostname: null, pending: "local.tunnel.example.com" })
   await fs.writeFile(path.join(directory, "tunnel.json"), JSON.stringify({ hostname: "local.tunnel.example.com" }))
-  for (const file of ["token", "private-key.pem", "certificate.pem", "chain.pem"]) {
+  for (const file of ["certificate.pem", "chain.pem"]) {
     await fs.writeFile(path.join(directory, file), "fixture")
   }
-  expect((await status()).hostname).toBe("local.tunnel.example.com")
+  expect(await status()).toEqual({ api: hosted, enabled: false, hostname: "local.tunnel.example.com" })
   expect(await run(ServiceConfig.remote())).not.toBe(route)
+  // A partially removed SDK identity must not make the off switch unusable.
+  await fs.rm(path.join(directory, "certificate.pem"))
+  expect(await status()).toEqual({ api: hosted, enabled: true, hostname: null, identityError: true })
   await run(ServiceConfig.unset("relay"))
   expect(await status()).toEqual({ api: hosted, enabled: false, hostname: null, external: true })
 })

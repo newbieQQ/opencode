@@ -131,8 +131,8 @@ const pairingURLs = Effect.fnUntraced(function* (
 const remoteURL = Effect.fnUntraced(function* (client: ReturnType<typeof OpenCode.make>) {
   const tunnelURL = Effect.gen(function* () {
     const config = yield* ServiceConfig.read()
-    const tunnel = config.remote && (yield* RemoteTunnel.hostname(RemoteTunnel.relay(config)))
-    const hostname = tunnel && `${config.remote?.route}.${tunnel}`
+    const tunnel = config.remote && (yield* RemoteTunnel.identity(RemoteTunnel.relay(config)))
+    const hostname = tunnel?.hostname ? `${config.remote?.route}.${tunnel.hostname}` : undefined
     const info = yield* Effect.tryPromise(() => client.server.info())
     const url = info.urls.find((candidate) => hostname !== undefined && new URL(candidate).hostname === hostname)
     if (url === undefined) return yield* Effect.fail(new Error("Remote tunnel is not ready"))

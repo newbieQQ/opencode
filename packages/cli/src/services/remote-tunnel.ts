@@ -80,9 +80,15 @@ export const ensure = Effect.fnUntraced(function* (selected: Relay) {
   )
 })
 
-// The tunnel hostname is persisted once the certificate is ready, so this is undefined until then.
-export const hostname = Effect.fnUntraced(function* (selected: Relay) {
+// A pending certificate already has a registered tunnel. It must not open another
+// registration window, and its hostname is not ready for a pairing code yet.
+export const identity = Effect.fnUntraced(function* (selected: Relay) {
   const { OpenTunnelStorage } = yield* Effect.promise(() => import("@opentunnel/client/effect"))
-  const identity = yield* OpenTunnelStorage.xdg(selected).load(selected.profile)
-  return identity?.hostname
+  const storage = OpenTunnelStorage.xdg(selected)
+  const ready = yield* storage.load(selected.profile)
+  const pending = ready ? undefined : yield* storage.loadPending(selected.profile)
+  const tunnel = ready ?? pending
+  if (tunnel && (typeof tunnel.hostname !== "string" || !tunnel.hostname))
+    return yield* Effect.fail(new Error("Missing tunnel hostname"))
+  return { hostname: ready?.hostname ?? null, pending: pending?.hostname }
 })

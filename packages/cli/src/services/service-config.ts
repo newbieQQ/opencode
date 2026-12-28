@@ -3,7 +3,7 @@ import { OPENCODE_CHANNEL, OPENCODE_VERSION } from "../version"
 import { Hash } from "@opencode/util/hash"
 import { Service } from "@opencode/client/effect/service"
 import { OpenCode } from "@opencode/client/promise"
-import { Effect, FileSystem, Option, Result, Schedule, Schema } from "effect"
+import { Effect, Exit, FileSystem, Option, Result, Schedule, Schema } from "effect"
 import { randomBytes } from "crypto"
 import path from "path"
 import { selfCommand } from "../util/process"
@@ -289,11 +289,12 @@ export const get = Effect.fn("cli.service-config.get")(function* (key?: string, 
       const selected = RemoteTunnel.relay(config)
       const api = URL.parse(selected.api)?.origin
       if (!api || api === "null") throw new Error("Invalid OpenTunnel API")
-      // Only the public tunnel hostname, never the private route or identity.
-      const hostname = yield* RemoteTunnel.hostname(selected)
+      // Even if the SDK cannot read its profile, users must be able to turn remote access off.
+      const identity = yield* Effect.exit(RemoteTunnel.identity(selected))
+      const tunnel = Exit.isSuccess(identity) ? identity.value : { hostname: null, identityError: true }
       // An existing OPENTUNNEL_API can point to a server with no DSH management API.
       const external = config.relay === undefined && api !== RemoteTunnel.official ? true : undefined
-      return JSON.stringify({ api, enabled: config.remote !== undefined, hostname: hostname ?? null, external })
+      return JSON.stringify({ api, enabled: config.remote !== undefined, ...tunnel, external })
     }
     case "hostname": {
       return (yield* read()).hostname ?? ""
@@ -317,7 +318,7 @@ export const get = Effect.fn("cli.service-config.get")(function* (key?: string, 
 
 const selectRelay = Effect.fnUntraced(function* (relay?: string) {
   const existing = yield* read()
-  if (relay === undefined ? existing.relay === undefined : RemoteTunnel.relay(existing).api === relay) return
+  if (existing.relay === relay) return
   if (existing.remote) yield* Service.stop(yield* options())
   const { remote, relay: _relay, ...rest } = existing
   yield* write({ ...rest, ...(remote && { remoteAccepted: true }), relay })
