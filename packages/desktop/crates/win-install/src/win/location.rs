@@ -200,6 +200,12 @@ fn validate_location(
             root.display()
         ));
     }
+    if crate::myoc::stable(p) {
+        if !matches!(mode, InstallMode::Official { .. }) {
+            return Err("MYOC cannot replace another application. Use a separate portable folder.".into());
+        }
+        return crate::myoc::setup(p, root);
+    }
     match mode {
         InstallMode::SideBySide => Ok(()),
         InstallMode::Official { spec }

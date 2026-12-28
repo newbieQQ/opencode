@@ -10,7 +10,7 @@ default = ["runtime"]
 # Full Windows runtime install/uninstall, shortcuts, URL scheme registration, and Electron
 # migration. Disable (`default-features = false, features = ["resources"]`) in build scripts so
 # host `build.rs` compiles only `winresource` without `windows`, `windows-registry`, or `serde_json`.
-runtime = ["dep:windows", "dep:windows-registry", "rune-update/win-install", "rune-update/local-tx"]
+runtime = ["dep:windows", "dep:windows-registry", "dep:rune-sha", "dep:serde_json", "rune-update/win-install", "rune-update/local-tx"]
 # For build scripts: the exe's icon, version and manifest resources (`resources::embed`).
 resources = ["rune-update/win-resources"]
 
@@ -18,6 +18,8 @@ resources = ["rune-update/win-resources"]
 rune-update = { workspace = true, default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+rune-sha = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 windows = { version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
 windows-registry = { version = "0.6", optional = true }
 

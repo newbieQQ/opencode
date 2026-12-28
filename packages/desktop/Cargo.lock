@@ -4241,7 +4241,9 @@ dependencies = [
 name = "win-install"
 version = "0.0.1"
 dependencies = [
+ "rune-sha",
  "rune-update",
+ "serde_json",
  "windows",
  "windows-registry",
 ]

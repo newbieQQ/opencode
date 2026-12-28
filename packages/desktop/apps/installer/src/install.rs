@@ -146,6 +146,9 @@ pub fn run() -> i32 {
         }
         Err(e) => {
             args.log(&e);
+            if !args.silent && win_install::myoc::stable(&p) {
+                crate::pages::blocked(&p, &e);
+            }
             return 1;
         }
     };
@@ -219,7 +222,7 @@ pub fn install(p: &Product, location: &InstallLocation, desktop_shortcut: bool, 
     }
     let replaces_electron = location.atomic_receipt();
     let (preloaded, unpacked_app) = match prepared {
-        Prepared::Preloaded(stage) => (swap(root, Source::Preloaded(stage), replaces_electron, log)?, None),
+        Prepared::Preloaded(stage) => (swap(p, location, Source::Preloaded(stage), log)?, None),
         Prepared::Unpacked(app) => (false, Some(app)),
         Prepared::Fallback => (false, None),
     };
@@ -228,7 +231,7 @@ pub fn install(p: &Product, location: &InstallLocation, desktop_shortcut: bool, 
     } else {
         let result = unpacked_app
             .unwrap_or_else(|| unpack(&staging))
-            .and_then(|app| swap(root, Source::Unpacked(&app), replaces_electron, log));
+            .and_then(|app| swap(p, location, Source::Unpacked(&app), log));
         win_install::remove_dir(&staging);
         result?;
     }
@@ -354,7 +357,12 @@ enum Source<'a> {
 
 /// Put the bundle in place on the same volume. `false` means a cache donor couldn't move;
 /// the old install has been restored and it is safe to retry from the embedded archive.
-fn swap(root: &Path, mut source: Source<'_>, replaces_electron: bool, log: &dyn Fn(&str)) -> Result<bool, String> {
+fn swap(p: &Product, location: &InstallLocation, mut source: Source<'_>, log: &dyn Fn(&str)) -> Result<bool, String> {
+    let root = location.root();
+    let replaces_electron = location.atomic_receipt();
+    if win_install::myoc::stable(p) {
+        location.revalidate(p)?;
+    }
     // Keep the installed version available during the final inspection. Only the two renames
     // need the install path to change; the source files stay pinned until the second rename.
     if let Source::Preloaded(stage) = &source && let Err(e) = stage.check_pins() {

@@ -5,6 +5,8 @@
 
 mod product;
 #[cfg(all(target_os = "windows", feature = "runtime"))]
+pub mod myoc;
+#[cfg(all(target_os = "windows", feature = "runtime"))]
 mod win;
 
 pub use product::{
