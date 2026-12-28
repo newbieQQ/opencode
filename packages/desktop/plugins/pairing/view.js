@@ -15,7 +15,7 @@ const ALERT = Object.freeze({
 function pairRow(v, disabled, ctrl) {
     const I18n = ctrl.I18n;
     return ui.settingsRow(
-        { id: "pairing", title: I18n.T("pair.title"), description: I18n.T("pair.description") },
+        { key: "pairing-device", id: "pairing", title: I18n.T("pair.title"), description: I18n.T("pair.description") },
         ui.button({
             key: "settings-pair-device",
             text: I18n.T("pair.open"),
@@ -47,11 +47,40 @@ function render(v, ctrl) {
         s = starting;
     }
     const view = machine.page(s);
-    const rows = [pairRow(v, view.pairDisabled, ctrl)];
+    const rows = [];
+    const relay = s.relay;
+    const switching = s.selection.status === "switching";
+    const locked = switching || s.restarting || s.remote.status === "changing" || s.remote.status === "loading";
+    const description = !relay ? I18n.T(view.remoteError ? "remote.error" : "relay.loading")
+        : relay.external ? `${I18n.T("relay.external")} · ${relay.api}` : relay.managed ? relay.api : I18n.T("relay.direct");
+    rows.push(ui.settingsRow({ key: "relay-method", id: "settings-relay", title: I18n.T("relay.title"), description },
+        !relay ? ui.spacer() : ui.tabs({
+            key: "relay-options", variant: "pill",
+            size: ctrl.Layout.Narrow() ? "small" : "normal",
+            items: [
+                { id: "official", label: I18n.T("relay.official"), disabled: locked },
+                { id: "hosted", label: I18n.T("relay.hosted"), disabled: locked },
+            ],
+            value: relay.api !== ctrl.official ? "hosted" : "official",
+            onChange: (event) => {
+                if (locked || !relay) return;
+                if (event.value === "official") ctrl.select(ctrl.official);
+                if (event.value === "hosted") ctrl.manage();
+            },
+        })
+    ));
+    if (relay && relay.api !== ctrl.official) {
+        rows.push(ui.settingsRow({ key: "relay-account", id: "settings-relay-account", title: "DSH Remote" }, ui.button({
+            key: "relay-manage", text: I18n.T("relay.manage"), variant: "neutral", disabled: locked,
+            onPress: ctrl.manage,
+        })));
+    }
+    rows.push(pairRow(v, view.pairDisabled, ctrl));
     if (view.mainActive) {
         rows.push(
             ui.settingsRow(
                 {
+                    key: "pairing-access",
                     id: "settings-remote-access",
                     title: I18n.T("remote.title"),
                     description: I18n.T("remote.description"),
@@ -70,6 +99,7 @@ function render(v, ctrl) {
         rows.push(
             ui.settingsRow(
                 {
+                    key: "pairing-screen",
                     id: "settings-keep-screen-active",
                     title: I18n.T("screenActive.title"),
                     description: I18n.T("screenActive.description"),
@@ -87,8 +117,12 @@ function render(v, ctrl) {
         );
     }
     const section = [ui.settingsList({ key: "pairing-list" }, rows)];
-    if (view.remoteError) {
-        section.push(ui.text(I18n.T("remote.error"), ALERT));
+    if (view.remoteError || s.selection.status === "failed" || relay?.identityError) {
+        section.push(ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
+            ui.text(s.remote.error || I18n.T(relay?.identityError ? "relay.identity" : "remote.error"), ALERT),
+            ui.button({ key: "relay-retry", text: I18n.T("retry"), variant: "ghost", size: "small",
+                onPress: () => ctrl.dispatch({ type: "remote.retry" }) }),
+        ]));
     }
     if (view.screenError) {
         section.push(

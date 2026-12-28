@@ -8,8 +8,15 @@
   "common.cancel": "Cancelar",
   "copy.error": "Não foi possível copiar os dados de pareamento. Tente novamente.",
   "copyLink": "Copiar link",
-  "description": "Conecte outro dispositivo ao servidor do OpenCode desta máquina.",
-  "dialog.description": "Escaneie o código com o app do OpenCode em outro dispositivo ou copie o link.",
+  "description": "Escolha como outros dispositivos se conectam ao MYOC neste computador.",
+  "dialog.description": "Escaneie o código com o app do MYOC em outro dispositivo ou copie o link.",
+  "relay.title": "Método de conexão",
+  "relay.official": "Oficial",
+  "relay.hosted": "Servidor próprio",
+  "relay.direct": "OpenTunnel oficial. Não requer conta DSH.",
+  "relay.manage": "Conta e túneis",
+  "relay.consent": "O pareamento permite que dispositivos pareados acessem o MYOC neste computador pela internet.",
+  "relay.enable": "Ativar e parear",
   "edit": "Editar",
   "error": "Não foi possível atualizar os dados de pareamento. Tente novamente.",
   "expires": "Expira em {{time}}",
@@ -19,7 +26,7 @@
   "pair.unavailable": "O pareamento está indisponível no momento.",
   "qr": "Código QR de pareamento",
   "refresh": "Atualizar",
-  "remote.description": "Dispositivos pareados acessam o servidor do OpenCode deste computador pela internet. Desativar esta opção desconecta todos eles até que sejam pareados novamente.",
+  "remote.description": "Dispositivos pareados acessam o servidor do MYOC deste computador pela internet. Desativar esta opção desconecta todos eles até que sejam pareados novamente.",
   "remote.error": "Não foi possível atualizar o acesso remoto. Tente novamente.",
   "remote.title": "Acesso remoto",
   "retry": "Tentar novamente",
@@ -29,5 +36,5 @@
   "setup.description": "Isso pode levar um minuto.",
   "setup.error": "Não foi possível configurar o acesso remoto.",
   "setup.title": "Configurando acesso remoto…",
-  "title": "Pareamento"
+  "title": "Conexões remotas"
 }

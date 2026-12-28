@@ -7,11 +7,11 @@
 const machine = {};
 
 // Seconds.
-machine.REMOTE_READ_TIMEOUT = 15;
+machine.REMOTE_READ_TIMEOUT = 25;
 // How many times a failed read of either setting is tried again.
 machine.REMOTE_READ_RETRIES = 3;
 // Turning remote access on the first time creates the tunnel, which can take a minute.
-machine.REMOTE_CHANGE_TIMEOUT = 180;
+machine.REMOTE_CHANGE_TIMEOUT = 500;
 // The service attaches the tunnel after it starts: asked again this many times, a second apart,
 // as `opencode pair --remote` waits.
 machine.TUNNEL_RETRIES = 180;
@@ -37,7 +37,10 @@ machine.create = function (server, address) {
         restartingEnabling: false,
         restartEpoch: 0,
         recheckRemote: false,
-        address: typeof address === "string" && address.length > 0 ? address : null,
+        relay: null,
+        selection: { status: "idle" },
+        custom: address || null,
+        address: null,
         remote: { status: "pending" },
         screen: { status: "pending" },
         dialog: { status: "closed" },
@@ -126,6 +129,7 @@ function startWait(s, out, address, delayed, staleRetries) {
 // Turns remote access on or off; the caller checked that no read or change is in flight.
 function change(s, out, enabled, restart) {
     const r = s.remote;
+    if (!s.relay || s.selection.status === "switching" || (enabled && s.relay.identityError)) return out;
     let previous = null;
     if (r.status === "ready") {
         previous = r.enabled;
@@ -136,12 +140,15 @@ function change(s, out, enabled, restart) {
     }
     const attempt = nextAttempt(s);
     s.recheckRemote = false;
-    s.remote = { status: "changing", attempt, enabled, restart, previous };
+    s.remote = { status: "changing", attempt, enabled, restart, previous,
+        phase: s.dialog.status === "closed" ? "switch" : "pairing" };
     out.push({
         type: "set-remote",
         attempt,
         enabled,
         restart,
+        relay: s.relay,
+        pairing: s.dialog.status !== "closed",
         timeout: machine.REMOTE_CHANGE_TIMEOUT,
     });
     return out;
@@ -161,11 +168,14 @@ function setUp(s, out) {
         return toDialog(s, out, { status: "unavailable" });
     } else if (r.status === "failed") {
         return toDialog(s, out, { status: "failed", tunnelFailed: false });
+    } else if (r.status === "ready" && s.relay?.identityError) {
+        return toDialog(s, out, { status: "blocked", message: "relay.identity" });
     } else if (r.status === "ready" && r.enabled) {
         return startTunnel(s, out, false, 0);
     } else if (r.status === "ready") {
-        return toDialog(s, change(s, out, true, false), { status: "turning-on" });
+        return toDialog(s, out, { status: "confirm" });
     }
+    if (s.dialog.status === "opening") return out;
     return r.status === "changing" ? waitForChange(s, out) : toDialog(s, out, { status: "turning-on" });
 }
 
@@ -174,7 +184,7 @@ function setUp(s, out) {
 function settle(s, out) {
     const d = s.dialog;
     const r = s.remote;
-    if (d.status === "closed") {
+    if (d.status === "closed" || d.status === "blocked" || d.status === "confirm") {
         return out;
     }
     // Codes and the tunnel address come from the local server.
@@ -183,9 +193,11 @@ function settle(s, out) {
     }
     // Changing remote access restarts the local background service and drops its in-memory
     // pairing codes, so never show or mint a code while a change is in flight.
+    if (s.selection.status === "switching") return toDialog(s, out, { status: "blocked", message: "relay.changed" });
     if (isServiceChanging(s)) {
         return waitForChange(s, out);
     }
+    if (r.status === "loading" && (d.status === "opening" || d.status === "turning-on")) return out;
     if (
         d.status === "tunnel" ||
         d.status === "waiting" ||
@@ -227,6 +239,9 @@ function invalidateDialog(s, out, delayed, staleRetries, nextPid) {
     const d = s.dialog;
     if (
         d.status === "closed" ||
+        d.status === "blocked" ||
+        d.status === "confirm" ||
+        d.status === "opening" ||
         d.status === "unavailable" ||
         d.status === "turning-on" ||
         d.status === "restarting" ||
@@ -348,10 +363,52 @@ function read(s, which, failures, out, recheck) {
     return out;
 }
 
+function customAddress(s) {
+    return s.relay && !s.relay.managed && s.custom?.api === s.relay.api ? s.custom.url : null;
+}
+
 machine.step = function (s, e) {
     const t = e.type;
     const d = s.dialog;
-    if (t === "main.changed") {
+    if (t === "relay.loaded") {
+        const changed = s.relay && (s.relay.api !== e.relay.api || s.relay.external !== e.relay.external);
+        const out = [];
+        s.relay = e.relay;
+        // Bind a legacy manual address only after the first successful read. No code may
+        // be issued to it while the selected service is still unknown or changing.
+        if (s.custom && !s.custom.api) {
+            s.custom = { url: s.custom.url, api: e.relay.api };
+            out.push({ type: "store-address", address: s.custom });
+        }
+        s.address = customAddress(s);
+        if (changed && d.status !== "closed") return toDialog(s, out, { status: "blocked", message: "relay.changed" });
+        return out;
+    } else if (t === "relay.select") {
+        if (!s.relay || (s.relay.api === e.api && !s.relay.external) || s.selection.status === "switching" || isServiceChanging(s)) return [];
+        const attempt = nextAttempt(s);
+        s.selection = { status: "switching", attempt };
+        const out = d.status === "closed" ? [] : toDialog(s, [], { status: "blocked", message: "relay.changed" });
+        out.push({ type: "set-relay", attempt, api: e.api, previous: s.relay });
+        return out;
+    } else if (t === "relay.selected") {
+        if (s.selection.attempt !== e.attempt) return [];
+        s.selection = { status: e.ok ? "idle" : "failed" };
+        const out = [{ type: "abort", attempt: e.attempt }];
+        if (!e.ok) return read(s, "remote", 0, out, true);
+        s.remote = { status: "ready", enabled: e.enabled };
+        return out;
+    } else if (t === "account.changed") {
+        const out = [];
+        if (s.remote.status === "changing" && s.remote.phase !== "committed") {
+            abortSetting(s.remote, out);
+            s.remote = { status: "ready", enabled: s.remote.previous === true };
+        }
+        if (d.status === "closed") return out;
+        return toDialog(s, out, { status: "blocked", message: "relay.check" });
+    } else if (t === "pair.blocked") {
+        if (e.attempt !== attemptOf(d)) return [];
+        return toDialog(s, [], { status: "blocked", message: e.message, error: e.error });
+    } else if (t === "main.changed") {
         // Both settings are read afresh from each app half that answers.
         const out = [];
         abortSetting(s.remote, out);
@@ -410,7 +467,7 @@ machine.step = function (s, e) {
             s.remote.status === "ready" &&
             !s.remote.enabled &&
             ((bumped && remote === false) || (remoteChanged && wasEnabled === true));
-        if (turnedOff && d.status !== "closed") {
+        if (turnedOff && d.status !== "closed" && d.status !== "blocked") {
             return toDialog(s, out, { status: "failed", tunnelFailed: false });
         }
         return bumped ? invalidateDialog(s, out, false, 0, null) : settle(s, out);
@@ -453,13 +510,23 @@ machine.step = function (s, e) {
             return settle(s, change(s, [], e.enabled, false));
         }
         return [];
+    } else if (t === "change.committed") {
+        if (s.remote.status === "changing" && s.remote.attempt === e.attempt) s.remote.phase = "committed";
+        return [];
     } else if (t === "change.done") {
         const r = s.remote;
         if (r.status !== "changing" || r.attempt !== e.attempt) {
             return [];
         }
-        s.remote = e.ok ? { status: "ready", enabled: r.enabled } : { status: "failed", previous: r.previous };
+        s.remote = e.ok ? { status: "ready", enabled: r.enabled } : { status: "failed", previous: r.previous, error: e.error };
+        if (e.error && d.status !== "closed") {
+            return toDialog(s, [{ type: "abort", attempt: e.attempt }], { status: "blocked", error: e.error });
+        }
         return settle(s, [{ type: "abort", attempt: e.attempt }]);
+    } else if (t === "remote.retry") {
+        if (isServiceChanging(s)) return [];
+        s.selection = { status: "idle" };
+        return read(s, "remote", 0, []);
     } else if (t === "screen.retry") {
         if (s.screen.status !== "failed") {
             return [];
@@ -492,18 +559,32 @@ machine.step = function (s, e) {
         if (d.status !== "closed") {
             return [];
         }
-        s.dialog = { status: "turning-on" };
+        s.dialog = { status: "opening" };
         const out = [{ type: "open-dialog" }];
         // Pairing through remote access tries it again after a failure; a chosen address never touches it.
-        if (s.remote.status === "failed" && s.address == null) {
-            change(s, out, true, false);
-        }
+        if (s.remote.status === "failed" || s.remote.status === "ready") read(s, "remote", 0, out);
         return settle(s, out);
+    } else if (t === "dialog.confirmed") {
+        if (d.status !== "confirm") return [];
+        s.dialog = { status: "turning-on" };
+        return settle(s, s.remote.status === "ready" && !s.remote.enabled ? change(s, [], true, false) : []);
     } else if (t === "dialog.closed") {
         s.recheckRemote = false;
-        return toDialog(s, [], { status: "closed" });
+        const out = [];
+        if (s.remote.status === "changing" && s.remote.phase === "pairing") {
+            abortSetting(s.remote, out);
+            s.remote = { status: "ready", enabled: s.remote.previous === true };
+        }
+        return toDialog(s, out, { status: "closed" });
+    } else if (t === "address.changed") {
+        s.custom = e.address;
+        const next = customAddress(s);
+        if (next === s.address) return [];
+        s.address = next;
+        if (d.status === "closed") return [];
+        return toDialog(s, [], { status: "blocked", message: "relay.changed" });
     } else if (t === "address.saved") {
-        if (d.status === "closed") {
+        if (d.status === "closed" || !s.relay || s.relay.managed) {
             return [];
         }
         const next = typeof e.address === "string" && e.address.length > 0 ? e.address : null;
@@ -513,22 +594,22 @@ machine.step = function (s, e) {
         }
         const out = [];
         abortDialog(s, out);
-        out.push({ type: "store-address", address: next });
+        s.custom = next ? { url: next, api: s.relay.api } : null;
+        out.push({ type: "store-address", address: s.custom });
         s.address = next;
         s.dialog = { status: "turning-on" };
         return settle(s, out);
     } else if (t === "retry") {
+        if (d.status === "blocked" || (d.status === "failed" && !d.tunnelFailed)) {
+            s.dialog = { status: "opening" };
+            return read(s, "remote", 0, []);
+        }
         if (d.status !== "failed") {
             return [];
         }
-        const tunnelFailed = d.tunnelFailed;
         s.dialog = { status: "turning-on" };
-        const out = [];
         // A tunnel that never connected comes back when the service starts it again.
-        if (s.remote.status === "ready" || s.remote.status === "failed") {
-            change(s, out, true, tunnelFailed);
-        }
-        return settle(s, out);
+        return settle(s, s.remote.status === "ready" && s.remote.enabled ? change(s, [], true, true) : []);
     } else if (t === "tunnel.found") {
         if (d.status !== "tunnel" || d.waiting || d.attempt !== e.attempt) {
             return [];
@@ -681,10 +762,10 @@ machine.page = function (s) {
     }
     return {
         mainActive,
-        pairDisabled: !mainActive || !s.server || (r.status === "changing" && !r.enabled),
+        pairDisabled: !mainActive || !s.server || isServiceChanging(s) || s.selection.status === "switching",
         // A change shows its target; a failed one shows the setting it left.
         remoteChecked: checked(r),
-        remoteDisabled: r.status !== "ready" && r.status !== "failed",
+        remoteDisabled: !s.relay || (s.relay.identityError && !checked(r)) || s.restarting || s.selection.status === "switching" || (r.status !== "ready" && r.status !== "failed"),
         remoteError: r.status === "failed",
         screenChecked: checked(c),
         // A failed read or change keeps the switch enabled, so flipping it tries again.

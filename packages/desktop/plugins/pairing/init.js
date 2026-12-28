@@ -22,6 +22,8 @@ module.exports = plugin.defineWindow((ctx) => {
     const Store = ctx.GetService("Store");
     const Qr = ctx.GetService("Qr");
     const Contracts = ctx.GetService("Contracts");
+    const Commands = ctx.GetService("Commands");
+    const Toast = ctx.GetService("Toast");
     const live = Contracts.Use("pairing");
     const rev = ctx.CreateSignal();
     // Persists the custom HTTPS pairing address across sessions (`index.ts:8-9`, `opencode#67733`).
@@ -39,6 +41,10 @@ module.exports = plugin.defineWindow((ctx) => {
                 Servers,
                 System,
                 Qr,
+                Layout,
+                Contracts,
+                Commands,
+                Toast,
                 live,
                 rev,
                 addressStore,
@@ -63,7 +69,7 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     function version() {
-        return `${live.Generation()}|${rev.Version()}|${addressEditor.Version()}`;
+        return `${live.Generation()}|${rev.Version()}|${addressEditor.Version()}|${Layout.Narrow()}`;
     }
 
     ctx.AddSettingsPage({
@@ -72,7 +78,8 @@ module.exports = plugin.defineWindow((ctx) => {
         title: I18n.T("title"),
         description: I18n.T("description"),
         entries: [
-            { id: "pairing", title: I18n.T("title"), keywords: "pair device qr phone remote" },
+            { id: "pairing", title: I18n.T("title"), keywords: "pair device qr phone remote 配对 远程连接" },
+            { id: "settings-relay", title: I18n.T("relay.title"), keywords: "DSH self-hosted OpenTunnel 自建服务器 防蹭" },
             {
                 id: "settings-remote-access",
                 title: I18n.T("remote.title"),
@@ -92,16 +99,34 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddDialog({
         id: "pair",
         title: I18n.T("pair.title"),
-        size: "normal",
+        size: "large",
         render: (v) => v.Memo("dialog", version(), () => (controller !== null ? controller.renderDialog(v) : null)),
         onDismiss: () => {
             getController().onDismiss();
         },
     });
 
+    function quick() {
+        getController().dispatch({ type: "dialog.opened" });
+    }
+
+    ctx.AddTitlebarItem({
+        id: "remote",
+        alwaysInTitlebar: true,
+        show: () => ({ label: I18n.T("title"), title: I18n.T("title"), icon: "pair" }),
+        run: quick,
+    });
+    ctx.AddCommand({ id: "quick", title: I18n.T("pair.title"), hidden: true, run: quick });
+    ctx.AddCommand({
+        id: "select", title: I18n.T("relay.title"), hidden: true,
+        run: (api) => {
+            if (api) getController().select(api);
+        },
+    });
     ctx.AddCommand({
         id: "open",
         title: I18n.T("command.title"),
+        keywords: "pair remote DSH OpenTunnel 二维码 配对 自建服务器",
         group: I18n.T("command.category.server"),
         slash: { name: "pair" },
         run: () => {

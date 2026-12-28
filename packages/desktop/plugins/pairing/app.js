@@ -34,10 +34,11 @@ module.exports = plugin.defineApp((ctx) => {
 
     function publish() {
         const active = state ? state.active : null;
-        const restarting = active != null && (active.step === "setting" || active.step === "starting");
+        const restarting = active != null && active.step !== "reading";
         provided = Contracts.Provide("pairing", {
             screenActive: lock != null,
-            remote: state && typeof state.remote === "boolean" ? state.remote : null,
+            relay: state?.relay ?? null,
+            remote: state?.relay?.enabled ?? null,
             restarting,
             enabling: restarting && active.request.enabled === true,
             restartEpoch: state ? state.restartEpoch ?? 0 : 0,
@@ -143,12 +144,16 @@ module.exports = plugin.defineApp((ctx) => {
         const call = calls;
         if (kind === "remote") {
             dispatch({ type: "requested", call, request: { kind: "get-remote" } });
+        } else if (kind === "setRelay") {
+            dispatch({ type: "requested", call, request: { kind: "set-relay", api: payload.api, previous: payload.previous } });
         } else if (kind === "setRemote") {
             dispatch({
                 type: "requested",
                 call,
                 request: {
                     kind: "set-remote",
+                    api: payload.relay.api,
+                    previous: payload.relay,
                     enabled: payload.enabled === true,
                     restart: payload.restart === true,
                 },

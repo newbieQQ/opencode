@@ -1,9 +1,9 @@
 #:schema ../plugin.schema.json
 id = "pairing"
-name = "Pairing"
+name = "Remote connections"
 version = "0.2.0"
-contract = "1.0"
-description = "Settings > Pairing: pair another device with a QR code, remote access through the background service, and keep the screen active"
+contract = "1.22"
+description = "Choose a remote server, pair a device with a QR code and keep the screen active."
 entry = "init.js"
 app = "app.js"
 

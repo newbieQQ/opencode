@@ -19,17 +19,18 @@ function getDialog() {
     return _dialog || (_dialog = require("./dialog.js"));
 }
 
-// The origin of the HTTPS address among the server's URLs: it listens over plain HTTP, so that
-// one is its remote access tunnel.
-function remoteAddress(urls) {
-    if (!Array.isArray(urls)) {
+const OFFICIAL = "https://opentunnel.xyz";
+
+// The local service publishes one private route label under its active SDK identity.
+function remoteAddress(urls, relay) {
+    if (!Array.isArray(urls) || !relay?.hostname) {
         return null;
     }
     for (const url of urls) {
         if (typeof url === "string") {
-            const m = url.match(/^https:\/\/([^/?#]+)/);
-            if (m) {
-                return `https://${m[1]}`;
+            const m = url.match(/^https:\/\/([a-z0-9-]+)\.([a-z0-9.-]+)\/?$/i);
+            if (m && m[2].toLowerCase() === relay.hostname.toLowerCase()) {
+                return `https://${m[1]}.${m[2]}`;
             }
         }
     }
@@ -45,6 +46,8 @@ function create(deps) {
     const {
         I18n,
         Dialog,
+        Commands,
+        Toast,
         Server,
         Servers,
         System,
@@ -58,8 +61,12 @@ function create(deps) {
 
     function savedAddress() {
         const v = addressStore.Get();
-        return v && typeof v.url === "string" && v.url.length > 0 ? v.url : null;
+        return v && typeof v.url === "string" && v.url.length > 0 ? v : null;
     }
+
+    const addressChanged = addressStore.Changed.Connect(() => {
+        if (state) dispatch({ type: "address.changed", address: savedAddress() });
+    });
 
     function api() {
         if (live.State() !== "active") {
@@ -70,6 +77,13 @@ function create(deps) {
 
     // The page's state, made when the page first draws, as Desktop's page mounts.
     let state = null;
+    let hosted = null;
+    function provider() {
+        if (!hosted) hosted = require("./hosted.js").create(deps, () => {
+            if (state.relay?.managed) dispatch({ type: "account.changed" });
+        });
+        return hosted;
+    }
     let copyState = null;
 
     function getCopyState() {
@@ -139,6 +153,10 @@ function create(deps) {
         const enabling = a.enabling === true;
         const epoch = typeof a.restartEpoch === "number" ? a.restartEpoch : 0;
         const remote = typeof a.remote === "boolean" ? a.remote : null;
+        const relay = a.relay;
+        if (relay && ["api", "external", "enabled", "hostname", "pending", "identityError"].some((k) => state.relay?.[k] !== relay[k])) {
+            dispatch({ type: "relay.loaded", relay: { ...relay, managed: relay.api !== OFFICIAL && !relay.external } });
+        }
         if (
             state.restarting === restarting &&
             state.restartingEnabling === enabling &&
@@ -287,7 +305,7 @@ function create(deps) {
                     return;
                 }
                 const pid = serverPid(info);
-                const tunnel = remoteAddress(info.urls);
+                const tunnel = remoteAddress(info.urls, state.relay);
                 if (
                     (expectedPid != null && pid != null && pid !== expectedPid) ||
                     (expectedTunnel != null && tunnel !== expectedTunnel)
@@ -312,7 +330,7 @@ function create(deps) {
     }
 
     function needsWatch(status) {
-        return status !== "closed" && status !== "failed" && status !== "code-error" && status !== "unavailable";
+        return !["closed", "blocked", "confirm", "failed", "code-error", "unavailable"].includes(status);
     }
 
     function ensureWatch() {
@@ -359,6 +377,7 @@ function create(deps) {
         const t = effect.type;
         const attempt = effect.attempt;
         if (t === "abort") {
+            hosted?.release(attempt);
             cancel(timers[attempt]);
             delete timers[attempt];
             delete calls[attempt];
@@ -366,7 +385,7 @@ function create(deps) {
             dialogSeenOpen = false;
             Dialog.Open("pair");
         } else if (t === "store-address") {
-            addressStore.Set({ url: effect.address ?? null });
+            addressStore.Set(effect.address ?? { url: null });
         } else if (t === "wait") {
             const kind = effect.kind;
             if (kind === "tunnel" || kind === "server") {
@@ -386,20 +405,37 @@ function create(deps) {
             ask(attempt, "remote", null, (r) => ({
                 type: "read.done",
                 attempt,
-                enabled: r.error ? null : r.value === true,
+                enabled: r.error ? null : r.value.enabled,
+            }));
+        } else if (t === "set-relay") {
+            timer(attempt, 170, { type: "relay.selected", attempt, ok: false });
+            ask(attempt, "setRelay", { api: effect.api, previous: effect.previous }, (r) => ({
+                type: "relay.selected", attempt, ok: !r.error, enabled: r.value?.enabled,
             }));
         } else if (t === "set-remote") {
             timer(attempt, effect.timeout, { type: "change.done", attempt, ok: false });
-            ask(
-                attempt,
-                "setRemote",
-                { enabled: effect.enabled, restart: effect.restart },
-                (r) => ({
-                    type: "change.done",
-                    attempt,
-                    ok: r.error == null,
-                })
-            );
+            task.spawn(async () => {
+                if (effect.enabled && effect.pairing) {
+                    const [info, noServer] = await serverInfo(5);
+                    if (!timers[attempt] || closeIfDismissedAfterOpen()) return;
+                    if (noServer || !info) {
+                        dispatch({ type: "change.done", attempt, ok: false });
+                        return;
+                    }
+                }
+                if (effect.enabled && effect.relay.managed) {
+                    const error = await provider().check(attempt, effect.relay, true);
+                    if (!timers[attempt] || (effect.pairing && closeIfDismissedAfterOpen())) return;
+                    if (error) {
+                        dispatch({ type: "change.done", attempt, ok: false, error });
+                        return;
+                    }
+                }
+                if (!timers[attempt]) return;
+                dispatch({ type: "change.committed", attempt });
+                ask(attempt, "setRemote", { relay: effect.relay, enabled: effect.enabled, restart: effect.restart },
+                    (r) => ({ type: "change.done", attempt, ok: r.error == null }));
+            });
         } else if (t === "read-screen") {
             const a = api();
             dispatch({
@@ -422,9 +458,11 @@ function create(deps) {
                 if (!timers[attempt] || closeIfDismissedAfterOpen()) {
                     return;
                 }
-                const tunnel = info ? remoteAddress(info.urls) : null;
+                const tunnel = info ? remoteAddress(info.urls, state.relay) : null;
                 if (noServer) {
                     dispatch({ type: "server.changed", available: false });
+                } else if (!tunnel && info?.urls?.some((url) => typeof url === "string" && url.startsWith("https://"))) {
+                    dispatch({ type: "pair.blocked", attempt, message: "relay.mismatch" });
                 } else {
                     dispatch(
                         tunnel
@@ -452,11 +490,19 @@ function create(deps) {
                 }
             });
         } else if (t === "fetch-code") {
-            timer(attempt, effect.timeout, { type: "code.failed", attempt });
+            timer(attempt, effect.timeout + (state.relay?.managed ? 35 : 0), { type: "code.failed", attempt });
             const expectedPid = effect.pid ?? null;
             const expectedTunnel = effect.tunnel ? effect.address : null;
             const probeTimeout = Math.min(effect.timeout, 5);
             task.spawn(async () => {
+                if (expectedTunnel && state.relay?.managed) {
+                    const error = await provider().check(attempt, state.relay, false);
+                    if (!timers[attempt] || closeIfDismissedAfterOpen()) return;
+                    if (error) {
+                        dispatch({ type: "pair.blocked", attempt, error });
+                        return;
+                    }
+                }
                 let pidBefore = expectedPid;
                 if (pidBefore == null) {
                     const [infoBefore, noServerBefore] = await serverInfo(probeTimeout);
@@ -501,7 +547,7 @@ function create(deps) {
                     return;
                 }
                 const pidAfter = serverPid(infoAfter);
-                const tunnelAfter = infoAfter ? remoteAddress(infoAfter.urls) : null;
+                const tunnelAfter = infoAfter ? remoteAddress(infoAfter.urls, state.relay) : null;
                 if (
                     !infoAfter ||
                     (pidBefore != null && pidAfter != null && pidBefore !== pidAfter) ||
@@ -583,6 +629,10 @@ function create(deps) {
         if (needsWatch(status)) {
             ensureWatch();
         } else {
+            if (hosted && state.remote.status !== "changing") {
+                hosted.dispose();
+                hosted = null;
+            }
             if (status === "closed") {
                 dialogSeenOpen = false;
             }
@@ -662,9 +712,36 @@ function create(deps) {
         Qr,
         live,
         rev,
+        Layout: deps.Layout,
         addressEditor,
         ui: uiState,
         api,
+        official: OFFICIAL,
+        manage() {
+            if (!Commands.Run("dsh-remote-manager.manage", state.relay?.managed ? state.relay.api : "")) {
+                Toast.Error(I18n.T("relay.server"), I18n.T("relay.unavailable"));
+                return;
+            }
+            if (state.dialog.status !== "closed") {
+                Dialog.Close();
+                ctrl.onDismiss();
+            }
+        },
+        async select(api) {
+            ensure();
+            const previous = state.relay;
+            if (!previous || (previous.api === api && !previous.external)) return;
+            if (previous.enabled && !(await Dialog.ConfirmAsync({
+                title: I18n.T("relay.switch"), body: I18n.T("relay.warning", { api }),
+                confirmLabel: I18n.T("relay.confirm"), cancelLabel: I18n.T("common.cancel"), destructive: true,
+            }))) return;
+            if (state.relay === previous) dispatch({ type: "relay.select", api });
+        },
+        settings() {
+            Dialog.Close();
+            ctrl.onDismiss();
+            deps.Layout.OpenSettings("pairing");
+        },
         getState() {
             return state;
         },
@@ -710,6 +787,9 @@ function create(deps) {
             return getDialog().render(v, ctrl);
         },
         dispose() {
+            addressChanged.Disconnect();
+            for (const timer of Object.values(timers)) cancel(timer);
+            hosted?.dispose();
             checkGen += 1;
             stopWatch();
             tickerGen += 1;

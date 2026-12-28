@@ -12,7 +12,7 @@ use crate::palette::Pal;
 use crate::plugin_host::services::map;
 use crate::plugin_host::ui::surfaces::stamp_surface_deps;
 use crate::plugin_host::ui::{dep_stamps, titlebar_pill};
-use crate::plugin_host::{DSH_REMOTE, Half, LiveVm, Overlay, Plugin, SurfaceScope, Tier, commands, cx, dormant, requests, runtime::engine, scope_epoch};
+use crate::plugin_host::{Half, LiveVm, Overlay, Plugin, SurfaceScope, Tier, commands, cx, dormant, requests, runtime::engine, scope_epoch};
 
 /// Hashes every listed plugin's adopted VM and `$items` keys into `plugins.$vms`; when that moves,
 /// drops `$answers` entries whose VM or key went away. Evaluates to whether any plugin has `$items`.
@@ -89,19 +89,20 @@ pub(crate) fn composer_pill_fresh(
         && entry.version == view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), dir_h, &entry.deps)
 }
 
-// A dormant DSH item has a fixed appearance. Only pressing it needs the plugin's VMs.
+// The remote connection shortcut needs no VM until it is pressed.
 fn dormant_titlebar(app: &App, p: &Pal, pl: &Plugin, vertical: bool, out: &mut Vec<El>) {
     let c = pl.half.contribs.borrow();
     let Some(item) = c.titlebar_items.first() else { return };
-    if pl.tier == Tier::Bundled && pl.manifest.id == DSH_REMOTE {
+    if pl.tier == Tier::Bundled && pl.manifest.id == "pairing" {
         if vertical { return; }
+        let title = c.settings_pages.first().map(|page| page.spec.title.clone());
         let pill = titlebar_pill::Pill {
-            key: item.key, label: "DSH".into(), title: Some(pl.manifest.name.clone()),
-            icon: crate::plugin_host::icons::resolve(DSH_REMOTE, DSH_REMOTE),
+            key: item.key, label: title.clone().unwrap_or_else(|| pl.manifest.name.clone()), title,
+            icon: crate::plugin_host::icons::resolve("pairing", "pair"),
             busy: false, working: false, pressed: false, popover_backed: false, popover_open: false,
         };
         out.push(titlebar_pill::view(app, p, false, pill, Some(|s: &mut App, tx: &mut Tx| {
-            commands::run_command(s, "dsh-remote-manager.open", tx);
+            commands::run_command(s, "pairing.quick", tx);
         })));
         return;
     }
@@ -222,11 +223,11 @@ pub(in crate::plugin_host) fn live_titlebar_pills_impl(app: &App, p: &Pal, verti
     }
 }
 
-/// The bundled DSH item reserves the same space while asleep and while running.
+/// The pairing shortcut reserves the same space while asleep and while running.
 pub fn has_persistent_titlebar_items(app: &App) -> bool {
     let plugins = rune::Tracked::untracked(&app.plugins);
     plugins.listed().any(|(_, p)| {
-        if !(p.running() || (p.tier == Tier::Bundled && p.manifest.id == DSH_REMOTE)) { return false; }
+        if !(p.running() || (p.tier == Tier::Bundled && p.manifest.id == "pairing")) { return false; }
         let c = p.half.contribs.borrow();
         c.slots.iter().any(|s| s.spec.at == opencode_plugin_spec::SlotName::TitlebarEnd)
             || c.titlebar_items.iter().any(|t| t.spec.always_in_titlebar == Some(true))

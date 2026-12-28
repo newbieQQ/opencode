@@ -89,23 +89,6 @@ function countdown(seconds) {
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-// The code's frame, which also holds the setup's progress and its failure, so the dialog keeps
-// its size: the content width, square.
-function frame(props, children) {
-    const p = {
-        key: "pairing-qr-frame",
-        w: "full",
-        h: 368,
-        radius: 6,
-        fill: "surface-1",
-        pad: 24,
-        gap: 8,
-        center: true,
-        ...props,
-    };
-    return ui.col(p, children);
-}
-
 function render(v, ctrl) {
     const s = ctrl.getState();
     if (!s) {
@@ -114,6 +97,14 @@ function render(v, ctrl) {
     const { I18n, Dialog, System, Qr, rev, addressEditor } = ctrl;
     const uiState = ctrl.ui;
     const machine = ctrl.getMachine();
+    const narrow = ctrl.Layout.Narrow();
+    const size = narrow ? 200 : 320;
+    function frame(props, children) {
+        return ui.col({
+            key: "pairing-qr-frame", w: "full", h: size + (narrow ? 24 : 48), radius: 6,
+            fill: "surface-1", pad: narrow ? 12 : 24, gap: 8, center: true, ...props,
+        }, children);
+    }
 
     function close() {
         uiState.editing = false;
@@ -152,7 +143,7 @@ function render(v, ctrl) {
     if (d.status !== "closed") {
         ctrl.markDialogSeenOpen();
     }
-    const loading = d.status === "code" || d.status === "waiting" || d.status === "restarting";
+    const loading = d.status === "code" || d.status === "waiting" || d.status === "restarting" || d.status === "opening";
     const setup = d.status === "turning-on" || d.status === "tunnel";
     const kind = loading ? "loading" : setup ? "setup" : d.status;
     // Another phase of the dialog, such as Try again setting up remote access, leaves the editor.
@@ -226,7 +217,22 @@ function render(v, ctrl) {
         );
         return ui.col({ key: "pairing-address-editor", w: "full", gap: 8 }, items);
     }
-    const body = [];
+    function addressOption() {
+        if (!s.relay || s.relay.managed) return [];
+        return [ui.button({
+            key: "pairing-use-address", text: I18n.T("address.use"), variant: "ghost",
+            disabled: uiState.editing, onPress: openEditor,
+        })];
+    }
+    const source = s.address ? `${I18n.T("relay.address")} · ${s.address}` : !s.relay ? I18n.T("relay.loading")
+        : s.relay.api === ctrl.official ? I18n.T("relay.official") : `${I18n.T("relay.hosted")} · ${s.relay.api}`;
+    const actions = [ui.text(source, { size: 13, weight: "medium", color: "text-chrome", grow: 1, minW: 0, truncate: true })];
+    if (s.relay?.managed) actions.push(ui.button({
+        key: "pairing-manage", text: I18n.T("relay.manage"), size: "small", variant: "ghost", onPress: ctrl.manage,
+    }));
+    actions.push(ui.iconButton({ key: "pairing-settings", icon: "settings-gear", label: I18n.T("title"),
+        help: I18n.T("title"), size: "small", variant: "ghost", onPress: ctrl.settings }));
+    const body = [ui.row({ key: "pairing-source", w: "full", gap: 8, align: "center" }, actions)];
     const url = d.status === "ready" ? d.url : null;
     const copyView = ctrl.copyView(url);
     if (d.status === "ready") {
@@ -236,8 +242,8 @@ function render(v, ctrl) {
         const qr = Qr.Encode(JSON.stringify({ code: d.code, urls: [d.address] }));
         body.push(
             frame({ fill: "bg-base", role: "img", label: I18n.T("qr") }, [
-                ui.box({ w: 320, h: 320, fill: ui.hex("#ffffff") }, [
-                    ui.icon(qr.icon, { size: 320, color: ui.hex("#000000") }),
+                ui.box({ w: size, h: size, fill: ui.hex("#ffffff") }, [
+                    ui.icon(qr.icon, { size, color: ui.hex("#000000") }),
                 ]),
             ])
         );
@@ -258,12 +264,12 @@ function render(v, ctrl) {
                     }),
                     ui.spacer(),
                     ui.row({ gap: 8, align: "center" }, [
-                        ui.button({
+                        ...s.relay?.managed ? [] : [ui.button({
                             key: "pairing-edit-address",
                             text: I18n.T("edit"),
                             variant: "ghost",
                             onPress: openEditor,
-                        }),
+                        })],
                         refreshBtn(d.refreshing != null),
                         ui.button({
                             key: "pairing-copy-link",
@@ -279,11 +285,27 @@ function render(v, ctrl) {
                 ])
             );
         }
+    } else if (d.status === "confirm") {
+        body.push(frame({ gap: 12 }, [
+            ui.icon("pair", { key: "pairing-icon", size: 28, color: "icon-weak" }),
+            ui.text(I18n.T("relay.consent"), {
+                key: "pairing-consent", size: 13, color: "text-chrome", wrap: true, textAlign: "center",
+            }),
+            ui.row({ key: "pairing-start", gap: 8, align: "center", wrap: true }, [
+                ...addressOption(),
+                ui.button({
+                    key: "pairing-enable", text: I18n.T("relay.enable"), variant: "primary",
+                    onPress: () => ctrl.dispatch({ type: "dialog.confirmed" }),
+                }),
+            ]),
+        ]));
+        if (uiState.editing) body.push(addressEditorView());
     } else if (loading || setup) {
-        const inner = [ui.loader({ size: 20 })];
+        const inner = [ui.loader({ key: "pairing-progress", size: 20 })];
         if (setup) {
             inner.push(
                 ui.text(I18n.T("setup.title"), {
+                    key: "pairing-setup-title",
                     size: 13,
                     weight: "medium",
                     lineHeight: 16,
@@ -294,6 +316,7 @@ function render(v, ctrl) {
             );
             inner.push(
                 ui.text(I18n.T("setup.description"), {
+                    key: "pairing-setup-description",
                     size: 12,
                     weight: "regular",
                     lineHeight: 16,
@@ -304,19 +327,13 @@ function render(v, ctrl) {
             );
         }
         body.push(frame({ role: "status" }, inner));
-    } else if (d.status === "failed") {
+    } else if (d.status === "failed" || d.status === "blocked") {
         body.push(
             frame({ gap: 12 }, [
-                ui.text(I18n.T("setup.error"), ALERT_CENTER),
+                ui.text(d.error || I18n.T(d.message || "setup.error"), ALERT_CENTER),
                 // Remote access failed, so an address that already reaches this computer is the other way to pair.
                 ui.row({ gap: 8, align: "center", wrap: true }, [
-                    ui.button({
-                        key: "pairing-use-address",
-                        text: I18n.T("address.use"),
-                        variant: "ghost",
-                        disabled: uiState.editing,
-                        onPress: openEditor,
-                    }),
+                    ...addressOption(),
                     ui.button({
                         key: "pairing-retry",
                         text: I18n.T("retry"),
@@ -348,7 +365,7 @@ function render(v, ctrl) {
     if (copyView.error) {
         body.push(ui.text(I18n.T("copy.error"), ALERT));
     }
-    return ui.col({ key: "pairing-dialog", w: "full" }, [
+    return ui.col({ key: "pairing-dialog", w: "full", h: "full" }, [
         ui.row({ key: "pairing-dialog-header", w: "full", pad: 16 }, [
             ui.col({ grow: 1, shrink: true, minW: 0, gap: 4 }, [
                 ui.text(I18n.T("pair.title"), {
@@ -384,7 +401,7 @@ function render(v, ctrl) {
                 [ui.icon("dialog-close", { size: 16, color: "icon-weak" })]
             ),
         ]),
-        ui.col({ key: "pairing-dialog-body", w: "full", gap: 16, px: 16, pb: 16 }, body),
+        ui.col({ key: "pairing-dialog-body", w: "full", grow: 1, minH: 0, scrollY: true, gap: 12, px: 16, pb: 16 }, body),
     ]);
 }
 

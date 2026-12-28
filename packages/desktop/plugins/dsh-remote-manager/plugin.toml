@@ -1,21 +1,14 @@
 #:schema ../plugin.schema.json
 id = "dsh-remote-manager"
-name = "DSH Remote 管理"
+name = "自建服务器 · DSH Remote"
 version = "1.0.0"
-description = "连接自建 DSH Remote 服务器，通过一次性二维码配对 MYOC，管理设备与 OpenTunnel 隧道。"
+description = "在远程连接中登录自建 DSH 服务器，管理设备、限时注册和 OpenTunnel 隧道。停用插件不会关闭已开启的远程访问。"
 contract = "1.22"
 os = ["windows", "macos", "linux"]
 entry = "init.js"
 app = "app.js"
-capabilities = ["network", "secrets", "server-write", "process"]
+capabilities = ["network", "secrets"]
 
 [[stores]]
 name = "config"
 scope = "global"
-
-[[settings_search]]
-id = "dsh-remote-settings"
-page = "dsh-remote-manager"
-title = "DSH Remote 管理"
-description = "配置自建 DSH Remote 服务端地址与 30 天账号登录"
-keywords = "dsh remote opentunnel tunnel pair 防蹭"

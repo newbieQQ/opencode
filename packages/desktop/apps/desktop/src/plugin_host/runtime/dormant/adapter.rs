@@ -204,8 +204,8 @@ pub(in crate::plugin_host::runtime) fn has_visible_titlebar_item(app: &App, i: u
     let p = &plugins.list[i];
     let c = p.half.contribs.borrow();
     if c.titlebar_items.is_empty() { return false; }
-    // The host can paint the idle DSH item directly from the dormant contribution.
-    if id == crate::plugin_host::DSH_REMOTE && p.tier == crate::plugin_host::Tier::Bundled { return false; }
+    // The host can paint the remote connection shortcut from the dormant contribution.
+    if id == "pairing" && p.tier == crate::plugin_host::Tier::Bundled { return false; }
     if id != "updater" || crate::updater::pending_version_untracked(app).is_some() { return true; }
     let vm = p.half.adopted_vm.get();
     let answers = plugins.titlebar_answers.borrow();
