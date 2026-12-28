@@ -163,6 +163,22 @@ jobs:
           pwsh scripts/web.ps1 -Check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Build the matching MYOC service CLI
+        working-directory: packages/cli
+        env:
+          OPENCODE_VERSION: ${{ steps.meta.outputs.version }}
+          OPENCODE_CHANNEL: latest
+        run: |
+          bun install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          bun run script/build.ts --single --baseline --skip-install --skip-web-ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cli = 'dist/cli-windows-x64-baseline/bin/opencode.exe'
+          $actual = (& $cli --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -cne "opencode v$($env:OPENCODE_VERSION)") { throw "Unexpected CLI version '$actual'" }
+          $relay = & $cli service get relay | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$relay.api) { throw 'CLI does not support remote connections' }
+
       - name: Build opencode-desktop (release-quick)
         env:
           OPENCODE_RUNE_VERSION: ${{ steps.meta.outputs.version }}
@@ -197,7 +213,10 @@ jobs:
           if (Test-Path -LiteralPath 'dist') { Remove-Item -LiteralPath 'dist' -Recurse -Force }
           New-Item -ItemType Directory -Path 'dist' | Out-Null
           Copy-Item -LiteralPath 'target/release-quick/opencode-desktop.exe' -Destination 'dist/opencode-desktop.exe'
+          Copy-Item -LiteralPath '../cli/dist/cli-windows-x64-baseline/bin/opencode.exe' -Destination 'dist/opencode-cli.exe'
+          Set-Content -LiteralPath 'dist/opencode-cli.version' -Value $env:VERSION -Encoding ascii -NoNewline
           Copy-Item -LiteralPath '../../LICENSE' -Destination 'dist/LICENSE'
+          Copy-Item -LiteralPath 'plugins/dsh-remote-manager/LICENSE' -Destination 'dist/LICENSE-DSH-Remote'
           if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
           Compress-Archive -Path 'dist/*' -DestinationPath $zip -Force
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()

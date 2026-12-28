@@ -39,7 +39,13 @@ On Windows, macOS and Linux, open **Settings › Remote connections** or run `/p
 
 Choose **Self-hosted** to sign in to [DSH Remote](plugins/dsh-remote-manager/plugin.toml). Review the public OpenTunnel address and select the server. **Account and tunnels** lets you manage devices and tunnels. When this computer needs a new tunnel, MYOC allows one registration for up to two minutes. The pairing code has its own expiry. If DSH is unavailable, MYOC keeps your selection. Signing out or disabling DSH in **Plugin manager** leaves an existing tunnel running. Turn off **Remote access** to disconnect it.
 
-`opencode service get relay` shows the selected public API, tunnel hostname and remote access state. Existing `OPENTUNNEL_API` settings keep their original profile until you switch. `opencode service set relay official` selects official OpenTunnel and `opencode service set relay https://tunnel.example.com` selects a self-hosted API. `opencode service unset relay` restores the environment setting. A switch stops a running remote service. Run `opencode service start` to bring it back locally. Each explicitly selected API has a separate tunnel identity.
+If you deleted this computer's tunnel on the server, turn off **Remote access** and choose **Reset local tunnel**. Check the hostname before confirming. This permanently removes the selected tunnel's local credentials. It leaves server records and other profiles intact. Pair again to register a new tunnel.
+
+The Windows portable ZIP includes `opencode-cli.exe` and `opencode-cli.version`. Keep both beside `opencode-desktop.exe`. Use `opencode-cli.exe` for the `opencode` commands below if your installed CLI predates remote server selection.
+
+`opencode service get relay` shows the selected public API, tunnel hostname and remote access state. Existing `OPENTUNNEL_API` settings keep their original profile until you switch. `opencode service set relay official` selects official OpenTunnel and `opencode service set relay https://tunnel.example.com` selects a self-hosted API. `opencode service unset relay` restores the environment setting. Each explicitly selected API has a separate tunnel identity.
+
+Switching servers stops the local service to invalidate all pairing codes, including codes for custom HTTPS addresses. MYOC restarts the local service automatically when you switch in Settings. After a CLI switch, run `opencode service start` to restart it locally. Remote access stays off until you enable it again.
 
 MYOC maintains a copy of the [DSH Remote 1.0.0 desktop plugin](https://github.com/newbieQQ/ds-harness-remote/tree/835bec3d0929ce96d4a5cf1ce2967d25ef1d213e/opencode) under its [MIT license](plugins/dsh-remote-manager/LICENSE). The built-in plugin takes precedence over the old `opencode-dsh-remote` entry in your local global configuration. MYOC leaves that configuration intact.
 
