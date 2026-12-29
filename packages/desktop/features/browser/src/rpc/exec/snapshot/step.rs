@@ -167,7 +167,7 @@ pub(in super::super) fn step_snapshot(
                     readable.insert(elem_id, false);
                 }
                 FieldResolveStep::CallDescribe { id, name, object_id, .. } => {
-                    let _ = send_rpc_cdp(app, st.host_id, "Runtime.releaseObject", json!({ "objectId": object_id }), st.cdp_session.clone());
+                    send_rpc_cdp(app, st.host_id, "Runtime.releaseObject", json!({ "objectId": object_id }), st.cdp_session.clone()).ok();
                     let ok_read = resp
                         .ok()
                         .and_then(|v| v.get("result").and_then(|r| r.get("value")).and_then(FieldInfo::from_value))

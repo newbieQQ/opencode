@@ -84,17 +84,14 @@ mod pool;
 
 /// Per-`Pages` abort-tag scope identifier on `wasm32` (zero-sized no-op on native).
 #[derive(Clone, Copy)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(Default))]
 pub(super) struct PoolId(#[cfg(target_arch = "wasm32")] pub(super) u64);
 
+#[cfg(target_arch = "wasm32")]
 impl Default for PoolId {
     fn default() -> Self {
-        #[cfg(target_arch = "wasm32")]
-        {
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-            Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        { Self() }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
     }
 }
 
@@ -359,7 +356,8 @@ pub(super) async fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>,
     };
     let mut effective_limit = job.limit.max(1);
     let first = foreground && job.cursor.is_none();
-    if let Some((value, asked, ended)) = job.preloaded.take() {
+    if let Some(preloaded) = job.preloaded.take() {
+        let (value, asked, ended) = *preloaded;
         mark_answered(q, job.epoch);
         if first { rune::marks::mark("session.read.received"); }
         let read = crate::telemetry::Read { source: "server", fetch: Some((asked, ended)), ..Default::default() };

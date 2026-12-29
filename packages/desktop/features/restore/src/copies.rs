@@ -715,7 +715,7 @@ fn prune_maps(host: &mut dyn RestoreHost, keep_server: &ServerKey, keep_id: &str
             .chain(c.written_sig.keys())
             .chain(c.last_write.keys())
             .chain(c.asked.iter())
-            .filter(|k| is_live(*k))
+            .filter(|k| is_live(k))
             .cloned()
             .collect()
     };

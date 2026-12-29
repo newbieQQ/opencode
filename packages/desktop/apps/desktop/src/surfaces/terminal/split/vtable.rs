@@ -12,6 +12,9 @@ use super::{SpeechRow, SpeechSnap, TerminalOverlay, register_global_hooks};
 use crate::App;
 use crate::panels::SessionPane;
 
+type RenderSurfaceFn = fn(&App, &Pal, &str, &str, (f32, f32), f32, bool) -> El;
+type StartTerminalFn = fn(&App, &str, Option<String>, Option<String>, Option<String>, Vec<String>) -> Result<PersistentPtyInfo, String>;
+
 /// `Copy` vtable of plain function pointers returned across `#[rune::split("terminal_surface")]`.
 #[derive(Clone, Copy)]
 pub(crate) struct TerminalSurfaceModule {
@@ -21,7 +24,7 @@ pub(crate) struct TerminalSurfaceModule {
     pub(crate) ime_terminal: fn(&mut App, &Ime) -> bool,
     pub(crate) render_overlay: fn(&App, &Pal, &mut Cx<App>, TerminalOverlay) -> Vec<El>,
     pub(crate) dismiss_overlay: fn(&mut App, &mut Tx, TerminalOverlay),
-    pub(crate) render_surface: fn(&App, &Pal, &str, &str, (f32, f32), f32, bool) -> El,
+    pub(crate) render_surface: RenderSurfaceFn,
     pub(crate) render_narrow: fn(&App, &Pal, &str) -> El,
     pub(crate) render_tab_label: fn(&App, &Pal, &str, &str, bool) -> El,
     pub(crate) invalidate_server_shell: fn(&App, Option<&str>),
@@ -34,7 +37,7 @@ pub(crate) struct TerminalSurfaceModule {
     pub(crate) close_terminal_tab: fn(&mut App, &str, &str, &mut Tx),
     pub(crate) close_session_terminal_tab: fn(&mut App, &str, &str, &mut Tx),
     pub(crate) write_session_terminal: fn(&App, &str, &str, Vec<u8>),
-    pub(crate) start_terminal: fn(&App, &str, Option<String>, Option<String>, Option<String>, Vec<String>) -> Result<PersistentPtyInfo, String>,
+    pub(crate) start_terminal: StartTerminalFn,
     pub(crate) adopt_terminal: fn(&mut App, &str, PersistentPtyInfo),
     pub(crate) terminal_focus: fn(&App) -> Option<(String, String)>,
     pub(crate) terminal_waker: fn(&App) -> Waker,

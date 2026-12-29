@@ -431,6 +431,7 @@ pub struct JobTracker {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(clippy::large_enum_variant, reason = "Public by-value transition input, consumed synchronously without allocating per job update")]
 pub enum JobTrackerEvent {
     /// Hydrate the server or refresh an opened session tree.
     Opened { scope: JobListScope },

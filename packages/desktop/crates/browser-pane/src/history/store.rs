@@ -82,7 +82,7 @@ fn step_index(state: &mut IndexState, event: IndexEvent) {
 }
 
 #[allow(clippy::disallowed_methods)]
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)

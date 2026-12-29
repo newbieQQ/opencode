@@ -37,15 +37,17 @@ static NEXT_OPEN_REQ: AtomicU64 = AtomicU64::new(1);
 /// window closed and dropped `window_rx`), drained on the next UI-thread `PENDING_OPENS` access.
 static ABANDONED_OPENS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
+type PendingOpens = FxHashMap<u64, (usize, u64, Weak<Half>)>;
+
 thread_local! {
     /// Open Office document ids owned by each plugin half VM: `doc_id -> (half_token, vm_id)`.
     static OWNED_DOCS: RefCell<FxHashMap<u64, (usize, u64)>> = RefCell::default();
     /// In-flight async `Office.OpenAsync` reads kept on the UI thread so background jobs only
     /// carry `Send` request ids while completions verify the original `Weak<Half>` and `adopted_vm`.
-    static PENDING_OPENS: RefCell<FxHashMap<u64, (usize, u64, Weak<Half>)>> = RefCell::default();
+    static PENDING_OPENS: RefCell<PendingOpens> = RefCell::default();
 }
 
-fn drain_abandoned_opens(pending: &mut FxHashMap<u64, (usize, u64, Weak<Half>)>) {
+fn drain_abandoned_opens(pending: &mut PendingOpens) {
     let stale = {
         let mut abandoned =
             ABANDONED_OPENS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

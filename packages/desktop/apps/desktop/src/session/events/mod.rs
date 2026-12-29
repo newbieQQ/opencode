@@ -128,7 +128,7 @@ pub struct Done {
     /// The timeline row and face a queued delivery mounts (`u-{id}`/`u-{id}/bubble`, or
     /// `ui-{id}`/`ui-{id}/attachments` for files alone), read while the inbox still held the
     /// item so the flight and the tray's room hand off to the row that actually mounts.
-    pub queued_face: Option<crate::queue::TimelineEnds>,
+    pub queued_face: Option<Box<crate::queue::TimelineEnds>>,
     /// The delivered item was a Pending steer under the run's tail.
     pub steer_delivery: bool,
     /// A revert's mark moved.
@@ -338,7 +338,7 @@ impl App {
             let cancelled = ty == "session.inbox.cancelled" && in_inbox(&self.inboxes, queued);
             if done.queued_delivery && let Some(id) = data["inboxID"].as_str() {
                 let item = self.inboxes.get(sid).and_then(|i| i.items.iter().find(|i| i.id == id));
-                done.queued_face = item.and_then(crate::queue::delivered_ends);
+                done.queued_face = item.and_then(crate::queue::delivered_ends).map(Box::new);
             }
             done.steer_delivery = delivered(|i, id| i.steering().any(|item| item.id == id));
             let compaction_delivery = delivered(|i, id| i.compaction.as_deref() == Some(id));
@@ -408,7 +408,7 @@ impl App {
                     // (non-blank on path-attachment prompts even when `item.text` is empty).
                     let has_words = data["text"].as_str().is_some_and(|t| !t.trim().is_empty());
                     done.queued_delivery = true;
-                    done.queued_face = crate::queue::ends_for(&item.id, has_words, !item.files.is_empty());
+                    done.queued_face = crate::queue::ends_for(&item.id, has_words, !item.files.is_empty()).map(Box::new);
                 }
                 opencode_kit::model::Delivery::Steer => done.steer_delivery = true,
             }

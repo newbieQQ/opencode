@@ -31,7 +31,7 @@ mod story {
 
     fn current(s: &App) -> Option<String> {
         let Route::Session { id, .. } = &*s.route else { return None };
-        s.sessions.iter().find(|x| &x.id == id).map(|i| i.title.to_string())
+        s.sessions.iter().find(|x| x.id == id).map(|i| i.title.to_string())
     }
 
     fn set(s: &mut App, to: &str) {

@@ -24,7 +24,7 @@ struct WebUrlKey {
 }
 
 enum ReuseTarget<'a> {
-    Web { key: WebUrlKey, expected_context: ContextKind },
+    Web { key: &'a WebUrlKey, expected_context: &'a ContextKind },
     Preview { display_url: &'a str, spec: &'a PreviewSpec },
 }
 
@@ -141,7 +141,7 @@ fn find_matching_tab(
                 t.preview.is_none()
                     && t.preview_spec.is_none()
                     && web_context_matches(expected_context, &t.context)
-                    && web_url_key(&t.url).as_ref() == Some(key)
+                    && web_url_key(&t.url).as_ref() == Some(*key)
             }
             ReuseTarget::Preview { display_url, spec } => {
                 !matches!(t.context, ContextKind::RemoteServer { .. })
@@ -180,7 +180,7 @@ pub(in super::super) fn find_reusable_agent_tab_for_rpc(
     }
     let key = web_url_key(target_url)?;
     let expected_context = app.browser_context_for_session_for(Some(&att.server_key), Some(&att.session_id));
-    let target = ReuseTarget::Web { key, expected_context };
+    let target = ReuseTarget::Web { key: &key, expected_context: &expected_context };
     find_matching_tab(app, Some(att), &att.server_key, &att.session_id, &target)
 }
 
@@ -201,7 +201,7 @@ pub fn find_reusable_agent_tab(app: &dyn BrowserRpcHost, sid: &str, target_url: 
         PreviewTarget::NotPreview => {
             let key = web_url_key(trimmed)?;
             let expected_context = app.browser_context_for_session_for(Some(&server), Some(sid));
-            let target = ReuseTarget::Web { key, expected_context };
+            let target = ReuseTarget::Web { key: &key, expected_context: &expected_context };
             find_matching_tab(app, None, &server, sid, &target)
         }
     }

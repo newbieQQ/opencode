@@ -255,7 +255,8 @@ pub(super) fn read_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Compl
 pub(super) fn tab_methods(ctx: &mut HostCtx<'_>, obj: Val, id: u64) -> JsResult<()> {
     // Strip dots (`Asking`, `Unseen`, `Unnamed`), overlay spotlight (`OverlayAccent`), privacy,
     // and external-open capability (`packages/gui-plugins/src/browser/{model,machine,panel}.ts*`).
-    let bool_getters: [(&'static str, &'static str, fn(&App, u64) -> bool); 7] = [
+    type BoolGetter = (&'static str, &'static str, fn(&App, u64) -> bool);
+    let bool_getters: [BoolGetter; 7] = [
         ("Heard", "BrowserTab.Heard", |a, id| a.workspace_panes.browser.host.tab_heard(id)),
         ("Asking", "BrowserTab.Asking", App::browser_tab_asking),
         ("Unseen", "BrowserTab.Unseen", App::browser_tab_unseen),

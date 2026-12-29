@@ -91,6 +91,8 @@ impl AppIcons {
     }
 }
 
+type SourceListing = (rune::time::Instant, Vec<browser_pane::cookies::BrowserSource>);
+
 /// The other browsers and their profiles (`cookies::sources::list_sources`), listed off the UI
 /// thread: it reads each browser's `Local State` / `profiles.ini`, which can be large. An ask returns
 /// the last listing at once (`None` before the first is in: Desktop's `sourcesLoaded`,
@@ -99,7 +101,7 @@ impl AppIcons {
 /// page and the pane's sign-in offer draw again with it.
 #[derive(Default)]
 pub struct ImportSources {
-    listed: Arc<Mutex<Option<(rune::time::Instant, Vec<browser_pane::cookies::BrowserSource>)>>>,
+    listed: Arc<Mutex<Option<SourceListing>>>,
     listing: Arc<AtomicBool>,
     generation: Arc<AtomicUsize>,
     landed: Landed,

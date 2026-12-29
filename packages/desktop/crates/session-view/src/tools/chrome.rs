@@ -63,10 +63,10 @@ pub(super) fn shell_message_error_payload(c: &Call) -> Option<(String, ToolPaylo
     let error = match sum.meta_status() {
         Some("timeout") => Cow::Borrowed(opencode_i18n::t!("ui.tool.shell.timeout")),
         Some("killed") => Cow::Borrowed(opencode_i18n::t!("ui.tool.shell.cancelled")),
-        Some("exited") => match sum.exit().filter(|&e| e != 0) {
-            Some(code) => Cow::Owned(opencode_i18n::t!("ui.tool.shell.exit", code = code)),
-            None => return None,
-        },
+        Some("exited") => {
+            let code = sum.exit().filter(|&e| e != 0)?;
+            Cow::Owned(opencode_i18n::t!("ui.tool.shell.exit", code = code))
+        }
         _ => return None,
     };
     let id = [c.id, "-error"].concat();

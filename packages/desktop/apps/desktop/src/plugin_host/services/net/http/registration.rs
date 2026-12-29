@@ -84,7 +84,7 @@ pub(super) fn submit(vm: u64, req: HttpRequest, open: bool, done: Completer) -> 
     }
     std::thread::Builder::new().name("dsh-registration".into()).spawn(move || {
         run(req, done, released);
-        let _ = complete.send(());
+        complete.send(()).ok();
     }).map_err(|e| JsError::runtime(e.to_string()))?;
     Ok(())
 }

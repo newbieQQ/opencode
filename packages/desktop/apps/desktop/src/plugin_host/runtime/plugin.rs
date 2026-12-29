@@ -56,6 +56,8 @@ impl ResourceOrigin {
     }
 }
 
+type EventListener = (u64, String, Option<String>, JsVal);
+
 pub struct Half {
     /// Monotonic process-wide ID unique to this `Half` instance (never reused across replacements).
     pub instance_id: u64,
@@ -90,7 +92,7 @@ pub struct Half {
     /// (`Connect`/`Once`/`Wait`).
     contract_signal_listeners: RefCell<Vec<(u64, String)>>,
     /// `Server.OnEvent(prefix, options?)` signals, by VM: `(vm_id, prefix, server_filter, signal)`.
-    pub events: RefCell<Vec<(u64, String, Option<String>, JsVal)>>,
+    pub events: RefCell<Vec<EventListener>>,
     /// Fires a script signal, by VM: `(signal, ...args) => signal.Fire(...args)`.
     pub fire: RefCell<FxHashMap<u64, JsFn>>,
     /// Per-VM count of unsettled host async Promises (`async_method` / `tracked_async_fn`).

@@ -89,7 +89,11 @@ pub fn message_items(s: &App, session: &str, mid: &str, menu: Menu) -> Option<Me
 }
 
 pub fn run_message_item(s: &mut App, sid: &str, mid: &str, id: &str, tx: &mut Tx) {
-    if let Some(m) = split::ready_module(s) { (m.rewind_run_message_item)(s, sid, mid, id, tx); return; }
+    if let Some(m) = split::ready_module(s) {
+        (m.rewind_run_message_item)(s, sid, mid, id, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        return;
+    }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     unloaded_run_message_item(s, sid, mid, id, tx);
 }
@@ -384,7 +388,11 @@ impl App {
     }
 
     pub fn undo_rewind(&mut self, undo: UndoRewind, tx: &mut Tx) {
-        if let Some(m) = split::ready_module(self) { (m.rewind_undo_rewind)(self, undo, tx); return; }
+        if let Some(m) = split::ready_module(self) {
+            (m.rewind_undo_rewind)(self, undo, tx);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            return;
+        }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         {
             let sid = undo.session.clone();
@@ -421,13 +429,21 @@ impl App {
     }
 
     pub fn toggle_message_menu(&mut self, session: &str, message_id: &str, tx: &mut Tx) {
-        if let Some(m) = split::ready_module(self) { (m.rewind_toggle_menu)(self, session, message_id, tx); return; }
+        if let Some(m) = split::ready_module(self) {
+            (m.rewind_toggle_menu)(self, session, message_id, tx);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            return;
+        }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         split::enqueue_explicit(self, Some(session), PendingAction::ToggleMessageMenu { session: session.to_owned(), message_id: message_id.to_owned() }, tx);
     }
 
     pub fn close_message_menu(&mut self) {
-        if let Some(m) = split::ready_module(self) { (m.rewind_close_menu)(self); return; }
+        if let Some(m) = split::ready_module(self) {
+            (m.rewind_close_menu)(self);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            return;
+        }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         {
             split::cancel_pending_message_menu(self);

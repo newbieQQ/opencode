@@ -582,9 +582,9 @@ impl persist::RestoreSideHost for App {
         let ns = opencode_storage::window_namespace(&self.window.id);
         // Browser builds have no OS worker threads and `pagehide` cannot drain JSPI fibers, so
         // keep dirty writes synchronous on `wasm32` while unchanged ticks still short-circuit above.
-        if sync || cfg!(target_arch = "wasm32") {
-            track.write_sync(&ns, "side", &side.to_json_sorted_keys(hot_ids));
-        } else if !track.dispatch_async(self, ns.clone(), "side", side.snapshot_sorted_keys(hot_ids)) {
+        if sync || cfg!(target_arch = "wasm32")
+            || !track.dispatch_async(self, ns.clone(), "side", side.snapshot_sorted_keys(hot_ids))
+        {
             track.write_sync(&ns, "side", &side.to_json_sorted_keys(hot_ids));
         }
         track.stamp.set(Some(stamp));

@@ -247,11 +247,7 @@ fn scan_mono_bytes(bytes: &[u8]) -> (u16, bool) {
                     flags |= MONO_MERMAID_WORD;
                 }
             }
-            b'\r' => {
-                if i + 1 < len && bytes[i + 1] != b'\n' {
-                    has_bare_cr = true;
-                }
-            }
+            b'\r' if i + 1 < len && bytes[i + 1] != b'\n' => has_bare_cr = true,
             _ => {}
         }
         i += 1;

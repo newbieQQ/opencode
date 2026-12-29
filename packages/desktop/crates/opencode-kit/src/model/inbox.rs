@@ -747,15 +747,12 @@ impl Inbox {
                     false
                 }
             }
-            "session.inbox.delivered" if !id.is_empty() => {
-                if self.notices.iter().any(|n| matches!(n, NoticeState::Waiting(w) if w.id == id)) {
-                    let rev = self.bump_revision();
-                    self.notice_revs.insert(id.to_owned(), rev);
-                    self.step_notice(id, NoticeEvent::Delivered);
-                    true
-                } else {
-                    false
-                }
+            "session.inbox.delivered" if !id.is_empty()
+                && self.notices.iter().any(|n| matches!(n, NoticeState::Waiting(w) if w.id == id)) => {
+                let rev = self.bump_revision();
+                self.notice_revs.insert(id.to_owned(), rev);
+                self.step_notice(id, NoticeEvent::Delivered);
+                true
             }
             _ => false,
         };

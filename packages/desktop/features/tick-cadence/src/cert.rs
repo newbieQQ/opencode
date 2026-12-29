@@ -227,6 +227,7 @@ pub struct CadenceCleanCert {
 
 /// Explicit per-window O(1) cadence clean-frame certificate state machine.
 #[derive(Clone, Copy, Default)]
+#[expect(clippy::large_enum_variant, reason = "Keep the per-window certificate Copy for allocation-free Cell reads each frame")]
 pub enum CadenceCertState {
     #[default]
     Uncertified,
@@ -248,6 +249,7 @@ impl CadenceCertState {
 }
 
 #[derive(Clone, Copy)]
+#[expect(clippy::large_enum_variant, reason = "Certify transfers directly to the frame state without allocating a separate payload")]
 pub enum CadenceCertEvent {
     Certify(CadenceCleanCert),
     Invalidate,

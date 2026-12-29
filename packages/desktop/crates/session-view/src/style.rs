@@ -11,6 +11,8 @@ use std::rc::{Rc, Weak};
 
 type CodeLinkMap = HashMap<String, Option<String>>;
 type CodeLinks = Rc<CodeLinkMap>;
+type DiffFrame<'a> = dyn Fn(Markdown, Pal, Rc<str>, usize, bool, &str) -> Markdown + 'a;
+type PluginLink<S> = Rc<dyn Fn(&mut S, &str, &mut Tx)>;
 type MdMedia = crate::images::markdown::MdMedia;
 
 use rune::{Color, El, TextStyle, Tx, row, text};
@@ -367,7 +369,7 @@ struct MarkdownWireHooks<'a> {
     code_frame: &'a dyn Fn(Markdown, CodeFrameSpec) -> Markdown,
     on_link: &'a dyn Fn(Markdown, LinkWireSpec) -> Markdown,
     diagram_frame: &'a dyn Fn(Markdown, Pal, Rc<MarkdownStyle>, Rc<str>, usize, bool) -> Markdown,
-    diff_frame: Option<&'a dyn Fn(Markdown, Pal, Rc<str>, usize, bool, &str) -> Markdown>,
+    diff_frame: Option<&'a DiffFrame<'a>>,
     code_blocks_ver: u64,
     link_help: outline::LinkHelpFns,
     on_link_secondary: &'a dyn Fn(Markdown, SecondaryLinkSpec) -> Markdown,
@@ -705,7 +707,7 @@ pub fn markdown_plugin<S: TimelineHost>(
     highlights: &[(&[Range<usize>], rune_kit::Highlight)],
     selectable: bool,
     has_on_link: bool,
-    on_link: Option<Rc<dyn Fn(&mut S, &str, &mut Tx)>>,
+    on_link: Option<PluginLink<S>>,
 ) -> El {
     let mut on_link = on_link;
     markdown_plugin_inner(

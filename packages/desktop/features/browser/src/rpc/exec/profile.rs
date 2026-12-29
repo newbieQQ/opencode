@@ -46,14 +46,14 @@ impl ProfileState {
             ProfileStage::CpuEnable { .. } | ProfileStage::CpuStart { .. } | ProfileStage::CpuStop { .. } => {
                 att.cpu_started.remove(&self.host_id);
                 if app.browser().host.tab_open_in_engine(self.host_id) {
-                    let _ = send_empty_cdp(app, self.host_id, "Profiler.stop");
-                    let _ = send_empty_cdp(app, self.host_id, "Profiler.disable");
+                    send_empty_cdp(app, self.host_id, "Profiler.stop").ok();
+                    send_empty_cdp(app, self.host_id, "Profiler.disable").ok();
                 }
             }
             ProfileStage::HeapEnable { .. } | ProfileStage::HeapTake { .. } => {
                 att.heap_chunks.remove(&self.host_id);
                 if app.browser().host.tab_open_in_engine(self.host_id) {
-                    let _ = send_empty_cdp(app, self.host_id, "HeapProfiler.disable");
+                    send_empty_cdp(app, self.host_id, "HeapProfiler.disable").ok();
                 }
             }
         }
@@ -75,7 +75,7 @@ pub(in super::super) fn clear_trace_owner(app: &mut dyn BrowserRpcHost, host_id:
 pub(in super::super) fn abort_trace(app: &mut dyn BrowserRpcHost, host_id: u64) {
     clear_trace_owner(app, host_id);
     if app.browser().host.tab_open_in_engine(host_id) {
-        let _ = send_empty_cdp(app, host_id, "Tracing.end");
+        send_empty_cdp(app, host_id, "Tracing.end").ok();
     }
 }
 
@@ -275,7 +275,7 @@ pub(in super::super) fn poll_auto_stops(
         if let Some(resp) = completed
             && let Some(mut rec) = att.cpu_started.remove(&hid)
         {
-            let _ = send_empty_cdp(app, hid, "Profiler.disable");
+            send_empty_cdp(app, hid, "Profiler.disable").ok();
             let saved = finalize_cpu(att, app, hid, &mut rec, resp, now);
             rec.auto_stopped = Some(saved);
             att.cpu_started.insert(hid, rec);
@@ -609,7 +609,7 @@ pub(super) fn step_profile(
         ProfileStage::CpuStop { cdp_req, authorized } => {
             let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             let mut rec = att.cpu_started.remove(&st.host_id)?;
-            let _ = send_empty_cdp(app, st.host_id, "Profiler.disable");
+            send_empty_cdp(app, st.host_id, "Profiler.disable").ok();
             let saved = finalize_cpu(att, app, st.host_id, &mut rec, resp, now);
             if rec.resources_overflow {
                 return Some(op_fail(RESOURCES_OVERFLOW_MSG));
@@ -651,7 +651,7 @@ pub(super) fn step_profile(
         ProfileStage::HeapTake { cdp_req } => {
             let resp = app.browser_mut().host.take_cdp_response(*cdp_req)?;
             let (raw, overflowed) = att.heap_chunks.remove(&st.host_id).unwrap_or_default();
-            let _ = send_empty_cdp(app, st.host_id, "HeapProfiler.disable");
+            send_empty_cdp(app, st.host_id, "HeapProfiler.disable").ok();
             if let Err(e) = resp {
                 return Some(op_fail(cdp_err_msg(&e)));
             }

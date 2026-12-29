@@ -130,6 +130,7 @@ fn shell_execute(exe: &Path, params: Option<&str>, dir: &Path) -> Result<(), Str
     info.lpParameters = params_wide.as_ref().map_or(std::ptr::null(), Vec::as_ptr);
     info.lpDirectory = dir_wide.as_ptr();
     info.nShow = SW_SHOWNORMAL;
+    // SAFETY: cbSize is set and every referenced UTF-16 buffer lives through this synchronous call.
     if unsafe { ShellExecuteExW(&mut info) != 0 } {
         Ok(())
     } else {
@@ -166,6 +167,7 @@ pub(crate) fn open_app_uri(uri: &str) -> bool {
     info.lpVerb = verb.as_ptr();
     info.lpFile = target.as_ptr();
     info.nShow = SW_SHOWNORMAL;
+    // SAFETY: cbSize is set and both NUL-terminated buffers live through this synchronous call.
     unsafe { ShellExecuteExW(&mut info) != 0 }
 }
 

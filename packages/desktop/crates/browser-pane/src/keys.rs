@@ -12,11 +12,12 @@ static ZOOM_IN_KEYS: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+=, m
 static ZOOM_OUT_KEYS: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+-, mod+shift+-, mod+_"));
 static ZOOM_RESET_KEYS: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+0"));
 
-static PAGE_ZOOM_RESOLVER: RwLock<Option<fn(&KeyEvent) -> Option<i32>>> = RwLock::new(None);
+type ZoomResolver = fn(&KeyEvent) -> Option<i32>;
+static PAGE_ZOOM_RESOLVER: RwLock<Option<ZoomResolver>> = RwLock::new(None);
 
 /// Registers the host hook resolving page zoom direction (`1` in, `-1` out, `0` reset) from live
 /// keymap bindings instead of the default `ZOOM_*_KEYS` tables.
-pub fn set_page_zoom_resolver(resolver: fn(&KeyEvent) -> Option<i32>) {
+pub fn set_page_zoom_resolver(resolver: ZoomResolver) {
     *PAGE_ZOOM_RESOLVER.write().unwrap_or_else(|e| e.into_inner()) = Some(resolver);
 }
 
@@ -44,12 +45,12 @@ pub enum PageReload {
     IgnoreCache,
 }
 
-static PAGE_RELOAD_RESOLVER: RwLock<Option<fn(&KeyEvent, &Tx) -> Option<PageReload>>> =
-    RwLock::new(None);
+type ReloadResolver = fn(&KeyEvent, &Tx) -> Option<PageReload>;
+static PAGE_RELOAD_RESOLVER: RwLock<Option<ReloadResolver>> = RwLock::new(None);
 
 /// Registers the host hook resolving in-page reload requests from live keymap bindings instead of
 /// the default `Mod+R` / `Mod+Shift+R` / `Ctrl+F5` shortcuts.
-pub fn set_page_reload_resolver(resolver: fn(&KeyEvent, &Tx) -> Option<PageReload>) {
+pub fn set_page_reload_resolver(resolver: ReloadResolver) {
     *PAGE_RELOAD_RESOLVER.write().unwrap_or_else(|e| e.into_inner()) = Some(resolver);
 }
 

@@ -72,7 +72,7 @@ pub(super) fn fence_open(rest: &str) -> Option<(u8, usize)> {
         .first()
         .filter(|&&b| b == b'`' || b == b'~')?;
     let run = rest.bytes().take_while(|&b| b == ch).count();
-    if run < 3 || (ch == b'`' && rest[run..].as_bytes().contains(&b'`')) {
+    if run < 3 || (ch == b'`' && rest.as_bytes()[run..].contains(&b'`')) {
         return None;
     }
     Some((ch, run))

@@ -757,7 +757,7 @@ fn poll_preview_inner(
                 .restore()
                 .copies
                 .pending_iter()
-                .filter(|(id, srv)| active.is_none_or(|(s, a)| a != *id || !host.same_peer_key(s, *srv)))
+                .filter(|(id, srv)| active.is_none_or(|(s, a)| a != *id || !host.same_peer_key(s, srv)))
                 .map(|(id, srv)| (srv.clone(), id.to_owned()))
                 .collect();
             for (srv, id) in pending {

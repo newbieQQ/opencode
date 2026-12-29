@@ -184,6 +184,9 @@ pub type PreviewRead = Box<dyn FnOnce(Option<(i64, Vec<u8>)>) + Send>;
 /// Runs on the storage thread once a load put its rows in memory: wake the UI with it.
 pub type Loaded = Box<dyn FnOnce() + Send>;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type CanClaim = Box<dyn FnOnce(Option<&str>) -> bool + Send>;
+
 /// Thread name of the native storage writer thread (shared with `StateStore::get`'s deadlock guard).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const WRITER_THREAD: &str = "opencode-storage";
@@ -268,7 +271,7 @@ pub(crate) enum Cmd {
         name: String,
         key: String,
         value: Arc<str>,
-        can_claim: Box<dyn FnOnce(Option<&str>) -> bool + Send>,
+        can_claim: CanClaim,
         gate: Arc<std::sync::atomic::AtomicU8>,
         done: Box<dyn FnOnce(StateClaim) + Send>,
     },
@@ -514,7 +517,7 @@ impl Storage {
         name: &str,
         key: &str,
         value: Arc<str>,
-        can_claim: Box<dyn FnOnce(Option<&str>) -> bool + Send>,
+        can_claim: CanClaim,
     ) -> StateClaim {
         self.inner.backend.claim_state_sync(name, key, value, can_claim)
     }

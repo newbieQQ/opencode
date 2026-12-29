@@ -615,8 +615,9 @@ pub fn supports_dormancy(tier: Tier) -> bool {
 fn cached_dir_hash(files: &std::sync::Arc<[(String, String)]>) -> String {
     use std::cell::RefCell;
     use std::sync::Weak;
+    type DirectoryHash = (Weak<[(String, String)]>, String);
     thread_local! {
-        static CACHE: RefCell<Vec<(Weak<[(String, String)]>, String)>> = const { RefCell::new(Vec::new()) };
+        static CACHE: RefCell<Vec<DirectoryHash>> = const { RefCell::new(Vec::new()) };
     }
     let needle = std::sync::Arc::as_ptr(files);
     CACHE.with_borrow_mut(|entries| {

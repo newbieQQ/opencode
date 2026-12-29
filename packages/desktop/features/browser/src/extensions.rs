@@ -246,7 +246,7 @@ static DIR_HOOKS: OnceLock<(RootedFn, DataDirFn)> = OnceLock::new();
 
 /// Registers the host shell's rooted-profile check and data-directory lookup once at startup.
 pub fn configure_dirs(rooted: RootedFn, data: DataDirFn) {
-    let _ = DIR_HOOKS.set((rooted, data));
+    DIR_HOOKS.set((rooted, data)).ok();
 }
 
 pub fn manager() -> Result<ExtensionManager, String> {

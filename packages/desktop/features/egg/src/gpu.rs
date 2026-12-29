@@ -120,13 +120,13 @@ impl LayerUniform {
 }
 
 fn write_f32_4(dst: &mut [u8], src: [f32; 4]) {
-    for (chunk, v) in dst.chunks_exact_mut(4).zip(src) {
+    for (chunk, v) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
         chunk.copy_from_slice(&v.to_le_bytes());
     }
 }
 
 fn write_u32_4(dst: &mut [u8], src: [u32; 4]) {
-    for (chunk, v) in dst.chunks_exact_mut(4).zip(src) {
+    for (chunk, v) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
         chunk.copy_from_slice(&v.to_le_bytes());
     }
 }

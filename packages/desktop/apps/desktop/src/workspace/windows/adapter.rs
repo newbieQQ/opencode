@@ -234,11 +234,14 @@ pub(super) fn settings_window() -> Option<(WindowHandle, AppHandle<App>)> {
     Some((handle, app))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+type SavedWindowTarget = (String, WindowHandle, AppHandle<App>, Option<[f32; 4]>, u64);
+
 /// Snapshot of live saved windows (excluding `skip`) paired with their `AppHandle<App>` for tab tear-out.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn saved_window_targets(
     skip: &[&str],
-) -> Vec<(String, WindowHandle, AppHandle<App>, Option<[f32; 4]>, u64)> {
+) -> Vec<SavedWindowTarget> {
     let entries = registry::saved_window_entries(skip);
     OPEN_APPS.with(|a| {
         let a = a.borrow();

@@ -56,7 +56,7 @@ fn is_window_chord(ev: &KeyEvent) -> bool {
         && matches!(&ev.key, Key::Command(c) if matches!(c.to_ascii_lowercase(), 'w' | 'n'))
 }
 
-fn modal_key_base<'a>(key: Option<&'a str>, tab_id: u64) -> Option<&'a str> {
+fn modal_key_base(key: Option<&str>, tab_id: u64) -> Option<&str> {
     let (head, tail) = key?.rsplit_once('-')?;
     (tail.parse::<u64>().ok() == Some(tab_id)).then_some(head)
 }

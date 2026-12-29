@@ -30,7 +30,8 @@ pub(crate) fn surface_key_session<'a>(
         strip_contrib_id(rest, contribs.file_viewers.iter().map(|f| f.spec.id.as_str()))?
     } else if let Some(rest) = key.strip_prefix("code:") {
         strip_contrib_id(rest, contribs.code_blocks.iter().map(|c| c.spec.id.as_str()))?
-    } else if let Some(rest) = key.strip_prefix("slot:") {
+    } else {
+        let rest = key.strip_prefix("slot:")?;
         let (slot_name, tail) = rest.split_once(':')?;
         if !slot_name.starts_with("session.") {
             return None;
@@ -53,8 +54,6 @@ pub(crate) fn surface_key_session<'a>(
             _ => return None,
         };
         return (!sid.is_empty()).then_some(sid);
-    } else {
-        return None;
     };
     let sid = after.split(':').next()?;
     (!sid.is_empty()).then_some(sid)

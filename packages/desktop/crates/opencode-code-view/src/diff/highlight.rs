@@ -105,6 +105,10 @@ const fn side_slot(side: Side) -> usize {
     match side { Side::Old => 0, Side::New => 1 }
 }
 
+type RecentHighlight = ((u32, u32), Arc<HighlightChunk>);
+type EvictedLines = Vec<(usize, SharedLines)>;
+type EvictedHighlights = (EvictedLines, Vec<Arc<str>>, Vec<Arc<HighlightChunk>>);
+
 pub(crate) struct DiffSyntaxData {
     doc: DiffDocGuard,
     content_id: u64,
@@ -112,7 +116,7 @@ pub(crate) struct DiffSyntaxData {
     last_hl_epoch: u64,
     last_web_gen: u64,
     chunks: ChunkMap<(u32, Side, u32)>,
-    recent: [Option<((u32, u32), Arc<HighlightChunk>)>; 2],
+    recent: [Option<RecentHighlight>; 2],
     pub(crate) attached: SourceLru<SharedLines>,
     /// Unindexed `Side::New` texts kept for non-active files in single-file `only == Some(_)`
     /// diffs so switching files attaches text lazily without eager dual line tables.
@@ -344,7 +348,7 @@ impl DiffSyntax {
         text: Arc<str>,
         active: Option<usize>,
         max_bytes: usize,
-    ) -> Option<(Vec<(usize, SharedLines)>, Vec<Arc<str>>)> {
+    ) -> Option<(EvictedLines, Vec<Arc<str>>)> {
         let (src, d) = (SharedLines::new(text), &mut self.0.borrow_mut().1); #[cfg(target_arch = "wasm32")] super::split_bridge::materialize_pending_impl(d);
         if let Some(act) = active.filter(|&a| a != file)
             && d.attached_src(act).map_or(0, SharedLines::bytes).saturating_add(src.bytes()) > max_bytes
@@ -370,7 +374,7 @@ impl DiffSyntax {
         active: usize,
         max_bytes: usize,
         strip_sources: bool,
-    ) -> (Vec<(usize, SharedLines)>, Vec<Arc<str>>, Vec<Arc<HighlightChunk>>) {
+    ) -> EvictedHighlights {
         let (doc_id, cid, detached, evicted_deferred, evicted_chunks) = {
             let d = &mut self.0.borrow_mut().1; #[cfg(target_arch = "wasm32")] super::split_bridge::materialize_pending_impl(d);
             let (detached, evicted_deferred) =

@@ -99,7 +99,7 @@ impl App {
     /// Collapses or promotes any active-server session tab whose session resolves to a distinct
     /// root (`root_of(&t.id) != t.id`), including while an intermediate ancestor is still loading
     /// so `current_tab()` and `close_tab()` stay aligned.
-    pub(crate) fn reconcile_child_tabs(&mut self, mut tx: Option<&mut Tx>) -> bool {
+    pub(crate) fn reconcile_child_tabs(&mut self, tx: Option<&mut Tx>) -> bool {
         let here = self.checkout.active_untracked();
         let all_tabs = rune::Tracked::untracked(&self.tabs);
         if !all_tabs.iter().any(|t| self.child_tab_root(here, all_tabs, t).is_some()) {
@@ -153,7 +153,7 @@ impl App {
             if rune::Tracked::untracked(&self.composer).focused {
                 self.composer.focused = false;
             }
-            if let Some(tx) = tx.as_deref_mut()
+            if let Some(tx) = tx
                 && tx.focused() == Some("prompt")
             {
                 tx.blur();

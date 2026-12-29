@@ -728,6 +728,12 @@ impl Heard {
                     .saturating_add(e.raw_usage.as_deref().map_or(0, |u| {
                         std::mem::size_of::<StreamUsageUpdated>().saturating_add(u.heap_bytes())
                     }))
+                    .saturating_add(e.done.queued_face.as_deref().map_or(0, |ends| {
+                        std::mem::size_of_val(ends)
+                            .saturating_add(ends.id.capacity())
+                            .saturating_add(ends.row.capacity())
+                            .saturating_add(ends.face.capacity())
+                    }))
                     .saturating_add(std::mem::size_of_val(&*e.done.deleted))
                     .saturating_add(e.done.deleted_work.as_deref().map_or(0, |w| w.heap_bytes(seen)))
                     .saturating_add(e.done.deleted.iter()

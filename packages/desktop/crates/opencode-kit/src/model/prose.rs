@@ -163,7 +163,7 @@ fn first_inline_media_end(bytes: &[u8], start: usize) -> Option<usize> {
         let dot = pos + off;
         if bytes[dot - 1] != b'`' && !bytes[dot - 1].is_ascii_whitespace() {
             let tail = &bytes[dot + 1..];
-            for ext in INLINE_MEDIA_GROUPS.into_iter().flatten().copied() {
+            for ext in INLINE_MEDIA_GROUPS.into_iter().flatten() {
                 let eb = ext.as_bytes();
                 if tail.len() > eb.len() && tail[..eb.len()].eq_ignore_ascii_case(eb) && !tail[eb.len()].is_ascii_alphanumeric() {
                     return Some(dot + 1 + eb.len());

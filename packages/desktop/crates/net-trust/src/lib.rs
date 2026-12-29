@@ -303,7 +303,7 @@ mod native {
         Arc::new(
             rustls::ClientConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()
-                .expect("default TLS protocol versions")
+                .unwrap_or_else(|err| panic!("TLS provider cannot use the default protocol versions: {err}"))
                 .with_root_certificates(store)
                 .with_no_client_auth(),
         )
@@ -337,10 +337,9 @@ mod native {
         // corporate anchors sharing `(subject, spki)` with distinct constraints are never dropped
         // order-dependently, while skipping unconstrained OS copies of Mozilla-constrained roots
         // so Mozilla's explicit restrictions stay intact.
-        let mut seen_anchors: std::collections::HashSet<(&[u8], &[u8], Option<&[u8]>)> =
-            std::collections::HashSet::with_capacity(
-                webpki_roots::TLS_SERVER_ROOTS.len() + os_store.roots.len(),
-            );
+        let mut seen_anchors = std::collections::HashSet::with_capacity(
+            webpki_roots::TLS_SERVER_ROOTS.len() + os_store.roots.len(),
+        );
         let mut mozilla_constrained: std::collections::HashSet<(&[u8], &[u8])> =
             std::collections::HashSet::new();
         for anchor in webpki_roots::TLS_SERVER_ROOTS {

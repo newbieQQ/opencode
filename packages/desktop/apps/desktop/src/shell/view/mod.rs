@@ -184,7 +184,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     opencode_ui::style::set_keyboard_inset(cx.keyboard_inset() / zoom);
     opencode_ui::style::set_keyboard_resizes_viewport(kb_resizes);
     let reserve_row = crate::plugin_host::ui::slots::pills::has_persistent_titlebar_items(s);
-    set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0, reserve_row);
+    set_chrome(cx, zoom, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0, reserve_row);
     if crate::plugin_host::has_running_slot(s, opencode_plugin_spec::SlotName::WindowTop)
         && let Some([_, h]) = cx.layout_size("plugin-window-top")
     {
@@ -311,14 +311,13 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 crate::terminal::split::clear_held_keys(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
                 #[cfg(not(target_arch = "wasm32"))]
-                if {
+                {
                     let host = &rune::Tracked::untracked(&s.workspace_panes.browser).host;
-                    host.extension_popup().is_some()
-                        || host.popup_focused()
-                        || host.popup_needs_focus()
+                    if host.extension_popup().is_some() || host.popup_focused() || host.popup_needs_focus()
                         || (host.engine_extensions() && !host.extension_actions().is_empty())
-                } {
-                    s.workspace_panes.browser.host.close_extension_popup_without_engine_focus();
+                    {
+                        s.workspace_panes.browser.host.close_extension_popup_without_engine_focus();
+                    }
                 }
                 s.clear_app_link_reviews();
                 s.clear_preview(tx);

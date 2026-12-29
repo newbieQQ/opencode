@@ -695,13 +695,15 @@ pub(super) fn reload_bytes(images: &FxHashMap<(usize, usize), super::InlineEntry
 /// Total retained encoded bytes across `media:` ref slots.
 pub(crate) fn ref_bytes(refs: &FxHashMap<String, RefSlot>) -> usize { refs.values().map(|s| s.bytes().len()).sum() }
 
+pub(super) type DemotedImages = Vec<(String, Arc<[u8]>)>;
+
 /// Evicts least-recently-used decoded thumbnails across `images` and `refs` until total decoded
 /// pixel weight fits `budget`, skipping `pin`, `cur_frame`, and (when `protect_mounted`) mounted tiles.
 pub(crate) fn evict_pixels(
     images: &mut FxHashMap<(usize, usize), super::InlineEntry>, refs: &mut FxHashMap<String, RefSlot>,
     budget: usize, pin: super::budget::Pin<'_>, cur_frame: Option<u64>, protect_mounted: bool,
     garbage: &mut MediaGarbage,
-) -> (Vec<(String, Arc<[u8]>)>, bool) {
+) -> (DemotedImages, bool) {
     let (mut total, mut demoted, mut cancelled_decode) = (pixel_bytes(images, refs), Vec::new(), false);
     let mut reload = reload_bytes(images, refs);
     let reload_limit = if budget == 0 { 0 } else { super::budget::RELOAD_BYTES };

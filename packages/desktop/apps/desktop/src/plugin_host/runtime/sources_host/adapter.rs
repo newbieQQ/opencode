@@ -31,7 +31,7 @@ pub(crate) static SIDECAR_GUI_SYNC: opencode_kernel::Slot<WindowSidecarSync> =
 
 #[inline]
 fn plugins_untracked(app: &App) -> &PluginHost {
-    &**Tracked::untracked(&app.plugins)
+    Tracked::untracked(&app.plugins).as_ref()
 }
 
 fn is_absolute_any_os(d: &str) -> bool {

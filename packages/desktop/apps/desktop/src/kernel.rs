@@ -401,11 +401,11 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.register_slot(&WORKING_STAMP);
     b.register_slot(&DOCK_MORPH_STAMP);
     b.register_slot(&crate::keep_awake::KEEP_AWAKE);
-    b.add_visibility("perf.visibility", |s, shown, tx| crate::shell::perf::on_visibility(s, shown, tx));
-    b.add_close("perf.closing", |s| crate::shell::perf::on_close(s));
+    b.add_visibility("perf.visibility", crate::shell::perf::on_visibility);
+    b.add_close("perf.closing", crate::shell::perf::on_close);
     b.add_close("diag_capture.closing", |s| crate::diag_capture::on_close(s));
     b.add_close("keep_awake.closing", crate::keep_awake::on_close);
-    b.add_visibility("status_toast.visibility", |s, shown, tx| crate::status_toast::visibility(s, shown, tx));
+    b.add_visibility("status_toast.visibility", crate::status_toast::visibility);
     b.add_visibility("tab_hints.visibility", |s, shown, tx| {
         if !shown {
             crate::tab_hints::window_left(s, tx);
@@ -476,8 +476,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
                 crate::deep_links::dialog(s, &crate::palette::pal(s.dark(cx)), cx)
             })
             .above(crate::session_menu::RENAME_OVERLAY_ID)
-            .with_key(|s, ev, tx| crate::deep_links::key(s, ev, tx))
-            .with_dismiss(|s, tx| crate::deep_links::decline_current(s, tx)),
+            .with_key(crate::deep_links::key)
+            .with_dismiss(crate::deep_links::decline_current),
     );
     b.schedule(stage::INGEST_DISPATCH, "deep_links.drain", |s, _, tx| crate::deep_links::drain(s, tx))
         .after("panels.sync_composer");
@@ -568,10 +568,10 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         .after("line_reveal.poll");
     b.schedule(stage::DERIVE_TIMELINE, "copied.poll", crate::copied::poll);
     b.schedule(stage::DERIVE_TIMELINE, "diagram.poll", crate::diagram::poll);
-    b.schedule(stage::DERIVE_TIMELINE, "timeline.images", |s, now, tx| session_view::images::poll(s, now, tx));
+    b.schedule(stage::DERIVE_TIMELINE, "timeline.images", session_view::images::poll);
     // An equation finished rendering: this window's rows that drew it build again.
     b.schedule(stage::DERIVE_TIMELINE, "timeline.math", |s, _, _| { let c = session_view::poll_math(s); if c { crate::files::markdown::note_math_changed(); } c });
-    b.schedule(stage::DERIVE_TIMELINE, "chip_preview.poll", |s, now, tx| session_view::session_chips::preview::poll(s, now, tx));
+    b.schedule(stage::DERIVE_TIMELINE, "chip_preview.poll", session_view::session_chips::preview::poll);
     crate::model_picker::register_systems(b);
 
     // ── Phase 3: React ───────────────────────────────────────────────────────────────────────────
@@ -599,23 +599,23 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // Known: `tips.poll` can push a toast polled here, and closing an undo-delete toast calls
     // `undo::toast_closed` -> `send_delete` before `REACT_SHELL`; precaution: `session_state.poll`
     // reads `sessions` before an undo-delete toast commits.
-    b.schedule(stage::REACT_STATUS, "status_toast.poll", |s, now, tx| crate::status_toast::poll(s, now, tx))
+    b.schedule(stage::REACT_STATUS, "status_toast.poll", crate::status_toast::poll)
         .after_all(&["session_state.poll", "tips.poll"]);
 
-    b.schedule(stage::REACT_SHELL, "layout_state.poll", |s, now, tx| crate::layout_state::poll(s, now, tx));
+    b.schedule(stage::REACT_SHELL, "layout_state.poll", crate::layout_state::poll);
     b.schedule(stage::REACT_SHELL, "session.landing", |s, _, tx| s.resolve_landing(tx));
     b.schedule(stage::REACT_SHELL, "splash.poll", |s, _, tx| crate::view::splash::poll(s, tx));
     // Known/precaution: reads `tab_layout()` and `narrow` settled by `layout_state.poll` -> `narrow.poll`.
-    b.schedule(stage::REACT_SHELL, "inbox_model.poll", |s, now, tx| crate::inbox_model::poll(s, now, tx))
+    b.schedule(stage::REACT_SHELL, "inbox_model.poll", crate::inbox_model::poll)
         .after("narrow.poll")
         .per_server(crate::inbox_model::poll_branches);
     b.schedule(stage::REACT_SHELL, "hover_prefetch.poll", crate::session::pages::poll_hover_prefetch);
     b.schedule(stage::REACT_SHELL, "home_hover.poll", crate::view::home::list::poll_home_hover);
-    b.schedule(stage::REACT_SHELL, "tab_hints.poll", |s, now, tx| crate::tab_hints::poll(s, now, tx));
+    b.schedule(stage::REACT_SHELL, "tab_hints.poll", crate::tab_hints::poll);
     // Known: reads `tab_layout()` and `settings_open()` settled by `layout_state.poll` -> `narrow.poll`.
     b.schedule(stage::REACT_SHELL, "nav.settle_moves", |s, _, tx| crate::shell::navigation::list::settle_moves(s, tx))
         .after("session_status.poll");
-    b.schedule(stage::REACT_SHELL, "session_status.poll", |s, now, tx| crate::session_status::poll(s, now, tx))
+    b.schedule(stage::REACT_SHELL, "session_status.poll", crate::session_status::poll)
         .after("narrow.poll")
         .per_server(|s, now, tx| { crate::session_status::poll(s, now, tx); false });
 

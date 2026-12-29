@@ -197,6 +197,7 @@ impl App {
     pub fn close_fork_dialog(&mut self, restore_focus: bool) {
         if let Some(m) = split::ready_module(self) {
             (m.fork_close)(self, restore_focus);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             return;
         }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

@@ -233,7 +233,7 @@ pub(super) fn union_http(entries: impl IntoIterator<Item = Value>) -> (Vec<Value
                 && other["http"]["password"].as_str().is_some_and(|p| !p.is_empty())
             {
                 if let Some(marker) = other.get("authToken") { first["authToken"] = marker.clone(); }
-                let http = first["http"].as_object_mut().expect("HTTP base is an object");
+                let Some(http) = first.get_mut("http").and_then(Value::as_object_mut) else { continue };
                 http.remove("username");
                 http.insert("password".into(), other["http"]["password"].clone());
             }

@@ -25,7 +25,7 @@ impl<'de> Deserialize<'de> for WireTimestampI64 {
             fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireTimestampI64(None)) }
             fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(WireTimestampI64(None)) }
             fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(WireTimestampI64(Some(v))) }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(WireTimestampI64(Some(i64::try_from(v).unwrap_or_else(|_| (v as f64) as i64)))) }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(WireTimestampI64(Some(i64::try_from(v).unwrap_or(i64::MAX)))) }
             fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> { Ok(WireTimestampI64((v.is_finite() && v >= 0.0).then_some(v as i64))) }
             fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(WireTimestampI64(None)) }
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {

@@ -276,9 +276,7 @@ impl RpcHoldManager {
         }
         let mut earliest: Option<Instant> = None;
         for (&hid, &state) in &self.states {
-            if host.tab(hid).is_none() {
-                return None;
-            }
+            host.tab(hid)?;
             let ongoing = busy_agent_tabs.contains(&hid);
             match (state, ongoing) {
                 (HoldState::Active, true) => {}

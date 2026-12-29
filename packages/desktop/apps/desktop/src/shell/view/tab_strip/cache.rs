@@ -42,9 +42,7 @@ pub(super) fn slot_ver<T: 'static>(s: &App, slot: &'static Slot<T>) -> CellVer {
 /// streaming deltas or when the outbox is empty.
 #[inline]
 pub(super) fn transcript_signal_version(s: &App) -> Option<CellVer> {
-    if Tracked::untracked(&s.unsent).session_ids().next().is_none() {
-        return None;
-    }
+    Tracked::untracked(&s.unsent).session_ids().next()?;
     let (cell, ver) = cell_ver(&s.transcripts);
     Some(s.transcript_edits.session_signal_version(cell, ver))
 }
@@ -491,12 +489,12 @@ pub(super) struct StripOverlay {
 }
 
 #[inline]
-fn title_to_cached(title: &Cow<'_, str>, is_fallback: bool, session_row: Option<usize>) -> CachedTitle {
+fn title_to_cached(title: Cow<'_, str>, is_fallback: bool, session_row: Option<usize>) -> CachedTitle {
     if is_fallback {
         return CachedTitle::Fallback;
     }
     match title {
-        Cow::Owned(owned) => CachedTitle::Owned(owned.as_str().into()),
+        Cow::Owned(owned) => CachedTitle::Owned(owned.into_boxed_str()),
         Cow::Borrowed(_) => match session_row {
             Some(row) => CachedTitle::SessionTrimmed(row),
             None => CachedTitle::TabTrimmed,
@@ -540,11 +538,11 @@ pub(super) fn build_cached_strip_data(
     for &tab_i in indices {
         let Some(t) = tabs_ref.get(tab_i) else { continue };
         let draft = t.is_draft();
-        let (title_cow, title_cached, dir_session, dir, project, project_cached) = if draft {
+        let (title_cow, is_fallback, dir_session, dir, project, project_cached) = if draft {
             let project = super::draft_project(s, t);
             (
                 super::draft_label(s),
-                CachedTitle::Fallback,
+                true,
                 None,
                 t.directory.as_str(),
                 project,
@@ -552,20 +550,18 @@ pub(super) fn build_cached_strip_data(
             )
         } else if t.server != *here {
             let (title_cow, is_fallback) = super::classify_tab_title(&t.title);
-            let title_cached = title_to_cached(&title_cow, is_fallback, None);
             let project = s.checkout.project(&t.server, &t.id);
             let project_cached = if project.is_some() { CachedProject::Parked } else { CachedProject::None };
-            (title_cow, title_cached, None, t.directory.as_str(), project, project_cached)
+            (title_cow, is_fallback, None, t.directory.as_str(), project, project_cached)
         } else {
             let row = (!sessions_ref.is_empty()).then(|| s.session_index(&t.id)).flatten();
             let info = row.and_then(|r| sessions_ref.get(r));
             let session_row = info.and(row);
             let raw_title = info.map_or(t.title.as_str(), |i| &*i.title);
             let (title_cow, is_fallback) = super::classify_tab_title(raw_title);
-            let title_cached = title_to_cached(&title_cow, is_fallback, session_row);
             let dir = info.map_or(t.directory.as_str(), |i| i.directory.as_str());
             let project = super::active_project(s, info, dir);
-            (title_cow, title_cached, session_row, dir, project, project_to_cached(projects_ref, project))
+            (title_cow, is_fallback, session_row, dir, project, project_to_cached(projects_ref, project))
         };
         let uid = t.uid_str();
         let multi = sel_on
@@ -601,7 +597,7 @@ pub(super) fn build_cached_strip_data(
         )
             .hash(&mut h);
         cached_tabs.push(CachedTabData {
-            title: title_cached,
+            title: title_to_cached(title_cow, is_fallback, dir_session),
             dir_session,
             project: project_cached,
             mark_closed,

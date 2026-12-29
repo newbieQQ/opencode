@@ -276,7 +276,7 @@ impl Feature<App> for McpFeature {
                     split::render_overlay(s, p, cx, SplitOverlay::Mcp)
                 })
                 .above(crate::connect::WELCOME_OVERLAY_ID)
-                .with_key(|s, ev, tx| split::key_mcp(s, ev, tx))
+                .with_key(split::key_mcp)
                 // Visually above `connect`, runs after `connect` so an open Connect dialog handles
                 // Escape/picker keys ahead of `mcp::key`'s global `Bind::McpToggle` (`mod+;`).
                 .after_key(crate::connect::OVERLAY_ID)

@@ -13,8 +13,9 @@
 
 use std::cell::Cell;
 
-use rune::{ChromeInsets, Color, Titlebar};
+use rune::{Color, Cx, Titlebar};
 
+use crate::App;
 use crate::layout_state::TabLayout;
 
 /// The titlebar the window declares at launch (`App::titlebar`): Desktop's 44pt on Windows
@@ -127,7 +128,9 @@ pub(crate) fn saved_mac_titlebar() -> Titlebar {
 /// every zoom: 44pt zoomed out (`44 / min(zoom, 1)` in the shell, as Desktop's), and 44 shell
 /// points zoomed in.
 /// `notch`: the browser reports a top safe area (a phone's status bar or camera housing).
-pub(crate) fn set_chrome(insets: ChromeInsets, zoom: f32, scale: f32, layout: TabLayout, narrow: bool, bottom: bool, notch: bool, reserve_row: bool) {
+pub(crate) fn set_chrome(cx: &Cx<App>, zoom: f32, layout: TabLayout, narrow: bool, bottom: bool, notch: bool, reserve_row: bool) {
+    let insets = cx.chrome_insets();
+    let scale = cx.env().scale;
     // Rune's own frame on Linux reports the titlebar's height, as Windows' does; a native frame
     // reports none.
     let caption_row = WINDOWS || (cfg!(target_os = "linux") && insets.height > 0.0);

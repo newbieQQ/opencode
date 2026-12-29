@@ -382,7 +382,7 @@ pub(crate) fn precompute_plan(sid: &str, path: &str, raw_text: &str) -> Prebuilt
         RawDocPlan::Eager { headings: Box::from([]), images: false, math: false }
     } else {
         let full_blocks = parse_with(src, super::DIALECT);
-        match try_build_virtual(sid, path, 0, 0, split.rest, &split.body, &full_blocks) {
+        match try_build_virtual(sid, path, 0, 0, &split, &full_blocks) {
             Some(vdoc) => RawDocPlan::Virtual(Box::new(vdoc)),
             None => RawDocPlan::Eager {
                 headings: scan_eager_headings(src, &full_blocks).into_boxed_slice(),
@@ -400,15 +400,14 @@ pub(super) fn build_plan(
     path: &str,
     keys_rev: u64,
     doc_rev: u64,
-    body_rest: usize,
-    body: &Cow<'_, str>,
+    split: &frontmatter::Split<'_>,
 ) -> DocPlan {
-    let src: &str = body.as_ref();
+    let src = split.body.as_ref();
     if src.is_empty() || u32::try_from(src.len()).is_err() {
         return DocPlan::Eager { headings: Rc::from([]), images: false, math: false };
     }
     let full_blocks = parse_cached_with(src, super::DIALECT);
-    let Some(vdoc) = try_build_virtual(sid, path, keys_rev, doc_rev, body_rest, body, &full_blocks)
+    let Some(vdoc) = try_build_virtual(sid, path, keys_rev, doc_rev, split, &full_blocks)
     else {
         return DocPlan::Eager {
             headings: Rc::from(scan_eager_headings(src, &full_blocks)),
@@ -424,11 +423,10 @@ fn try_build_virtual(
     path: &str,
     keys_rev: u64,
     doc_rev: u64,
-    body_rest: usize,
-    body: &Cow<'_, str>,
+    split: &frontmatter::Split<'_>,
     full_blocks: &[Block],
 ) -> Option<VirtualDoc> {
-    let src: &str = body.as_ref();
+    let src = split.body.as_ref();
     let floor = virtual_row_floor(src.len(), full_blocks);
     if full_blocks.len() < floor {
         return None;
@@ -515,7 +513,7 @@ fn try_build_virtual(
         return None;
     }
 
-    assemble_virtual_doc(sid, path, keys_rev, doc_rev, body_rest, body, full_blocks, ref_defs, raw_rows)
+    assemble_virtual_doc(sid, path, keys_rev, doc_rev, split, full_blocks, ref_defs, raw_rows)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -524,13 +522,12 @@ fn assemble_virtual_doc(
     path: &str,
     keys_rev: u64,
     doc_rev: u64,
-    body_rest: usize,
-    body: &Cow<'_, str>,
+    split: &frontmatter::Split<'_>,
     full_blocks: &[Block],
     ref_defs: Box<str>,
     raw_rows: Vec<(Range<usize>, Range<usize>, bool)>,
 ) -> Option<VirtualDoc> {
-    let src: &str = body.as_ref();
+    let src = split.body.as_ref();
     let block_dirs: Vec<Option<Direction>> = full_blocks.iter().map(block_dir).collect();
     let root_dir = block_dirs.iter().copied().flatten().next();
 
@@ -659,7 +656,7 @@ fn assemble_virtual_doc(
         cum_tasks = cum_tasks.saturating_add(t_n);
     }
 
-    let owned_body = match body {
+    let owned_body = match &split.body {
         Cow::Borrowed(s) if rows.len() > 10_000 => Some((*s).into()),
         Cow::Borrowed(_) => None,
         Cow::Owned(s) => Some(s.clone().into_boxed_str()),
@@ -669,7 +666,7 @@ fn assemble_virtual_doc(
         pane_tag: pane_tag(sid, path),
         keys_rev,
         doc_rev,
-        body_rest,
+        body_rest: split.rest,
         body_len: src.len(),
         owned_body,
         ref_defs,

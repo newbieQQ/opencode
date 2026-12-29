@@ -73,6 +73,8 @@ enum LoadPhase {
     Initialized,
 }
 
+type PluginPage = (String, String, El, Option<El>);
+
 /// `Copy` vtable of plain function pointers returned across the `#[rune::split("settings")]` boundary.
 #[derive(Clone, Copy)]
 pub(crate) struct SettingsModule {
@@ -100,7 +102,7 @@ pub(crate) struct SettingsModule {
     pub(crate) on_invalidate: fn(&mut App, SettingsInvalidation<'_>),
     pub(crate) sync_appearance_fields: fn(&mut App),
     pub(crate) plugin_server_row: fn(&App, &Pal, &str) -> Option<El>,
-    pub(crate) plugin_page_view: fn(&App, &Pal, &str) -> Option<(String, String, El, Option<El>)>,
+    pub(crate) plugin_page_view: fn(&App, &Pal, &str) -> Option<PluginPage>,
     pub(crate) plugin_sections_for_page: fn(&App, &Pal, &str) -> Vec<El>,
     pub(crate) plugin_extensions_section: fn(&App, &Pal) -> Option<El>,
     pub(crate) developer_section: fn(&App, &Pal) -> Option<El>,

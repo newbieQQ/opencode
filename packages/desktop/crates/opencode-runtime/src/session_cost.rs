@@ -19,6 +19,7 @@ const MAX_TRACKED_CELLS: usize = 128;
 
 /// Per-`Tracked::id(&sessions)` counter of ignored mutation deltas so narrow epochs advance
 /// only on relevant writes and conservatively advance on any un-instrumented write.
+#[derive(Default)]
 pub struct BumpCounter(RefCell<Vec<(u64, u64, u64)>>);
 
 impl BumpCounter {

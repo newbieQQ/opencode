@@ -179,7 +179,7 @@ pub(in super::super) fn cleanup_tab_uploads(app: &dyn BrowserRpcHost, host_id: u
     if !root.join(UPLOADS_MARKER).is_file() {
         return;
     }
-    let _ = std::fs::remove_dir_all(root.join(host_id.to_string()));
+    std::fs::remove_dir_all(root.join(host_id.to_string())).ok();
 }
 
 fn stage_files(profile_dir: &Path, host_id: u64, files: &[WireFile]) -> Result<Vec<String>, String> {

@@ -314,11 +314,8 @@ pub(super) fn write_confined_atomic(root: &str, path: &str, bytes: &[u8], create
     }
     if let Err(e) = rename_with_retry(&tmp_path, &final_target) {
         #[cfg(windows)]
-        if let Ok(mut p) = std::fs::metadata(&tmp_path).map(|m| m.permissions())
-            && p.readonly()
-        {
-            p.set_readonly(false);
-            std::fs::set_permissions(&tmp_path, p).ok();
+        if let Ok(meta) = std::fs::symlink_metadata(&tmp_path) {
+            net_trust::sidecar::clear_readonly_bit(&tmp_path, &meta);
         }
         std::fs::remove_file(&tmp_path).ok();
         return Err(format!("atomic rename failed: {e}"));

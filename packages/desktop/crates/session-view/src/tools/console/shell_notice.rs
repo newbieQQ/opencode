@@ -94,12 +94,12 @@ thread_local! {
 }
 
 pub(super) fn clear_on_rest() {
-    let _ = FINISHED_INDEX.try_with(|cell| {
+    FINISHED_INDEX.try_with(|cell| {
         if let Ok(mut list) = cell.try_borrow_mut() {
             list.clear();
             list.shrink_to_fit();
         }
-    });
+    }).ok();
 }
 
 /// Approximate index-owned heap bytes (excluding `Arc<ShellFinished>` payloads owned by the

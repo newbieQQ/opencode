@@ -238,7 +238,7 @@ impl TabSurface {
     /// (preserving straight alpha; `native_surface/video.wgsl` premultiplies during sampling).
     fn push_native_rgba(&self, state: &mut CpuFrameState, width: u32, height: u32, mut rgba: Vec<u8>) -> bool {
         use rune::native_surface::{ByteFrame, ColorInfo, Format};
-        for px in rgba.chunks_exact_mut(4) { px.swap(0, 2); }
+        for px in rgba.as_chunks_mut::<4>().0 { px.swap(0, 2); }
         let (cap, id) = (rgba.capacity(), state.alloc_native_id());
         let frame = ByteFrame { width, height, format: Format::Bgra, color: ColorInfo::default(), planes: [rgba, Vec::new()] };
         if self.surface.push_bytes(frame, id).is_err() { return false; }
@@ -362,7 +362,7 @@ pub(crate) fn bgra_premul_to_straight_rgba_in_place(buf: &mut [u8]) {
         table
     };
 
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a == 255 {
             px.swap(0, 2);
@@ -567,9 +567,9 @@ pub(crate) fn preview_with_mode(cpu_pixels_mode: Arc<AtomicU8>) -> TabSurface {
         const W: u32 = 640;
         const H: u32 = 360;
         let mut bgra = vec![0u8; (W as usize) * (H as usize) * 4];
-        for (y, row) in bgra.chunks_exact_mut((W as usize) * 4).enumerate() {
+        for (y, row) in bgra.as_chunks_mut::<{ W as usize * 4 }>().0.iter_mut().enumerate() {
             let luma = (24 + (y * 180) / (H as usize)) as u8;
-            for px in row.chunks_exact_mut(4) {
+            for px in row.as_chunks_mut::<4>().0 {
                 px[0] = luma;
                 px[1] = luma;
                 px[2] = luma;

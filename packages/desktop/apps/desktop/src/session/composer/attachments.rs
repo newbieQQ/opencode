@@ -9,14 +9,14 @@ pub(crate) mod split;
 pub(crate) mod undo;
 
 pub use opencode_feature_composer_input::attachments::{
-    Attach, AttachMut, AttachQueue, AttachRef, AttachmentsHost, ContextFile, Copied, FailKind,
-    Failed, MAX_BYTES, MediaStore, PendingHandleEntry, PendingHandlePhase, PendingHandles,
-    PreparedImage, identity, inline_images, inputs, mime_for, name_of,
-    native_mime, native_mime_for, path_lines, prepare_images, push_unique, reconcile, uploads,
-    view_image, viewer,
+    Attach, AttachMut, AttachQueue, AttachRef, AttachmentsHost, MAX_BYTES, MediaStore,
+    PreparedImage, identity, inline_images, name_of, native_mime, path_lines, prepare_images,
+    reconcile, viewer,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use opencode_feature_composer_input::attachments::{attach_handles, from_path, head};
+#[cfg(feature = "perf-monitor")]
+pub use opencode_feature_composer_input::attachments::uploads;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+pub use opencode_feature_composer_input::attachments::view_image;
 
 use std::path::Path;
 
@@ -465,7 +465,7 @@ impl Feature<App> for ComposerInputFeature {
                 .when(|s| s.has_composer() && !s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()),
         );
         builder.add_command(
-            CommandEntry::<App>::from_key("prompt.stop", opencode_i18n::key!("command.prompt.stop"), crate::commands::order::PROMPT_STOP, |s, tx| crate::stop::press(s, tx))
+            CommandEntry::<App>::from_key("prompt.stop", opencode_i18n::key!("command.prompt.stop"), crate::commands::order::PROMPT_STOP, crate::stop::press)
                 .bind_id(Bind::Stop.id())
                 .when(|s| matches!(&*s.route, crate::Route::Session { id, .. } if s.busy(id))),
         );

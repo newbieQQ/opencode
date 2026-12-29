@@ -63,8 +63,9 @@ pub fn step_oversized_gate(state: &mut OversizedGcGate, event: OversizedGcEvent)
 ///   burst drain).
 /// - Freshly booted `Uncollected` VMs always run one bounded incremental `Session::gc_step()`
 ///   first (`Uncollected -> Warming`) instead of a blind `FullCollect` with no settle window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VmGcState<A = VmActivity> {
+    #[default]
     Uncollected,
     /// Stepped incrementally once since start; waits to settle before its initial `FullCollect`.
     Warming { last_activity: A, dirty_sweeps: u8 },
@@ -74,12 +75,6 @@ pub enum VmGcState<A = VmActivity> {
     /// `last_bytes > MAX_ACTIVE_FULL_GC_BYTES` (deferred to the 5-minute maintenance escape hatch
     /// or full host rest).
     Dirty { last_activity: A, last_bytes: usize, dirty_sweeps: u8 },
-}
-
-impl<A> Default for VmGcState<A> {
-    fn default() -> Self {
-        Self::Uncollected
-    }
 }
 
 impl<A> VmGcState<A> {

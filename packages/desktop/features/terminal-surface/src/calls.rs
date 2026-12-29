@@ -456,7 +456,7 @@ pub fn create(host: &mut dyn TerminalSurfaceHost, srv: &Server, ws_key: &str, se
     }
     ws.failure = None;
     ws.call = Call::Creating;
-    host.spawn_job(TerminalJob::Create { ws: ws_key.to_owned(), session, create, launch, after });
+    host.spawn_job(TerminalJob::Create { ws: ws_key.to_owned(), session, create: Box::new(create), launch, after });
 }
 
 /// Retries loading/starting terminals for an empty failed workspace (Retry button on `ws.failure`).

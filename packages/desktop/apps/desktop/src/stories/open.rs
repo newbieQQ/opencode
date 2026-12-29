@@ -42,7 +42,7 @@ pub fn setup(s: &mut App, at: usize) {
     s.pages.set(pages);
     s.transcripts.remove(TARGET);
     *s.opening = None;
-    s.composer_ext.attach = Default::default();
+    *s.composer_ext.attach = Default::default();
     s.composer_ext.attach.fixture_media(MEDIA, prefetched.then(|| png.clone()));
     *s.route = Route::here("ses_open_previous".into());
     s.transcripts.insert("ses_open_previous".into(), Transcript::new("ses_open_previous".into(), vec![Message::User { id:"story_previous".into(), text:"Keep this session visible while the dashboard review gets ready.".into() }]));

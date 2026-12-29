@@ -203,12 +203,12 @@ fn read_reparse_target(handle: HANDLE, expected_tag: u32) -> Option<(String, boo
     };
     let start = base.checked_add(sub_off)?;
     let end = start.checked_add(sub_len)?;
-    if sub_len == 0 || sub_len % 2 != 0 || end > len {
+    if sub_len == 0 || !sub_len.is_multiple_of(2) || end > len {
         return None;
     }
     let wide: Vec<u16> = buf[start..end]
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>().0.iter().copied()
+        .map(u16::from_le_bytes)
         .collect();
     Some((String::from_utf16(&wide).ok()?, relative))
 }

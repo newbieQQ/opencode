@@ -283,6 +283,7 @@ fn step_one_job(mut job: StepRequest, guard: ActiveGuard, budget: StepBudget) ->
     if guard.is_cancelled() {
         return false;
     }
+    #[expect(clippy::large_enum_variant, reason = "Transient stack handoff avoids allocating under the pool lock for every highlight slice")]
     enum Checkout {
         Stale,
         Live(SyntaxSession),

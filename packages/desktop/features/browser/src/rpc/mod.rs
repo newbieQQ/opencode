@@ -555,7 +555,7 @@ pub fn poll(app: &mut dyn BrowserRpcHost, tx: &mut Tx) -> bool {
                     att.fetch_aborts.remove(&req_id);
                     match res {
                         Ok(cmd) => {
-                            ui_changed |= exec::start_command(att, app, conn_id, req_id, cmd, now, waker.clone(), tx);
+                            ui_changed |= exec::start_command(att, app, (conn_id, req_id), cmd, now, waker.clone(), tx);
                         }
                         Err(err) => match err.into_kind() {
                             RpcCallErrorKind::InvalidInput(msg) => {

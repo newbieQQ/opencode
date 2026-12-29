@@ -290,6 +290,7 @@ pub trait TimelineHost: Sized + 'static {
     /// Return false to let the gallery expand inline when a host has no Media panel.
     fn open_turn_media(&mut self, _session: &str, _messages: &[String], _tx: &mut Tx) -> bool { false }
     /// Verifies and resolves a video or audio file strictly on an explicit user click on Play.
+    #[expect(clippy::too_many_arguments, reason = "Keep the public TimelineHost callback compatible with external hosts")]
     fn load_reply_media(&mut self, _kind: media::ClipKind, _key: &media::ClipKey, _token: u64, _path: &str, _folder: Option<&str>, _lookup: bool, _tx: &mut Tx) -> media::ReplyMediaLoad { media::ReplyMediaLoad::Failed }
 
     fn open_link(&mut self, _url: &str, _tx: &mut Tx) {}

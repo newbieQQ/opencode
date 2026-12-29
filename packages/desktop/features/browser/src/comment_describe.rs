@@ -139,12 +139,12 @@ impl PendingDescribe {
             && let Some(resp) = b.host.take_cdp_response(req_id)
         {
             b.overlay.describe.call = None;
-            let _ = b.host.send_typed_cdp(
+            b.host.send_typed_cdp(
                 tab_id,
                 "Runtime.releaseObject",
                 json!({ "objectId": oid }),
                 None,
-            );
+            ).ok();
             let mut got_rect = false;
             if let Ok(val) = resp
                 && let Some(obj) = val.pointer("/result/value").and_then(Value::as_object)

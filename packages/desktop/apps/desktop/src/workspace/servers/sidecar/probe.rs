@@ -71,10 +71,10 @@ pub(super) fn normalize_origin(raw: &str) -> Option<String> {
     let mut parsed = url::Url::parse(raw.trim()).ok()?;
     match parsed.host_str() {
         Some("0.0.0.0" | "localhost") => {
-            let _ = parsed.set_host(Some("127.0.0.1"));
+            parsed.set_host(Some("127.0.0.1")).ok()?;
         }
         Some("[::]" | "::") => {
-            let _ = parsed.set_host(Some("[::1]"));
+            parsed.set_host(Some("[::1]")).ok()?;
         }
         _ => {}
     }

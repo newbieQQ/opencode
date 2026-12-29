@@ -138,7 +138,7 @@ struct FenceSessionEntry {
 /// Explicit per-fence syntax cache slot: either an active incremental [`SyntaxSession`] or a
 /// zero-lexer-RAM `Oversized` marker for single fences whose lexer state exceeded `1 MiB`.
 enum FenceSlot {
-    Active(FenceSessionEntry),
+    Active(Box<FenceSessionEntry>),
     Oversized { last_used: u64 },
 }
 
@@ -307,7 +307,7 @@ impl FenceSyntaxCacheInner {
 
     #[inline]
     fn single_entry_overhead() -> usize {
-        size_of::<Self>().saturating_add(size_of::<(u16, FenceSlot)>() + 1)
+        size_of::<Self>().saturating_add(size_of::<(u16, FenceSlot)>() + 1 + size_of::<FenceSessionEntry>())
     }
 
     /// Disjoint wrapper/table bytes reported under `app.files.markdown` (excludes
@@ -318,7 +318,8 @@ impl FenceSyntaxCacheInner {
             .entries
             .capacity()
             .saturating_mul(size_of::<(u16, FenceSlot)>() + 1);
-        size_of::<Self>().saturating_add(map_b)
+        let active = self.entries.values().filter(|slot| matches!(slot, FenceSlot::Active(_))).count();
+        size_of::<Self>().saturating_add(map_b).saturating_add(active.saturating_mul(size_of::<FenceSessionEntry>()))
     }
 
     /// Full bytes (wrapper table + `SyntaxSession` memory) used for internal LRU eviction against
@@ -537,12 +538,12 @@ impl FenceSyntaxCacheInner {
             let mut grew = false;
             let slot = self.entries.entry(fence_idx).or_insert_with(|| {
                 grew = true;
-                FenceSlot::Active(FenceSessionEntry {
+                FenceSlot::Active(Box::new(FenceSessionEntry {
                     session: SyntaxSession::new(Some(lang), full_code),
                     phase: FencePhase::Done,
                     settled_gen: 0,
                     last_used: tick,
-                })
+                }))
             });
             let FenceSlot::Active(entry) = slot else {
                 return (BandSpans::Empty, false, false);

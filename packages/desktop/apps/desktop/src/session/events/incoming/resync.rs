@@ -226,7 +226,7 @@ fn drop_phase(s: &App, key: &ServerKey) {
 
 fn settle_and_wake(s: &mut App, key: &ServerKey, tx: Option<&mut Tx>) {
     if let Some(tx) = tx {
-        if matches!(&*Tracked::untracked(&s.route), Route::Session { server, .. } if server == key) {
+        if matches!(Tracked::untracked(&s.route), Route::Session { server, .. } if server == key) {
             session_view::line_reveal::settle(s, tx);
             session_view::jump::settle_in_place(s, tx);
         }
@@ -314,7 +314,7 @@ fn discard_and_resync_server(s: &mut App, key: &ServerKey, mut tx: Option<&mut T
     }
 }
 
-fn discard_and_resync_member(s: &mut App, key: &ServerKey, mut tx: Option<&mut Tx>) {
+fn discard_and_resync_member(s: &mut App, key: &ServerKey, tx: Option<&mut Tx>) {
     let _ = with_target_server(s, key, |s| {
         if !boot_synced(s, key) {
             return;
@@ -324,7 +324,7 @@ fn discard_and_resync_member(s: &mut App, key: &ServerKey, mut tx: Option<&mut T
         s.stream_back();
         s.resync_view();
         s.note_tab_titles();
-        settle_and_wake(s, key, tx.as_deref_mut());
+        settle_and_wake(s, key, tx);
     });
 }
 
@@ -353,7 +353,7 @@ fn kick_candidate_pending_reads(s: &mut App, server: &ServerKey) -> bool {
                 push_sid(&mut sids, p.session());
             }
         }
-        let open_id = match &*Tracked::untracked(&s.route) {
+        let open_id = match Tracked::untracked(&s.route) {
             Route::Session { id, server: route_srv }
                 if route_srv == server && !Tracked::untracked(&s.queue.starts).has(id) =>
             {
@@ -624,7 +624,7 @@ pub(super) fn snapshot_resident_meta(s: &App) -> Vec<ResidentMeta> {
     {
         return Vec::new();
     }
-    let open = match &*Tracked::untracked(&s.route) {
+    let open = match Tracked::untracked(&s.route) {
         Route::Session { id, server } if server == key => Some(id.as_str()),
         _ => None,
     };

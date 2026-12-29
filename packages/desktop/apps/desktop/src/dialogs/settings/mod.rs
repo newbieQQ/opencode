@@ -665,7 +665,7 @@ pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
 /// Focuses the open session's heading instead of the composer under a screen reader so closing
 /// a dialog or Settings does not yank browse mode into focus mode.
 pub(crate) fn focus_session_heading_or_composer(s: &mut App, blur_fallback: bool, tx: &mut Tx) {
-    if let crate::Route::Session { id, .. } = &*rune::Tracked::untracked(&s.route)
+    if let crate::Route::Session { id, .. } = rune::Tracked::untracked(&s.route)
         && crate::speech::system_screen_reader_active(s, tx)
     {
         let heading = if s.session_untracked(id).is_some_and(|info| info.parent.is_some()) { "title" } else { "title-heading" };

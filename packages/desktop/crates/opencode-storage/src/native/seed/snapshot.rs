@@ -313,7 +313,7 @@ impl Drop for Snapshot {
     fn drop(&mut self) {
         self.conn.take();
         if let Source::Copy { dir } = &self.source {
-            let _ = fs::remove_dir_all(dir);
+            drop(fs::remove_dir_all(dir));
         }
     }
 }
@@ -472,7 +472,7 @@ fn open_copy(src_db: &Path, scratch_parent: &Path) -> Result<Snapshot, SnapshotE
             Ok(())
         })();
         if let Err(e) = copied {
-            let _ = fs::remove_dir_all(&dir);
+            drop(fs::remove_dir_all(&dir));
             last_err = super::SeedFailure::Transient(e);
             continue;
         }
@@ -489,18 +489,18 @@ fn open_copy(src_db: &Path, scratch_parent: &Path) -> Result<Snapshot, SnapshotE
                     }
                     Ok(other) => {
                         drop(conn);
-                        let _ = fs::remove_dir_all(&dir);
+                        drop(fs::remove_dir_all(&dir));
                         last_err = super::SeedFailure::Invalid(format!("integrity_check failed: {other}"));
                     }
                     Err(e) => {
                         drop(conn);
-                        let _ = fs::remove_dir_all(&dir);
+                        drop(fs::remove_dir_all(&dir));
                         last_err = super::SeedFailure::sqlite(e);
                     }
                 }
             }
             Err(e) => {
-                let _ = fs::remove_dir_all(&dir);
+                drop(fs::remove_dir_all(&dir));
                 last_err = super::SeedFailure::sqlite(e);
             }
         }
@@ -511,7 +511,7 @@ fn open_copy(src_db: &Path, scratch_parent: &Path) -> Result<Snapshot, SnapshotE
 
 pub(super) enum PickResult {
     None,
-    Picked(PathBuf, Snapshot),
+    Picked(PathBuf, Box<Snapshot>),
     Failed(super::SeedFailure),
 }
 
@@ -597,7 +597,7 @@ pub(super) fn pick_dir(dirs: &[PathBuf], scratch_parent: &Path, in_place: bool) 
             DirProbe::Absent => continue,
             DirProbe::Error(why) => return PickResult::Failed(super::SeedFailure::Transient(why)),
             DirProbe::LegacyOnly => {
-                return PickResult::Picked(dir.clone(), Snapshot { source: Source::LegacyOnly, conn: None });
+                return PickResult::Picked(dir.clone(), Box::new(Snapshot { source: Source::LegacyOnly, conn: None }));
             }
             DirProbe::HasDb => {
                 let snap = match in_place
@@ -610,7 +610,7 @@ pub(super) fn pick_dir(dirs: &[PathBuf], scratch_parent: &Path, in_place: bool) 
                     Err(SnapshotErr::Failed(why)) => return PickResult::Failed(*why),
                 };
                 match snap.has_table("state").and_then(|state| if state { Ok(true) } else { snap.has_table("document") }) {
-                    Ok(true) => return PickResult::Picked(dir.clone(), snap),
+                    Ok(true) => return PickResult::Picked(dir.clone(), Box::new(snap)),
                     Err(_) if !snap.held() => return PickResult::Failed(super::SeedFailure::Transient("drafts.sqlite changed during schema read".into())),
                     Err(e) => return PickResult::Failed(super::SeedFailure::sqlite(e)),
                     Ok(false) => {}
@@ -619,7 +619,7 @@ pub(super) fn pick_dir(dirs: &[PathBuf], scratch_parent: &Path, in_place: bool) 
                     return PickResult::Failed(super::SeedFailure::Transient("drafts.sqlite changed during schema read".into()));
                 }
                 match super::legacy::has_legacy_dat_files(dir) {
-                    Ok(true) => return PickResult::Picked(dir.clone(), Snapshot { source: Source::LegacyOnly, conn: None }),
+                    Ok(true) => return PickResult::Picked(dir.clone(), Box::new(Snapshot { source: Source::LegacyOnly, conn: None })),
                     Err(e) => return PickResult::Failed(super::SeedFailure::Transient(e)),
                     Ok(false) => {}
                 }

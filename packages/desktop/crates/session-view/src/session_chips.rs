@@ -119,11 +119,7 @@ fn note_label_flags(label: &str, added: &mut RewriteAdded) {
                     added.has_math_word = true;
                 }
             }
-            b'.' => {
-                if !added.has_video && matches_video_ext(&bytes[i + 1..]) {
-                    added.has_video = true;
-                }
-            }
+            b'.' if !added.has_video && matches_video_ext(&bytes[i + 1..]) => added.has_video = true,
             _ => {}
         }
         i += 1;

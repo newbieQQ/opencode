@@ -212,13 +212,13 @@ fn spawn_session_probe(s: &mut App, session_id: String) -> Receiver<LookupOutcom
         .collect();
     let waker = (*s.waker).clone();
     let (send, recv) = mpsc::channel();
-    let _ = rune::task::spawn("deep-link-session", move || {
+    rune::task::spawn("deep-link-session", move || {
         let outcome = run_parallel_probe(candidates, &session_id);
-        let _ = send.send(outcome);
+        send.send(outcome).ok();
         if let Some(w) = waker {
             w();
         }
-    });
+    }).ok();
     recv
 }
 
@@ -247,7 +247,7 @@ fn run_parallel_probe(candidates: Vec<Candidate>, session_id: &str) -> LookupOut
         let sid = session_id.to_owned();
         if rune::task::spawn("deep-link-probe", move || {
             let info = fetch_session_info(&srv, &sid, SESSION_LOOKUP_TIMEOUT);
-            let _ = tx.send((idx, info));
+            tx.send((idx, info)).ok();
         })
         .is_ok()
         {

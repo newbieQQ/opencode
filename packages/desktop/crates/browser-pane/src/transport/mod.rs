@@ -664,7 +664,7 @@ pub(crate) fn wire_stream(
                 match raw_rx.try_recv() {
                     Ok(next) => pending_first = Some(next),
                     Err(_) => {
-                        let _ = writer.shutdown(std::net::Shutdown::Both);
+                        writer.shutdown(std::net::Shutdown::Both).ok();
                         break;
                     }
                 }

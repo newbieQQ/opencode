@@ -172,7 +172,7 @@ fn prompt(v: &mut Vec<Ev>, id: &str, text: &str, delivery: &str, at: f64, lands:
 }
 
 /// 1. The recording that opened the audit: words, Ran 3 commands, a report, a blocking call with its hint, and a
-/// second report that waits under Working until the step ends.
+///    second report that waits under Working until the step ends.
 fn subagent_completion() -> Vec<Ev> {
     let mut v = Vec::new();
     begin(&mut v, M[0], 0.1);
@@ -238,7 +238,7 @@ fn updates_and_tools() -> Vec<Ev> {
 }
 
 /// 4. Words stream over Working, a thought, a long shell call that shows Move to background
-/// and returns, then more words.
+///    and returns, then more words.
 fn streaming_lane() -> Vec<Ev> {
     let mut v = Vec::new();
     begin(&mut v, M[0], 0.1);
@@ -309,7 +309,7 @@ fn burst() -> Vec<Ev> {
 }
 
 /// 8. An empty thought, then a streaming one, then a trailing one: each becomes the shell group
-/// beside it instead of bouncing above or below it.
+///    beside it instead of bouncing above or below it.
 fn thinking_to_tool_group() -> Vec<Ev> {
     let mut v = Vec::new();
     begin(&mut v, M[0], 0.1);
@@ -331,7 +331,7 @@ fn thinking_to_tool_group() -> Vec<Ev> {
 }
 
 /// 9. A turn of two steps ends with the code footer, then a follow-up prompt's turn ends with
-/// the prose footer.
+///    the prose footer.
 fn turn_actions_and_end() -> Vec<Ev> {
     let mut v = Vec::new();
     // The fence opens on a line of its own: "Here is the patch:" streams without a newline.
@@ -369,7 +369,7 @@ fn empty_text() -> Vec<Ev> {
 }
 
 /// 11. A retry countdown that clears, an aborted step under its Interrupted divider, then a step
-/// that fails with an error row.
+///     that fails with an error row.
 fn retry_and_interrupted(base_ms: f64) -> Vec<Ev> {
     let mut v = Vec::new();
     begin(&mut v, M[0], 0.1);
@@ -394,10 +394,10 @@ const C: [&str; 8] = ["msg_zzzzcont_01", "msg_zzzzcont_02", "msg_zzzzcont_03", "
 const STOP: f64 = 29.2;
 
 /// 0. One uninterrupted session from rest (`base_ms`: the epoch at its start), each transition
-/// in its natural place: thoughts and shells (Ran 1, 2, 3 commands), a background subagent that
-/// reports back while a shell runs, prose and a code block ending turn 1, a follow-up prompt and
-/// its shell, a steer that lands as that shell returns and opens turn 3, a retry that clears,
-/// and a Stop while turn 3's shell runs.
+///    in its natural place: thoughts and shells (Ran 1, 2, 3 commands), a background subagent that
+///    reports back while a shell runs, prose and a code block ending turn 1, a follow-up prompt and
+///    its shell, a steer that lands as that shell returns and opens turn 3, a retry that clears,
+///    and a Stop while turn 3's shell runs.
 fn continuous(base_ms: f64) -> Vec<Ev> {
     let mut v = Vec::new();
     // Turn 1: Thinking, a shell, Thinking, a shell, Thinking, a shell.
@@ -472,7 +472,7 @@ fn open(s: &mut App, tx: &mut Play<App>) {
         s.finish_stream();
     }
     let v = *s.fixture_run.variant;
-    s.settings.smooth_timeline = Some(v % 2 == 0);
+    s.settings.smooth_timeline = Some(v.is_multiple_of(2));
     let id = sid(s);
     if v == 28 {
         large_history(s, &id);
@@ -500,7 +500,7 @@ fn open(s: &mut App, tx: &mut Play<App>) {
         9 => turn_actions_and_end(),
         10 => empty_text(),
         11 => retry_and_interrupted(base_ms),
-        1 | _ => subagent_completion(),
+        _ => subagent_completion(),
     };
     let first = if v / 2 == 0 { C[0] } else { M[0] };
     let at = *s.clock + 0.3;

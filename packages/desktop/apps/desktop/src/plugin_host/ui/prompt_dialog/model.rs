@@ -102,7 +102,7 @@ impl PromptDialogRequest {
                 ActivePromptDialogKind::Select { spec, selected, filter }
             }
         };
-        ActivePromptDialog { meta: self.meta, kind }
+        ActivePromptDialog { meta: Box::new(self.meta), kind }
     }
 }
 
@@ -116,7 +116,7 @@ pub enum ActivePromptDialogKind {
 
 /// The currently visible modal dialog payload.
 pub struct ActivePromptDialog {
-    pub meta: PromptDialogMeta,
+    pub meta: Box<PromptDialogMeta>,
     pub kind: ActivePromptDialogKind,
 }
 

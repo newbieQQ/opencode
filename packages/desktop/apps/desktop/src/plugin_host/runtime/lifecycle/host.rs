@@ -460,6 +460,8 @@ pub(in crate::plugin_host::runtime) trait PluginLifecycleHost {
     #[cfg(target_arch = "wasm32")] fn ensure_psbc_loaded_async(&self, id: String, activation_gen: u64);
 }
 
+pub(super) type EventVisitor<'a> = dyn FnMut(u64, &str, Option<&str>, &JsVal) -> bool + 'a;
+
 /// Non-generic, object-safe `psychoscript` split-chunk extension of [`PluginLifecycleHost`].
 ///
 /// Coerced from `App` only inside `engine::PsychoscriptEngine` vtable entrypoints and `vm.rs`
@@ -485,7 +487,7 @@ pub(super) trait PluginLifecycleVmHost: PluginLifecycleHost {
     fn open_pill_menu_key_untracked(&self) -> Option<(&str, &str)>;
     fn half_signal(&self, index: usize, vm: u64, name: &str) -> Option<JsVal>;
     fn spawn_plugin_signal(&self, index: usize, signal: JsVal, push: &mut dyn FnMut(&mut HostCtx<'_>, &mut Vec<Val>)) -> bool;
-    fn visit_half_event_listeners(&self, index: usize, f: &mut dyn FnMut(u64, &str, Option<&str>, &JsVal) -> bool) -> bool;
+    fn visit_half_event_listeners(&self, index: usize, f: &mut EventVisitor<'_>) -> bool;
     fn drain_watchers(&self, index: usize, vm: u64) -> (Vec<(JsVal, Data)>, bool);
     fn drain_websockets(&self, index: usize, vm: u64) -> (Vec<(JsVal, WsPayload)>, bool);
     fn take_catch_up(&mut self, id: &str) -> Vec<ServerEvent>;

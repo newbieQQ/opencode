@@ -246,7 +246,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             let (fold_id, folded, name) = (sec.id.clone(), sec.collapsed, label.clone());
             hdr = hdr.on_secondary_press(move |s: &mut App, press, tx| {
                 let fold_id = fold_id.clone();
-                let fold: Rc<dyn Fn(&mut App, &mut Tx)> = Rc::new(move |s: &mut App, _: &mut Tx| {
+                let fold: project_head::Fold = Rc::new(move |s: &mut App, _: &mut Tx| {
                     let c = &mut state_mut(s).collapsed;
                     if !c.remove(&fold_id) {
                         c.insert(fold_id.clone());

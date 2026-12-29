@@ -22,7 +22,7 @@ static CURRENT_SURFACE: OnceLock<CurrentSurfaceFn> = OnceLock::new();
 
 /// Registers the host shell's active plugin-surface lookup once at startup.
 pub fn configure_current_surface(f: CurrentSurfaceFn) {
-    let _ = CURRENT_SURFACE.set(f);
+    CURRENT_SURFACE.set(f).ok();
 }
 
 fn with_current_surface(mut f: impl FnMut(&str)) {

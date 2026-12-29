@@ -1,16 +1,14 @@
 //! Desktop host adapter for `opencode-feature-composer-input::dropzone`
 //! (`features/composer-input`).
 
-pub use opencode_feature_composer_input::dropzone::{
-    AttachmentInput, Dropzone, DropzoneHost, Due, Effect, Event, fade,
-};
+pub use opencode_feature_composer_input::dropzone::{AttachmentInput, Dropzone, DropzoneHost};
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub use opencode_feature_composer_input::dropzone::{label, layer};
 
 use std::path::{Path, PathBuf};
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use opencode_feature_composer_input::dropzone::step;
+use opencode_feature_composer_input::dropzone::{Effect, Event, fade, step};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use opencode_kernel::AppEnv;
 

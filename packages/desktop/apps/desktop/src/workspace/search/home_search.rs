@@ -353,8 +353,8 @@ impl App {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         {
             let hs = self.kernel.slots.untracked(&HOME_SEARCH);
-            let has_exact = hs.search.exact().is_some_and(|s| ids.iter().any(|id| id == &s.id))
-                || hs.loaded.iter().any(|s| ids.iter().any(|id| id == &s.id))
+            let has_exact = hs.search.exact().is_some_and(|s| ids.iter().any(|id| id == s.id))
+                || hs.loaded.iter().any(|s| ids.iter().any(|id| id == s.id))
                 || matches!(&hs.search.status, Status::LookingUp { id, .. } if ids.iter().any(|g| g == id));
             if !hs.project_sessions.affects(server) && !hs.remote_search.affects(server) && !has_exact {
                 return false;

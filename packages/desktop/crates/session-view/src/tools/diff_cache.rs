@@ -568,6 +568,8 @@ pub(super) fn lookup_plan(
     })
 }
 
+type NewPlan<'a> = (PlanKey, PlanWeights<'a>, Box<[usize]>, Rc<[DiffEntry]>);
+
 /// Stores a newly computed virtualized diff plan and/or interned `gap_prefix` on the cached
 /// entry for `prepared_id`, keeping every cached entry within `DIFF_PREP_MAX_BYTES` and
 /// enforcing the shared `DIFF_PREP_CACHE` budget.
@@ -577,7 +579,7 @@ pub(super) fn lookup_plan(
 /// `DIFF_PREP_MAX_BYTES`, the plan is left uncached so it never evicts [`PreparedDiff`].
 pub(super) fn store_plan(
     prepared_id: u64,
-    new_plan: Option<(PlanKey, PlanWeights<'_>, Box<[usize]>, Rc<[DiffEntry]>)>,
+    new_plan: Option<NewPlan<'_>>,
     new_prefix: Option<Rc<str>>,
 ) {
     if new_plan.is_none() && new_prefix.is_none() {

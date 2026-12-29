@@ -141,9 +141,11 @@ fn push_global_row(
     }
 }
 
+type Sanitizer = fn(&str) -> Option<String>;
+
 fn collect_batch(
     state: &OfficialState<'_>,
-    items: &[(&str, fn(&str) -> Option<String>)],
+    items: &[(&str, Sanitizer)],
     rows: &mut Vec<(String, String, String)>,
     budget: &mut usize,
     notes: &mut Vec<String>,

@@ -137,7 +137,7 @@ pub(super) struct PackageSnapshot {
 }
 
 impl PackageSnapshot {
-    pub(super) fn into_found(&self) -> Found {
+    pub(super) fn to_found(&self) -> Found {
         Found {
             manifest: self.manifest.clone(),
             origin: self.origin.clone(),

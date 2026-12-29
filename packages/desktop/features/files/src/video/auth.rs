@@ -100,8 +100,9 @@ impl AuthVideoDownloads {
                 {
                     let expires_in = ticket.expires.map(|ms| {
                         let margin_ms = ms.saturating_sub(TICKET_REFRESH_MARGIN_MS);
-                        let since_epoch = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok();
-                        let now_ms = server_now_ms.unwrap_or_else(|| since_epoch().map_or(0, |d| d.as_millis() as u64));
+                        let now_ms = server_now_ms.unwrap_or_else(|| {
+                            opencode_kit::client::wall_time().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+                        });
                         std::time::Duration::from_millis(margin_ms.saturating_sub(now_ms))
                     });
                     Ok(AuthVideoSource::Stream { url: ticket.url, expires_in })

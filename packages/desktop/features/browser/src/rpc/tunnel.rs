@@ -378,23 +378,23 @@ pub(super) fn sync_remote_tunnels(app: &mut dyn BrowserRpcHost) {
                 proxy.activate(
                     &want.capabilities,
                     Box::new(move || {
-                        let _ = tx_ready.send(WorkerMsg::StreamActivated {
+                        tx_ready.send(WorkerMsg::StreamActivated {
                             server_key: key_ready,
                             session_id: sid_ready,
                             attempt,
-                        });
+                        }).ok();
                         if let Some(w) = wake_ready {
                             w();
                         }
                     }),
                     Box::new(move |info| {
-                        let _ = tx_closed.send(WorkerMsg::StreamEnded {
+                        tx_closed.send(WorkerMsg::StreamEnded {
                             server_key: key_closed,
                             session_id: sid_closed,
                             attempt,
                             replaced: info.replaced,
                             reason: info.reason,
-                        });
+                        }).ok();
                         if let Some(w) = wake_closed {
                             w();
                         }

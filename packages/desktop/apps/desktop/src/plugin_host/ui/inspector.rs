@@ -320,7 +320,7 @@ fn run_effects(app: &mut App, effects: Vec<InspectorEffect>, mut tx: Option<&mut
                 let target = resolve_scene_plugin(app, &plugin_id);
                 let _ = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, InspectorEvent::Retarget(target.clone()));
                 let _ = dormant::wake(app, &target, dormant::Why::Use);
-                for source in vm_logs { let _ = console::eval(app, &target, &source); }
+                for source in vm_logs { console::eval(app, &target, &source).ok(); }
                 for source in repl { eval_into_console(app, &target, &source, tx.as_deref_mut()); }
                 sync_console_version(app);
             }

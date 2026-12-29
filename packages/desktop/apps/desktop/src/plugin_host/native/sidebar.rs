@@ -89,6 +89,7 @@ pub fn reap_plugin(app: &mut App, plugin: &str) {
     slot.map.retain(|k, _| !k.starts_with(&prefix));
 }
 
+#[cfg(feature = "perf-monitor")]
 pub fn estimated_bytes(app: &App) -> usize {
     let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_PANEL_SIDEBARS) else { return 0 };
     let mut total = slot.map.capacity().saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<PanelSidebar>() + 1);

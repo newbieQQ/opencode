@@ -488,6 +488,6 @@ pub(crate) fn scrub_chromium_preferences_for_older_engine(
         std::io::Write::flush(&mut writer)
     });
     if wrote.is_err() || std::fs::rename(&tmp, &prefs_path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        std::fs::remove_file(&tmp).ok();
     }
 }

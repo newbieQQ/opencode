@@ -161,12 +161,12 @@ pub fn sync_local_server_disabled(disabled: bool, persists: bool) -> bool {
         if disabled {
             if !path.is_file() {
                 if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                    std::fs::create_dir_all(parent).ok();
                 }
-                let _ = std::fs::write(&path, b"1");
+                std::fs::write(&path, b"1").ok();
             }
         } else if path.exists() {
-            let _ = std::fs::remove_file(&path);
+            std::fs::remove_file(&path).ok();
         }
     }
     #[cfg(target_arch = "wasm32")]

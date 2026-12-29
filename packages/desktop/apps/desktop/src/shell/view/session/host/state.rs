@@ -435,11 +435,13 @@ pub(super) fn find_markdown_highlights<'a>(
     app.kernel.slots.untracked(&crate::find::FIND).markdown_highlights(p, row_key)
 }
 
+type RowHits<'a> = (&'a [Vec<std::ops::Range<usize>>], Option<usize>);
+
 #[inline]
 pub(super) fn find_row_hits<'a>(
     app: &'a App,
     row_key: &str,
-) -> Option<(&'a [Vec<std::ops::Range<usize>>], Option<usize>)> {
+) -> Option<RowHits<'a>> {
     app.kernel.slots.untracked(&crate::find::FIND).row_hits(row_key)
 }
 
@@ -677,7 +679,7 @@ fn script_origin(app: &App) -> Option<&str> {
 }
 
 fn can_auto_read_script_file(app: &App, dir: Option<&str>, key: &str) -> bool {
-    match &*rune::Tracked::untracked(&app.source) {
+    match rune::Tracked::untracked(&app.source) {
         Source::Live { .. } => dir.is_some_and(|d| {
             !d.is_empty() || (!crate::files::data::is_virtual(key) && opencode_kit::path::is_absolute(key))
         }),

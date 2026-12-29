@@ -237,10 +237,10 @@ pub(super) unsafe fn watch_dll_loads() {
         };
         // The loader lock is held here: `record` takes no lock and loads nothing.
         let name_off = if cfg!(target_pointer_width = "64") { 8 } else { 4 };
-        // SAFETY: LDR_DLL_LOADED_NOTIFICATION_DATA: Flags, then FullDllName (PCUNICODE_STRING); read unaligned.
         let name = if data.is_null() {
             std::ptr::null()
         } else {
+            // SAFETY: The callback supplies LDR_DLL_LOADED_NOTIFICATION_DATA. FullDllName follows the aligned Flags field.
             unsafe { data.cast::<u8>().add(name_off).cast::<*const c_void>().read_unaligned() }
         };
         record("dll.load", Name::Unicode(name), Instant::now(), true);

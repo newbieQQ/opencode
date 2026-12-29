@@ -74,6 +74,7 @@ pub fn is_open(s: &App, menu: PillMenu) -> bool {
 }
 
 /// Opens `menu`, closing whichever other list was open.
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub fn open(s: &mut App, menu: PillMenu) {
     apply(s, Event::Opened(menu));
 }

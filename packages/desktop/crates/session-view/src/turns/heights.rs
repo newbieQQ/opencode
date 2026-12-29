@@ -143,10 +143,13 @@ struct PressGroupParams<'a> {
     flatten_cm: bool,
 }
 
+type ResolvePlan<'t> = dyn Fn(usize, &Rc<GroupLocs>, bool, bool) -> Option<Prepared<'t>> + 't;
+type BuildPlan<'t> = dyn Fn(&[Step<'_>], Rc<GroupLocs>, bool, &HashSet<&str>) -> GroupPlan + 't;
+
 struct PressGroupHooks<'t> {
-    resolve_plan: &'t dyn Fn(usize, &Rc<GroupLocs>, bool, bool) -> Option<Prepared<'t>>,
+    resolve_plan: &'t ResolvePlan<'t>,
     is_stopped: &'t dyn Fn() -> bool,
-    build_plan: &'t dyn Fn(&[Step<'_>], Rc<GroupLocs>, bool, &HashSet<&str>) -> GroupPlan,
+    build_plan: &'t BuildPlan<'t>,
     measure: &'t dyn Fn(&[Step<'_>], bool, &GroupPlan) -> f32,
 }
 

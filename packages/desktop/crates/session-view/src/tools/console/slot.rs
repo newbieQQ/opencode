@@ -91,16 +91,16 @@ pub(super) fn clear_on_rest() {
 }
 
 fn clear_on_rest_impl() {
-    let _ = LAST_SLOT
+    LAST_SLOT
         .try_with(|c| {
             if let Ok(mut m) = c.try_borrow_mut() {
                 m.clear();
                 m.shrink_to_fit();
             }
         })
-        .is_ok();
-    let _ = SEEDED_SLOT.try_with(|c| c.set(None)).is_ok();
-    let _ = SEEDED_AREA.try_with(|c| c.set(None)).is_ok();
+        .ok();
+    SEEDED_SLOT.try_with(|c| c.set(None)).ok();
+    SEEDED_AREA.try_with(|c| c.set(None)).ok();
 }
 
 /// Approximate UI-thread heap bytes retained in `LAST_SLOT`.
@@ -136,11 +136,11 @@ fn current_env() -> SlotEnv {
 fn keep_unit(_: [f32; 4]) {}
 
 fn seed_slot(r: [f32; 4]) {
-    let _ = SEEDED_SLOT.try_with(|c| c.set(Some((r[0], r[2])))).is_ok();
+    SEEDED_SLOT.try_with(|c| c.set(Some((r[0], r[2])))).ok();
 }
 
 fn seed_area(r: [f32; 4]) {
-    let _ = SEEDED_AREA.try_with(|c| c.set(Some((r[0], r[2])))).is_ok();
+    SEEDED_AREA.try_with(|c| c.set(Some((r[0], r[2])))).ok();
 }
 
 fn keep_both(id: &str, area_key: &str) {
@@ -153,8 +153,8 @@ fn keep_both(id: &str, area_key: &str) {
 /// Seeds once from already-recorded layout rects via non-capturing `()` `Same::Static` projections
 /// so later mid-flight position/width steps stay frozen and both keys remain warm for settle.
 fn peek_and_keep(id: &str, area_key: &str) -> Option<SlotMetrics> {
-    let _ = SEEDED_SLOT.try_with(|c| c.set(None)).is_ok();
-    let _ = SEEDED_AREA.try_with(|c| c.set(None)).is_ok();
+    SEEDED_SLOT.try_with(|c| c.set(None)).ok();
+    SEEDED_AREA.try_with(|c| c.set(None)).ok();
     let slot_ok = with_prefixed_key("tool-", id, |tool| {
         rune::memo::layout_in_with(tool, "command-slot", seed_slot).is_some()
     });
@@ -177,14 +177,14 @@ fn read_entry(id: &str, env: SlotEnv) -> Option<SlotMetrics> {
 }
 
 fn write_entry(id: &str, entry: SlotEntry) {
-    let _ = LAST_SLOT_REST_HOOK
+    LAST_SLOT_REST_HOOK
         .try_with(|done| {
             if !done.replace(true) {
                 rune::register_thread_rest_hook(clear_on_rest_impl);
             }
         })
-        .is_ok();
-    let _ = LAST_SLOT
+        .ok();
+    LAST_SLOT
         .try_with(|c| {
             let Ok(mut m) = c.try_borrow_mut() else {
                 return;
@@ -198,7 +198,7 @@ fn write_entry(id: &str, entry: SlotEntry) {
             }
             m.insert(Box::from(id), entry);
         })
-        .is_ok();
+        .ok();
 }
 
 /// Measures `command-slot` inside `tool-{id}` against `area_key` (reading both rectangles before

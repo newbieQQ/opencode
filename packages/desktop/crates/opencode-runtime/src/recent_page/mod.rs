@@ -371,8 +371,8 @@ pub fn commit_reclaim_prune(
     let mut evicted: HashSet<SharedStr> = HashSet::new();
     // Keep retain and shrink as two separate `DerefMut`s to match the exact `Tracked::version`
     // bump count of `sessions.retain(...)` followed by `shrink_sessions_vec(&mut sessions, ...)`.
-    let evicted_root = apply_keep_mask(&mut **sessions, keep, &mut evicted, track_evicted, None);
-    shrink_sessions_vec(&mut **sessions, parked_zero_tab);
+    let evicted_root = apply_keep_mask(sessions, keep, &mut evicted, track_evicted, None);
+    shrink_sessions_vec(sessions, parked_zero_tab);
     let dropped_recent = prune_recent_page_entries(recent_page, sessions, &evicted);
     if parked_zero_tab && (evicted_root || dropped_recent) {
         recent_reload.step(Event::Truncate, now);

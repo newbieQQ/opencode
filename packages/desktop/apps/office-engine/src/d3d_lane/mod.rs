@@ -304,6 +304,8 @@ mod pool {
         pub extra: E,
     }
 
+    type ApplyRelease<A, E> = fn(&mut PoolSlot<A, E>, &mut u64, GpuSlotRelease) -> Result<(), String>;
+
     impl<A, E> PoolSlot<A, E> {
         fn allocated_bytes(&self) -> u64 {
             if self.alloc.is_some() { self.bytes } else { 0 }
@@ -374,7 +376,7 @@ mod pool {
 
         pub fn drain_releases(
             &mut self,
-            apply: fn(&mut PoolSlot<A, E>, &mut u64, GpuSlotRelease) -> Result<(), String>,
+            apply: ApplyRelease<A, E>,
         ) -> Result<(), (String, bool)> {
             self.release_scratch.clear();
             self.credits.drain_releases(self.epoch, &mut self.release_scratch);
@@ -383,7 +385,7 @@ mod pool {
 
         fn apply_pending(
             &mut self,
-            apply: fn(&mut PoolSlot<A, E>, &mut u64, GpuSlotRelease) -> Result<(), String>,
+            apply: ApplyRelease<A, E>,
         ) -> Result<(), (String, bool)> {
             let pending = std::mem::take(&mut self.release_scratch);
             let mut result = Ok(());
@@ -404,7 +406,7 @@ mod pool {
 
         pub fn acquire(
             &mut self,
-            apply: fn(&mut PoolSlot<A, E>, &mut u64, GpuSlotRelease) -> Result<(), String>,
+            apply: ApplyRelease<A, E>,
             mut post_drain: impl FnMut(&mut Self) -> Result<(), (String, bool)>,
             mut wait_slice: impl FnMut(&mut Self, Duration) -> Duration,
             mut prepare: impl FnMut(&mut Self) -> Result<Option<usize>, (String, bool)>,

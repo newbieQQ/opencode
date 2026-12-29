@@ -18,7 +18,7 @@ use net_trust::sidecar::{
 use rune::time::Instant;
 use serde_json::Value;
 
-use crate::installer::{Distrust, ENGINE_REVISION, Fault, Version};
+use crate::installer::{Distrust, Fault, Version};
 
 /// Maximum accepted archive byte size (512 MiB).
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
@@ -188,6 +188,12 @@ pub(crate) fn local() -> bool {
     is_local_source(inputs().0.trim())
 }
 
+#[cfg(debug_assertions)]
+pub(crate) fn local_build() -> bool {
+    let (source, trust) = inputs();
+    trust.trim() == "local" && is_local_source(source.trim())
+}
+
 /// Whether this build has a valid trust rule for an installed engine.
 pub(crate) fn has_trust() -> bool {
     TARGET != "unsupported" && Trust::parse(&inputs().1).is_some()
@@ -293,7 +299,7 @@ pub(crate) fn latest() -> Result<Release, Fault> {
                 if current_revoked && version.accepted() {
                     return Err(Fault::Untrusted(Distrust::Rule));
                 }
-                return Err(Fault::Incompatible { expected: ENGINE_REVISION, served: version });
+                return Err(Fault::Incompatible { expected: Version::expected_revision(), served: version });
             }
             match parse_release(metadata, version, &final_url, &trust) {
                 Ok(release) => Ok(release),
@@ -307,12 +313,12 @@ pub(crate) fn latest() -> Result<Release, Fault> {
         Envelope::Legacy { release, version: raw_version } => {
             let version = Version::parse(raw_version).ok_or(Fault::NotPublished)?;
             if !version.accepted() {
-                if version.revision > ENGINE_REVISION
+                if version.revision > Version::expected_revision()
                     && let Some(compatible) = find_compatible_in_history(&index, source, &trust)
                 {
                     return Ok(compatible);
                 }
-                return Err(Fault::Incompatible { expected: ENGINE_REVISION, served: version });
+                return Err(Fault::Incompatible { expected: Version::expected_revision(), served: version });
             }
             parse_release(release, version, &final_url, &trust)
         }
@@ -397,7 +403,7 @@ fn find_compatible_in_metadata_history(
 }
 
 /// Walks immutable history manifests (`<app_prefix>/history/<artifact>/<channel>/<seq>.json`)
-/// when the live channel serves a newer `ENGINE_REVISION`, picking the newest non-revoked
+/// when the live channel serves a newer revision, picking the newest non-revoked
 /// compatible engine satisfying this build's trust rule. Fails closed if `revoked_versions` is absent.
 fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Option<Release> {
     let (app_prefix, app, artifact, channel, latest_seq) = history_spec(source, index)?;
@@ -432,7 +438,7 @@ fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Opt
         let release = &hist["release"];
         let Some(raw_version) = release["version"].as_str() else { continue };
         let Some(version) = Version::parse(raw_version) else { continue };
-        if version.revision < ENGINE_REVISION {
+        if version.revision < Version::expected_revision() {
             break;
         }
         if !version.accepted() || is_revoked_version(&revoked, raw_version, version) {
@@ -455,6 +461,11 @@ pub(crate) fn current_trust() -> Option<Trust> {
 pub(crate) fn accepts_install(version_dir: &std::path::Path) -> bool {
     let Some(trust) = Trust::parse(&inputs().1) else { return false };
     let marker = std::fs::read_to_string(version_dir.join(crate::installer::TRUST_MARKER)).ok();
+    // A publisher-signed engine can share the local package's version number.
+    #[cfg(debug_assertions)]
+    if matches!(trust, Trust::Local) {
+        return local() && marker.as_deref().map(str::trim) == Some("local");
+    }
     let trusted = (marker.is_none() && cfg!(target_os = "macos") && matches!(trust, Trust::Sha256(_)))
         || trust.accepts_marker(marker.as_deref());
     if !trusted {

@@ -17,8 +17,9 @@ pub(crate) mod subagents;
 pub mod tabs;
 pub mod view_model;
 
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+#[cfg(feature = "perf-monitor")]
+use std::collections::HashMap;
+use std::{collections::HashSet, rc::Rc};
 
 use opencode_feature_settings::row_layout::RowLayout;
 use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration, Slot};
@@ -452,15 +453,13 @@ impl Feature<App> for NewNavigationFeature {
             let mut changed = false;
             if !tx.input_waiting()
                 && let DeferredFocus::Row(key) = std::mem::take(&mut *state(s).deferred_focus.borrow_mut())
+                && focus_in_panes(tx)
+                && !s.composer.focused
+                && !s.settings_open()
+                && !s.popup.is_open()
             {
-                if focus_in_panes(tx)
-                    && !s.composer.focused
-                    && !s.settings_open()
-                    && !s.popup.is_open()
-                {
-                    tx.focus(key, true);
-                    changed = true;
-                }
+                tx.focus(key, true);
+                changed = true;
             }
             changed |= pin_drag::poll(s) | list::group_drag::poll(s);
             changed | archive::poll(s, now, tx)

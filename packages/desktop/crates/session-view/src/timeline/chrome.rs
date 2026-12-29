@@ -714,11 +714,13 @@ pub(super) fn measure_virtual_height(
     row_height(r, env.specs.stable_rows >= env.specs.len())
 }
 
+type EstimateRow<'a> = dyn Fn(&super::RowSpec, f32, Option<&str>) -> Option<f32> + 'a;
+
 #[inline(never)]
 pub(super) fn estimate_virtual_height(
     env: &super::TimelineVirtualEnv,
     i: usize,
-    estimate: &dyn Fn(&super::RowSpec, f32, Option<&str>) -> Option<f32>,
+    estimate: &EstimateRow<'_>,
 ) -> Option<f32> {
     let (col_w, settling_row) = env.est.as_ref()?;
     if i >= env.specs.stable_rows { return None; }

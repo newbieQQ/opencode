@@ -171,6 +171,8 @@ pub(super) fn closed_thought_hash(
     h.finish()
 }
 
+type StreamVersion = (bool, bool, u32, (bool, u32, u32));
+
 pub(super) struct ThoughtVerInputs<'a> {
     pub(super) turn_cx: TurnStamp<'a>,
     pub(super) content_hash: u64,
@@ -182,7 +184,7 @@ pub(super) struct ThoughtVerInputs<'a> {
     pub(super) code_blocks_ver: Option<u64>,
     pub(super) math_ver: Option<u64>,
     pub(super) mermaid_ver: Option<(Option<u64>, u64)>,
-    pub(super) stream_ver: Option<(bool, bool, u32, (bool, u32, u32))>,
+    pub(super) stream_ver: Option<StreamVersion>,
 }
 
 #[inline(never)]

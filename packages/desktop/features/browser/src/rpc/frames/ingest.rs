@@ -268,7 +268,7 @@ impl TabFrameState {
     /// `true` when the top-level main frame's `loaderId` changed (same-URL reload).
     pub fn ingest_frame_tree(&mut self, tree: &Value, session_id: Option<&str>) -> bool {
         let Some(root) = tree.get("frameTree") else { return false };
-        let mut walked: Vec<(String, String, Option<String>, String, Option<String>, bool)> = Vec::new();
+        let mut walked = Vec::new();
         collect_frame_tree(root, None, false, &mut walked);
         if walked.is_empty() {
             return false;
@@ -348,11 +348,13 @@ impl TabFrameState {
     }
 }
 
+type FrameRecord = (String, String, Option<String>, String, Option<String>, bool);
+
 fn collect_frame_tree(
     node: &Value,
     parent: Option<&str>,
     parent_ext: bool,
-    out: &mut Vec<(String, String, Option<String>, String, Option<String>, bool)>,
+    out: &mut Vec<FrameRecord>,
 ) {
     let Some(frame) = node.get("frame") else { return };
     let Some(fid) = frame.get("id").and_then(Value::as_str) else { return };

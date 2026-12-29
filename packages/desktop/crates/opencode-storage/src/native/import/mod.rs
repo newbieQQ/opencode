@@ -148,18 +148,23 @@ struct Driver<'a> {
     collected: Option<super::seed::Collected>,
 }
 
+pub(crate) struct SeedInput<'a> {
+    pub(crate) official: &'a [PathBuf],
+    pub(crate) scratch_parent: PathBuf,
+    pub(crate) collected: Option<super::seed::Collected>,
+}
+
 /// Runs the open's part: schema flags to verified import (and first-run Official Desktop seed).
 /// Returns the summary, what waits for the first frame, and the header flags to store.
 pub(crate) fn run(
     conn: &mut Connection,
     reopen: Reopen<'_>,
     cfg: &ImportConfig,
-    official: &[PathBuf],
-    scratch_parent: PathBuf,
     flags: u32,
     now_ms: i64,
-    collected: Option<super::seed::Collected>,
+    seed: SeedInput<'_>,
 ) -> (ImportSummary, Deferred, u32) {
+    let SeedInput { official, scratch_parent, collected } = seed;
     let mut state = ImportState::default();
     let groups = cfg.pending(flags);
     let effects = machine::step(&mut state, ImportEvent::SchemaReady { pending: groups != 0, seed_settled: flags & FLAG_SEED_SETTLED != 0 });

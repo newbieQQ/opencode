@@ -64,7 +64,7 @@ pub(crate) fn place(snap: &TerminalSnapshot, cell_w: f32, cell_h: f32) -> Option
         .filter_map(|(r, row)| {
             let mut selected = row.bg_spans.iter().filter(|s| s.selected);
             let first = selected.next()?;
-            Some((r, first.start_col, selected.last().unwrap_or(first).end_col))
+            Some((r, first.start_col, selected.next_back().unwrap_or(first).end_col))
         })
         .collect();
     let (&(top, start, first_end), &(bottom, _, end)) = (rows.first()?, rows.last()?);

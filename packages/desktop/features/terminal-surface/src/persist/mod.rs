@@ -205,9 +205,7 @@ fn materialize_workspace(
                 }
                 PrevTabs::Unavailable => return None,
                 PrevTabs::Absent => {
-                    if t.handle.is_none() {
-                        return None;
-                    }
+                    t.handle.as_ref()?;
                 }
             }
         }

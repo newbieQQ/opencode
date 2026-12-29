@@ -67,6 +67,8 @@ mod state {
 
     /// Outcome produced by the background history open/prepare worker.
     pub type HistoryOpenResult = Result<Box<browser_pane::history::HistoryStore>, String>;
+    type PreviewError = (u64, u64, String);
+    type PreviewErrors = (std::sync::mpsc::Sender<PreviewError>, std::sync::mpsc::Receiver<PreviewError>);
 
     /// Explicit state inside [`HistoryOpenWaiter`] so waiters distinguish still-running from
     /// already-claimed results without spinning.
@@ -180,10 +182,7 @@ mod state {
         /// The store generation `plugin.browser/preferences`' mute rules were last read at.
         pub audio_prefs_gen: Option<u64>,
         /// Async preview proxy errors `(tab_id, binding_generation, code)` (e.g. artifact 404).
-        pub preview_errors: Option<(
-            std::sync::mpsc::Sender<(u64, u64, String)>,
-            std::sync::mpsc::Receiver<(u64, u64, String)>,
-        )>,
+        pub preview_errors: Option<PreviewErrors>,
         /// Per-tab server & grant-liveness bindings for `PreviewFetch` (strictly bound by `tab_id`
         /// to the owning session's live server — never consulting the window's active server).
         pub preview_bindings: FxHashMap<u64, super::preview::PreviewTabBinding>,

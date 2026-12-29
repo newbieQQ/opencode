@@ -108,7 +108,7 @@ fn row_widths(aspects: &[f32], room: f32, floor: f32) -> Vec<f32> {
 }
 
 pub fn layout_media_bento(ratios: &[f32], width: f32, options: Options) -> Bento {
-    if ratios.is_empty() || !(width > 0.0) {
+    if ratios.is_empty() || width.is_nan() || width <= 0.0 {
         return Bento { arrangement: Arrangement::Single, frames: Vec::new(), height: 0.0 };
     }
     let spacing = options.spacing;

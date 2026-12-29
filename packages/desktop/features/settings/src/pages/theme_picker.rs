@@ -516,7 +516,7 @@ fn on_query_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
 fn on_clear_query(s: &mut dyn SettingsHost, tx: &mut Tx) {
     tx.instant();
     if let State::Open { query, .. } = &mut s.settings_pages_mut().theme_picker {
-        *query = TextEdit::new("");
+        **query = TextEdit::new("");
         query.focused = true;
     }
     dispatch(s, Event::QueryChanged { filtered_ids: filtered_theme_ids("") }, tx);

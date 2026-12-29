@@ -85,6 +85,13 @@ pub use worker::{SESSION_INDEX_LIMIT, SESSION_INDEX_PATH, connect, connect_with_
 
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";
 
+/// The standalone client sits below the platform clock. HTTP dates, suspend detection and
+/// timestamped IDs need real wall time even when the host freezes its presentation clock.
+#[allow(clippy::disallowed_methods)]
+pub fn wall_time() -> rune_core::time::SystemTime {
+    rune_core::time::SystemTime::now()
+}
+
 /// The server to use when no `--server` was passed: `OPENCODE_SERVER_URL` when set (a Mac that
 /// reaches another Mac's server through a tunnel sets it with `launchctl setenv`, so opening the
 /// app from Spotlight or a launcher still finds it), else [`DEFAULT_SERVER`].

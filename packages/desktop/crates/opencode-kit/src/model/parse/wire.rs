@@ -154,10 +154,13 @@ fn push_page_envelope(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn scan_wire_page_parallel(text: &str) -> Option<(Vec<(usize, usize)>, Option<String>)> {
+type MessageSpans = Vec<(usize, usize)>;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn scan_wire_page_parallel(text: &str) -> Option<(MessageSpans, Option<String>)> {
     use stream::{ScanOutcome, scan_value_end, skip_ws};
 
-    fn scan_array(b: &[u8], mut i: usize) -> Option<(Vec<(usize, usize)>, usize)> {
+    fn scan_array(b: &[u8], mut i: usize) -> Option<(MessageSpans, usize)> {
         if *b.get(i)? != b'[' {
             return None;
         }

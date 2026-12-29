@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use browser_pane::{
-    BrowserHost, Distrust, ENGINE_REVISION, EngineStatus, Fault, Net, PauseReason, TabResidency,
+    BrowserHost, Distrust, EngineStatus, Fault, Net, PauseReason, TabResidency,
 };
 use opencode_plugin_spec::ConsoleLevel;
 use opencode_servers::ServerConn;
@@ -386,7 +386,7 @@ fn build_browser_json(browser: BrowserSnapshot<'_>) -> Value {
     json!({
         "schema": "opencode.export.browser.v1",
         "engineConfigured": BrowserHost::engine_configured(),
-        "expectedRevision": ENGINE_REVISION,
+        "expectedRevision": browser_pane::Version::expected_revision(),
         "installedVersion": Value::Null,
         "status": engine_status_json(host.status()),
         "caps": {

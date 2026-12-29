@@ -554,28 +554,26 @@ pub(in crate::shell::view) fn composer_dock_hash(
     let go_stamp = (!is_child && !missing).then(|| crate::go_limit::dock_stamp(s)).flatten();
     let has_go_limit = go_stamp.is_some();
     let has_queue = queue_key.is_some();
-    let queue_stamp = (!is_child && !missing)
-        .then(|| {
-            let mut qh = DefaultHasher::new();
-            (pal_key, locale_id, dock_w_bits, queue_key, crate::keymap::overrides::version()).hash(&mut qh);
-            qh.finish()
-        })
-        .unwrap_or(0);
-    let above_hash = (has_go_limit || free_limited).then(|| {
+    let queue_stamp = if !is_child && !missing {
+        let mut qh = DefaultHasher::new();
+        (pal_key, locale_id, dock_w_bits, queue_key, crate::keymap::overrides::version()).hash(&mut qh);
+        qh.finish()
+    } else { 0 };
+    let above_hash = if has_go_limit || free_limited {
         let mut ah = DefaultHasher::new();
         (pal_key, locale_id, dock_w_bits, route_server, checkout_server, go_stamp, free_limited).hash(&mut ah);
         ah.finish()
-    }).unwrap_or(0);
-    let before_slots_ver = (!is_child && !missing)
-        .then(|| crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::ComposerBefore))
-        .unwrap_or(0);
-    let before_hash = (before_slots_ver != 0).then(|| {
+    } else { 0 };
+    let before_slots_ver = if !is_child && !missing {
+        crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::ComposerBefore)
+    } else { 0 };
+    let before_hash = if before_slots_ver != 0 {
         let mut bh = DefaultHasher::new();
         let dir = match rune::Tracked::untracked(&s.route) { Route::Session { server, id } => s.route_session_dir(server, id), _ => None };
         let non_sess = session_id.is_none().then(|| (rune::Tracked::version(&s.route), rune::Tracked::version(&s.tabs), s.checkout.version(), crate::servers::runtime::version()));
         (pal_key, dock_w_bits, session_view::scroller::device_scale().to_bits(), (session_view::style::hover_none(), session_view::style::touch_controls()), before_slots_ver, route_server, checkout_server, session_id, dir, non_sess).hash(&mut bh);
         bh.finish().max(1)
-    }).unwrap_or(0);
+    } else { 0 };
     let inputs = (
         pal_key,
         locale_id,

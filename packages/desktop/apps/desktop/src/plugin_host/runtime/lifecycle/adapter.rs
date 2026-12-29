@@ -95,7 +95,7 @@ pub(crate) struct BadgeScopeStamp {
 
 pub(crate) static BADGE_SCOPE_STAMP: opencode_kernel::Slot<BadgeScopeStamp> = opencode_kernel::Slot::new();
 
-#[inline] fn plugins_untracked(app: &App) -> &PluginHost { &**Tracked::untracked(&app.plugins) }
+#[inline] fn plugins_untracked(app: &App) -> &PluginHost { Tracked::untracked(&app.plugins).as_ref() }
 #[inline] fn cell_tv<T>(cell: &Tracked<T>) -> (u64, u64) { (Tracked::id(cell), Tracked::version(cell)) }
 fn to_poll_snap(s: PollSnap) -> poll_state::PollSnap {
     poll_state::PollSnap { now: s.now, watched_stamp: s.watched_stamp, transcript_stamp: s.transcript_stamp, entry_epoch: s.entry_epoch, entry_store_gen: s.entry_store_gen, entry_wake_seq: s.entry_wake_seq }
@@ -725,7 +725,7 @@ impl PluginLifecycleVmHost for App {
         let p = &self.plugins.list[index];
         p.script().and_then(engine::as_script).is_some_and(|s| fire_signal_on(self, &p.half, s, signal, push))
     }
-    fn visit_half_event_listeners(&self, index: usize, f: &mut dyn FnMut(u64, &str, Option<&str>, &JsVal) -> bool) -> bool {
+    fn visit_half_event_listeners(&self, index: usize, f: &mut super::host::EventVisitor<'_>) -> bool {
         self.plugins.list[index].half.events.borrow().iter().any(|(lvm, prefix, srv, sig)| f(*lvm, prefix, srv.as_deref(), sig))
     }
     fn drain_watchers(&self, index: usize, vm_id: u64) -> (Vec<(JsVal, Data)>, bool) { services::workspace::drain(&self.plugins.list[index].half, vm_id) }

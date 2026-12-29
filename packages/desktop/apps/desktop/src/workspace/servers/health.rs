@@ -561,7 +561,7 @@ fn run(host: &dyn ServerRuntimeHost, before: Shown, fx: rune::machine::Effects<E
         for w in &h.windows {
             if !w.visible { continue; }
             let watches_w = |k: &ServerKey| w.multi || *k == w.active;
-            let cares = (timer_changed && h.polling_keys.iter().any(|k| watches_w(k)))
+            let cares = (timer_changed && h.polling_keys.iter().any(watches_w))
                 || h.polling_keys.iter().any(|k| watches_w(k) && !prev_polling.contains(k))
                 || prev_polling.iter().any(|k| watches_w(k) && !h.polling_keys.contains(k));
             if !cares { continue; }

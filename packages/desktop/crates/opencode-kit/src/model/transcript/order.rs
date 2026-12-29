@@ -47,10 +47,11 @@ impl super::Transcript {
         let first = if let Some(to) = next.filter(|&p| p < at) {
             self.messages[to..=at].rotate_right(1);
             to
-        } else if let Some(to) = prev.filter(|&p| p > at) {
+        } else {
+            let to = prev.filter(|&p| p > at)?;
             self.messages[at..=to].rotate_left(1);
             at
-        } else { return None };
+        };
         self.bump_structural_rev();
         Some(first)
     }

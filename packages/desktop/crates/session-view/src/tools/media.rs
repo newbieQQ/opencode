@@ -87,7 +87,7 @@ pub fn saved_tool_paths(part: &ToolPart) -> Vec<String> {
     wire::media_meta(kind, &part.payload)
         .saved_paths
         .iter()
-        .map(|s| (&**s).to_owned())
+        .map(|s| s.to_string())
         .collect()
 }
 
@@ -406,7 +406,7 @@ fn filtered_paths(
                 .collect();
         }
     }
-    meta.saved_paths.iter().map(|s| (&**s).to_owned()).collect()
+    meta.saved_paths.iter().map(|s| s.to_string()).collect()
 }
 
 #[inline(never)]

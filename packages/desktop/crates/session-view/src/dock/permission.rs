@@ -281,15 +281,19 @@ fn permission_patterns_list(p: &Pal, action: &str, lines: Vec<(String, Detail)>,
     (col().w_full().max_h(limit).scroll_edge_fade(12.0), list)
 }
 
+struct PermissionBody {
+    details: Option<El>,
+    script: Option<El>,
+    source: Option<El>,
+}
+
 #[inline(never)]
 fn permission_card_frame(
     p: &Pal,
     title: El,
     total: usize,
     said: String,
-    mut details: Option<El>,
-    script: Option<El>,
-    source: Option<El>,
+    PermissionBody { mut details, script, source }: PermissionBody,
     (deny, approve): (El, El),
     fade: rune::Transition,
 ) -> El {
@@ -457,8 +461,7 @@ fn build_permission_details(
     input: Option<&PermissionInput>,
     expanded: bool,
     resources: Vec<String>,
-    automation: Option<&PermissionAutomation>,
-    schedule: Option<String>,
+    automation: Option<(&PermissionAutomation, Option<String>)>,
 ) -> (String, Vec<(String, Detail)>, String) {
     let title = match input {
         _ if automation.is_some() => automation_question(action),
@@ -480,7 +483,7 @@ fn build_permission_details(
     }
     let is_shell = matches!(action, "shell" | "bash");
     let wildcard_is_scope = is_shell || action == "external_directory";
-    if let Some(job) = automation {
+    if let Some((job, schedule)) = automation {
         let name = match (job.name.is_empty(), schedule) {
             (false, Some(when)) => format!("{} · {when}", job.name),
             (false, None) => job.name.clone(),
@@ -667,7 +670,7 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
     };
     let expanded = source.is_some() && s.dock().permission.expanded();
     let (title, lines, mut said) = build_permission_details(
-        &action, who, message, input.as_deref(), expanded, resources, automation.as_deref(), schedule,
+        &action, who, message, input.as_deref(), expanded, resources, automation.as_deref().map(|job| (job, schedule)),
     );
     let limit = s.pane_h().map_or(PATTERNS_MAX_H, |h| (h * 0.4).min(PATTERNS_MAX_H));
     let script = code.filter(|_| expanded).map(|code| {
@@ -727,9 +730,7 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
         heading,
         total,
         said,
-        details,
-        script,
-        source,
+        PermissionBody { details, script, source },
         (deny, approve),
         face_transition(s.knobs()),
     );

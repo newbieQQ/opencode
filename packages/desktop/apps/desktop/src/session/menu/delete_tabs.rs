@@ -439,7 +439,7 @@ impl App {
         crate::tabs::sections::on_tab_closed(self, &tab);
         let (server, id) = (tab.server.clone(), tab.id.clone());
         let prompted = crate::servers::runtime::with_server(self, &server, |s| {
-            s.transcripts.get(&id).map_or(true, |t| t.has_user_message())
+            s.transcripts.get(&id).is_none_or(|t| t.has_user_message())
         })
         .unwrap_or(false);
         let entry = ClosedTab { tab, index: orig_index, prompted, group };

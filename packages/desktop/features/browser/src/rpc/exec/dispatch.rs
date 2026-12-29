@@ -55,8 +55,7 @@ fn record_started_step(
 pub(in super::super) fn start_command(
     att: &mut SessionAttachment,
     app: &mut dyn BrowserRpcHost,
-    connection_id: String,
-    request_id: String,
+    (connection_id, request_id): (String, String),
     cmd: Command,
     now: Instant,
     waker: Option<Waker>,

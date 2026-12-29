@@ -561,7 +561,7 @@ pub fn open_confirmed_app_url(tx: &mut Tx, url: &str, source: browser_policy::Ap
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::open_app_uri(trimmed);
+        windows::open_app_uri(trimmed)
     }
     #[cfg(target_os = "macos")]
     {

@@ -282,7 +282,7 @@ pub(super) fn session_status_for(
         if !has_form {
             let (mut pending_slice, mut pending_by_id) = (None, None);
             for (sid, req_id) in requests {
-                if sid != &info.id && !app.descends(sid, &info.id) {
+                if sid != info.id && !app.descends(sid, &info.id) {
                     continue;
                 }
                 let pending = *pending_slice.get_or_insert_with(|| app.pending.as_slice());

@@ -703,7 +703,7 @@ pub(crate) fn hibernate_impl(
     });
     if touch_review {
         let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
-        for id in drop_non_tab { review.remove_session(*id); }
+        for id in drop_non_tab { review.remove_session(id); }
         review.prune_cache(keep_refs, dirs);
     }
     if s.kernel.slots.try_untracked(&crate::files::FILES).is_some_and(|f| !f.sessions.is_empty()) {

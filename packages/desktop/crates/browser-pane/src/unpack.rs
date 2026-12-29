@@ -151,7 +151,7 @@ pub(crate) fn grant_sandbox_rx(dir: &Path) -> std::io::Result<()> {
         fn drop(&mut self) {
             if !self.0.is_invalid() && !self.0.0.is_null() {
                 // SAFETY: `self.0` is an owned Win32 handle from `CreateFileW`.
-                unsafe { let _ = CloseHandle(self.0); }
+                unsafe { CloseHandle(self.0) }.ok();
             }
         }
     }

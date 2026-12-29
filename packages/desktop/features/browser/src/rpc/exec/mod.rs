@@ -138,6 +138,7 @@ impl ExecPhase {
     }
 }
 
+#[expect(clippy::large_enum_variant, reason = "A pending phase moves straight back into ActiveCommand on every poll without a heap allocation")]
 enum StepOutcome {
     Done(Outcome),
     Pending(ExecPhase),

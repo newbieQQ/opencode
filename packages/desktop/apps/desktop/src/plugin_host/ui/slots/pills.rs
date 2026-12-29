@@ -611,7 +611,7 @@ pub(in crate::plugin_host) fn live_composer_pills_impl(app: &App, p: &Pal, sessi
             let menu = render_menu || has_rows;
             let built = with_pill_anchor(session, key, |anchor| {
                 let c = pl.half.contribs.borrow();
-                let Some(cp) = c.composer_pills.get(idx) else { return None };
+                let cp = c.composer_pills.get(idx)?;
                 let open = matches!(
                     &plugins.overlay,
                     Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }

@@ -18,7 +18,7 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
     let input = session_view::style::field(&s.search, HOME).key("search-input");
     // Named by its placeholder, which goes once a letter is typed.
     let input = match &placeholder {
-        Cow::Borrowed(label) => input.label_static(*label),
+        Cow::Borrowed(label) => input.label_static(label),
         Cow::Owned(label) => input.label(label.as_str()),
     };
     let input = match open_search.as_ref().and_then(|(results, active)| results.get((*active)?)) {
@@ -84,7 +84,7 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
                 .child(icon(&ic::CLOSE, glyph).color(p.icon_muted)),
         );
     }
-    // searchScope: the project picker in the field (oute.tsx scoped).
+    // searchScope: the project picker in the field (route.tsx scoped).
     if scoped {
         if !s.search.text.is_empty() {
             field = field.child(el().key("scope-divider").mx(2.0).w(1.0).h(16.0).fill(p.border_muted).a11y_hidden());

@@ -11,7 +11,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
@@ -75,32 +74,17 @@ pub fn sweep_stale_import_dirs(scratch_base: &Path) {
             #[cfg(not(feature = "engine"))]
             let alive = false;
             if !alive {
-                let _ = fs::remove_dir_all(entry.path());
+                fs::remove_dir_all(entry.path()).ok();
             }
         }
     }
 }
 
-fn random_scratch_suffix() -> String {
-    #[cfg(feature = "engine")]
-    {
-        use ring::rand::{SecureRandom, SystemRandom};
-        let mut buf = [0u8; 16];
-        if SystemRandom::new().fill(&mut buf).is_ok() {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            let mut hex = String::with_capacity(32);
-            for b in buf {
-                hex.push(char::from(HEX[usize::from(b >> 4)]));
-                hex.push(char::from(HEX[usize::from(b & 0x0f)]));
-            }
-            return hex;
-        }
-    }
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("{stamp:x}")
+fn random_scratch_suffix() -> Result<String, String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut buf = [0u8; 16];
+    SystemRandom::new().fill(&mut buf).map_err(|_| "cannot generate history scratch name".to_owned())?;
+    Ok(format!("{:032x}", u128::from_be_bytes(buf)))
 }
 
 /// Reads up to [`MAX_PAGES`] web history rows from `db_path` by copying it into a private scratch
@@ -131,8 +115,8 @@ pub fn read_profile_history_in(
     }
     sweep_stale_import_dirs(&base);
 
-    let scratch = base.join(format!("{SNAP_PREFIX}{}-{}", std::process::id(), random_scratch_suffix()));
-    fs::create_dir_all(&scratch).map_err(|e| fail(format_args!("create scratch: {e}")))?;
+    let scratch = base.join(format!("{SNAP_PREFIX}{}-{}", std::process::id(), random_scratch_suffix()?));
+    fs::create_dir(&scratch).map_err(|e| fail(format_args!("create scratch: {e}")))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -153,27 +137,29 @@ pub fn read_profile_history_in(
         {
             let mut dst = snap.as_os_str().to_os_string();
             dst.push(suffix);
-            let _ = fs::copy(&v.path, PathBuf::from(dst));
+            fs::copy(&v.path, PathBuf::from(dst)).ok();
         }
     }
 
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(&snap, flags).map_err(|e| fail(format_args!("open snapshot: {e}")))?;
-    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
-    let _ = conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, 1 << 20);
-    let _ = conn.set_limit(Limit::SQLITE_LIMIT_VDBE_OP, 5_000_000);
-    let _ = conn.set_limit(Limit::SQLITE_LIMIT_EXPR_DEPTH, 64);
-    let _ = conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0);
-    let _ = conn.set_limit(Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 0);
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(|e| fail(format_args!("enable defensive mode: {e}")))?;
+    for (limit, value) in [
+        (Limit::SQLITE_LIMIT_LENGTH, 1 << 20),
+        (Limit::SQLITE_LIMIT_VDBE_OP, 5_000_000),
+        (Limit::SQLITE_LIMIT_EXPR_DEPTH, 64),
+        (Limit::SQLITE_LIMIT_ATTACHED, 0),
+        (Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 0),
+    ] {
+        conn.set_limit(limit, value).map_err(|e| fail(format_args!("limit snapshot: {e}")))?;
+    }
     conn.execute_batch(
         "PRAGMA trusted_schema = OFF; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;",
     )
     .map_err(|e| fail(format_args!("harden snapshot: {e}")))?;
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    let now = super::store::now_ms();
 
     match engine {
         ImportEngine::Chromium => read_chromium(&conn, now),
@@ -185,7 +171,7 @@ pub fn read_profile_history_in(
 struct ScratchDir(PathBuf);
 impl Drop for ScratchDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        fs::remove_dir_all(&self.0).ok();
     }
 }
 

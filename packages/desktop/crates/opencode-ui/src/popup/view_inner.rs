@@ -288,7 +288,8 @@ fn build_item_opt(
             tone,
         ))
     };
-    let o = match &i.hint {
+    let annotations = i.annotations.as_deref();
+    let o = match annotations.and_then(|a| a.hint.as_deref()) {
         // `ServerLabel`'s `gap-1`: 4 from the name.
         Some(hint) => o.after(
             rune::el::text_fmt(format_args!("· {hint}"))
@@ -299,9 +300,9 @@ fn build_item_opt(
         None => o,
     };
     // A status word sits at the words' end, before the check (`settings-server-switcher-status`).
-    let o = match &i.note {
+    let o = match annotations.and_then(|a| a.note.as_deref()) {
         Some(note) => o.after(el().grow(1.0)).after(
-            text(note.as_str())
+            text(note)
                 .font(TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04))
                 .color(p.faint),
         ),
@@ -313,7 +314,7 @@ fn build_item_opt(
     } else {
         o
     };
-    let o = match i.diff {
+    let o = match annotations.and_then(|a| a.diff) {
         Some((a, d)) => o.after(diff_note(p, a, d)),
         None => o,
     };

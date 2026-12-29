@@ -131,8 +131,8 @@ pub(super) fn must_show(
     }
     let mut must_show = vec![false; n];
     if !children.is_empty() {
-        for idx in 0..n {
-            must_show[idx] = compute_must_show(idx, input, requests, children, &mut must_show_cache);
+        for (idx, show) in must_show.iter_mut().enumerate() {
+            *show = compute_must_show(idx, input, requests, children, &mut must_show_cache);
         }
     }
     must_show

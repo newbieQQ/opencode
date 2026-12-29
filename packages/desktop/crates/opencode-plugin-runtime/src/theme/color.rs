@@ -67,18 +67,18 @@ fn hex_byte(hi: u8, lo: u8) -> Option<u8> {
 /// Parses `#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa` into sRGB RGBA bytes.
 fn parse_hex_rgba(s: &str) -> Option<Rgba> {
     let bytes = s.trim().strip_prefix('#')?.as_bytes();
-    match bytes {
-        &[r, g, b] => Some([hex_nibble(r)? * 17, hex_nibble(g)? * 17, hex_nibble(b)? * 17, 255]),
-        &[r, g, b, a] => Some([
+    match *bytes {
+        [r, g, b] => Some([hex_nibble(r)? * 17, hex_nibble(g)? * 17, hex_nibble(b)? * 17, 255]),
+        [r, g, b, a] => Some([
             hex_nibble(r)? * 17,
             hex_nibble(g)? * 17,
             hex_nibble(b)? * 17,
             hex_nibble(a)? * 17,
         ]),
-        &[r1, r2, g1, g2, b1, b2] => {
+        [r1, r2, g1, g2, b1, b2] => {
             Some([hex_byte(r1, r2)?, hex_byte(g1, g2)?, hex_byte(b1, b2)?, 255])
         }
-        &[r1, r2, g1, g2, b1, b2, a1, a2] => {
+        [r1, r2, g1, g2, b1, b2, a1, a2] => {
             Some([hex_byte(r1, r2)?, hex_byte(g1, g2)?, hex_byte(b1, b2)?, hex_byte(a1, a2)?])
         }
         _ => None,
@@ -94,9 +94,9 @@ pub(super) fn parse_hex_rgb(s: &str) -> Option<Rgb> {
 /// Parses opaque `#rgb` or `#rrggbb` only (matching `opaqueHex` in `v2/foreground.ts`).
 pub(super) fn parse_opaque_hex_rgb(s: &str) -> Option<Rgb> {
     let bytes = s.strip_prefix('#')?.as_bytes();
-    match bytes {
-        &[r, g, b] => Some([hex_nibble(r)? * 17, hex_nibble(g)? * 17, hex_nibble(b)? * 17]),
-        &[r1, r2, g1, g2, b1, b2] => {
+    match *bytes {
+        [r, g, b] => Some([hex_nibble(r)? * 17, hex_nibble(g)? * 17, hex_nibble(b)? * 17]),
+        [r1, r2, g1, g2, b1, b2] => {
             Some([hex_byte(r1, r2)?, hex_byte(g1, g2)?, hex_byte(b1, b2)?])
         }
         _ => None,
@@ -158,10 +158,8 @@ pub(super) fn format_rgba_hex(rgba: Rgba) -> String {
 pub(super) fn alpha_ramp_rgba(name: &str) -> Option<Rgba> {
     let (rgb, rest) = if let Some(r) = name.strip_prefix("alpha-dark-") {
         ([0u8, 0, 0], r)
-    } else if let Some(r) = name.strip_prefix("alpha-light-") {
-        ([255u8, 255, 255], r)
     } else {
-        return None;
+        ([255u8, 255, 255], name.strip_prefix("alpha-light-")?)
     };
     let alpha = match rest {
         "0" => 0x00,

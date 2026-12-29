@@ -216,7 +216,7 @@ fn open_input_stream(
         #[cfg(target_os = "linux")]
         let want_first_sample = Arc::clone(&monitor.want_first_sample);
         let stream_waker: Waker = Arc::new(move || {
-            if wake_pending.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).is_err() {
+            if wake_pending.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).is_err() {
                 state_wake.notify();
             }
         });

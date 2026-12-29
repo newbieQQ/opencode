@@ -77,7 +77,7 @@ enum BootHandoff {
     /// Not yet evaluated (`open_rest`, `new_window`, `open_settings_window`, or torn windows).
     Unloaded,
     /// Already evaluated during window-0 launch prewarm (`None` on fixture/demo/non-live runs).
-    Loaded(Option<PrewarmedWindowBoot>),
+    Loaded(Option<Box<PrewarmedWindowBoot>>),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -470,7 +470,7 @@ pub fn launch() {
             let frame = |id: &str| store::load_frame_for(id, displays).or_else(|| super::placement::first(displays));
             *REST.lock().unwrap_or_else(|e| e.into_inner()) = ids.iter().skip(1).map(|id| (id.clone(), frame(id))).collect();
             super::note_opening(&ids[0]);
-            vec![window_with_boot(Window::new(ids[0].clone(), fresh), frame(&ids[0]), BootHandoff::Loaded(boot)).boxed()]
+            vec![window_with_boot(Window::new(ids[0].clone(), fresh), frame(&ids[0]), BootHandoff::Loaded(boot.map(Box::new))).boxed()]
         },
     );
 }
@@ -574,7 +574,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     let boot_id = id.clone();
     let app = crate::rune_app(app_spec).init_send(
         move || match boot {
-            BootHandoff::Loaded(prewarmed) => prewarmed,
+            BootHandoff::Loaded(prewarmed) => prewarmed.map(|boot| *boot),
             BootHandoff::Unloaded => PrewarmedWindowBoot::load(&boot_id, is_settings),
         },
         move |boot| {

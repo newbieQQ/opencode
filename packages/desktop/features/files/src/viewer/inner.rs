@@ -211,17 +211,16 @@ pub(super) fn files_main_frame(
         .child(content)
 }
 
+type ArtifactToolbar<'a> = dyn Fn(&str, bool, bool, bool, bool, Option<Vec<String>>) -> El + 'a;
+type HtmlView<'a> = dyn Fn(&Arc<html::Page>, bool, &label_find::LabelFind<Arc<html::Page>>) -> El + 'a;
+type TableView<'a> = dyn Fn(&Arc<delimited::Table>, u64, u64, &label_find::TableFind) -> El + 'a;
+
 pub(super) struct CodeAreaHooks<'a> {
     pub(super) menu_open: &'a dyn Fn() -> bool,
-    pub(super) artifact_toolbar:
-        &'a dyn Fn(&str, bool, bool, bool, bool, Option<Vec<String>>) -> El,
+    pub(super) artifact_toolbar: &'a ArtifactToolbar<'a>,
     pub(super) find_bar: &'a dyn Fn(&TextEdit, usize, usize, bool) -> El,
-    pub(super) html: &'a dyn Fn(
-        &Arc<html::Page>,
-        bool,
-        &label_find::LabelFind<Arc<html::Page>>,
-    ) -> El,
-    pub(super) table: &'a dyn Fn(&Arc<delimited::Table>, u64, u64, &label_find::TableFind) -> El,
+    pub(super) html: &'a HtmlView<'a>,
+    pub(super) table: &'a TableView<'a>,
     pub(super) diagram: &'a dyn Fn(&Rc<mermaid::Diagram>, &label_find::DiagramFind) -> El,
     pub(super) image_stage: &'a dyn Fn(&image::FileImage) -> El,
     pub(super) video_stage: &'a dyn Fn(&video::FileVideo) -> El,

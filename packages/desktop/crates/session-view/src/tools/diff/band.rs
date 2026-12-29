@@ -13,7 +13,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
-use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{Align, Color, ColorSpan, El, Span, col, el, row, text};
@@ -404,9 +403,8 @@ pub(super) fn single_line_color_text(
         }
         let spans: Rc<[ColorSpan]> = highlights
             .iter()
-            .filter_map(|(start, end, paint)| {
-                (start < end).then(|| ColorSpan::new(start as u32, end as u32, theme.paint(paint)))
-            })
+            .filter(|(start, end, _)| start < end)
+            .map(|(start, end, paint)| ColorSpan::new(start as u32, end as u32, theme.paint(paint)))
             .collect();
         return if spans.is_empty() {
             t
@@ -622,12 +620,7 @@ pub(super) fn band_el(
                 code_buf.push('\n');
             }
             let base = code_buf.len() as u32;
-            let (raw, highlights, changes, word): (
-                &str,
-                DiffLineHighlights<'_>,
-                &[Range<usize>],
-                Option<(Color, Color)>,
-            ) = match item {
+            let (raw, highlights, changes, word) = match item {
                 Item::Line(hi, li) => {
                     let h = &fd.hunks[hi];
                     let l = &h.lines[li];
@@ -654,11 +647,11 @@ pub(super) fn band_el(
                     (
                         fd.context_line(old_no, new_no).unwrap_or(""),
                         prepared.gap_line_highlights(gi, fd, off),
-                        &[],
+                        &[][..],
                         None,
                     )
                 }
-                _ => ("", DiffLineHighlights::EMPTY, &[], None),
+                _ => ("", DiffLineHighlights::EMPTY, &[][..], None),
             };
             let mut line_spans = highlights.to_spans(&look.theme);
             if let Some(word) = word {

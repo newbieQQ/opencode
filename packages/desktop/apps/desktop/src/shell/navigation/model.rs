@@ -535,13 +535,6 @@ pub struct ListView {
     pub hidden_pins: Rc<[(ServerKey, SharedStr)]>,
 }
 
-impl ListView {
-    /// Emits the virtual row key for `line` without allocating on the hot path.
-    pub fn emit_line_vkey(&self, line: NavLine, emit: &mut dyn FnMut(&str)) {
-        emit_section_line_vkey(&self.sections, line, emit);
-    }
-}
-
 /// Emits the virtual row key for `line` against `sections` without heap allocation when `<= 256 B`.
 pub(super) fn emit_section_line_vkey(sections: &[Rc<Section>], line: NavLine, emit: &mut dyn FnMut(&str)) {
     match line {

@@ -196,7 +196,7 @@ impl<'a> PinDetails<'a> {
                 .child(title_el)
                 .children(draft)
                 .children(mark.map(|m| status_slot(m, SLOT_W)))
-                .children(slot_age.map(|a| age_slot(a)))
+                .children(slot_age.map(age_slot))
                 .children(inline),
             Some(line2) => {
                 let line1 = row()

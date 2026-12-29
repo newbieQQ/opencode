@@ -1,9 +1,9 @@
 //! Desktop host adapter for `opencode-feature-composer-input::suggestions`
 //! (`features/composer-input`).
 
-pub use opencode_feature_composer_input::suggestions::{
-    Suggest, SuggestionsHost, machine, mention_trigger, popover,
-};
+pub use opencode_feature_composer_input::suggestions::{Suggest, SuggestionsHost, machine};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub use opencode_feature_composer_input::suggestions::mention_trigger;
 
 use rune::{KeyEvent, TextEdit, Tx};
 

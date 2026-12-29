@@ -11,9 +11,10 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_feature_tick_cadence::browser::BrowserDormancy;
 use opencode_feature_tick_cadence::cadence::{CadenceCells, FAST_EXIT_INTERVAL_SECS};
-use opencode_feature_tick_cadence::cert::{CadenceCertKey, PreambleCache};
+use opencode_feature_tick_cadence::cert::PreambleCache;
 use opencode_feature_tick_cadence::skip_flags::FAST_EXIT_REQUIRED_SKIP_MASK;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_feature_tick_cadence::skip_flags::SKIP_BROWSER_IDLE;
@@ -64,8 +65,6 @@ pub(crate) struct FastExitCert {
     window_visible: bool,
     checkout_ver: u64,
     picker_reads_rev: u64,
-    skip_mask: u64,
-    key: CadenceCertKey,
 }
 
 /// Explicit per-window state machine guarding `tick::poll`'s pre-`SpanBatch` fast exit.
@@ -129,11 +128,17 @@ fn cert_still_valid(
     cert: &FastExitCert,
     pseq: u64,
     bseq: u64,
-    dormancy: BrowserDormancy,
+    cadence: &CadenceCells,
 ) -> CertCheck {
-    if pseq != cert.key.parked_wake_seq
-        || bseq != cert.key.host_inbox_mail_seq
-        || rune::tracked::current_mutation_epoch() != cert.key.tracked_mutation_epoch
+    // A miss clears the fast exit before tick::poll can replace the quiet certificate.
+    // Hits advance only the clock, so the original key and skip mask stay in cadence.
+    let Some((_, key, skip_mask)) = cadence.certified_quiet_due_and_key() else {
+        return CertCheck::MissKeepCadence;
+    };
+    let dormancy = cadence.browser_dormancy.get();
+    if pseq != key.parked_wake_seq
+        || bseq != key.host_inbox_mail_seq
+        || rune::tracked::current_mutation_epoch() != key.tracked_mutation_epoch
     {
         return CertCheck::MissInvalidateCadence;
     }
@@ -177,8 +182,8 @@ fn cert_still_valid(
     {
         return CertCheck::MissKeepCadence;
     }
-    if super::cert::capture_cert_key(s, tx, bseq, pseq, dormancy) != cert.key
-        || !super::cert::cert_queues_clean(s, tx, cert.skip_mask)
+    if super::cert::capture_cert_key(s, tx, bseq, pseq, dormancy) != key
+        || !super::cert::cert_queues_clean(s, tx, skip_mask)
     {
         return CertCheck::MissInvalidateCadence;
     }
@@ -226,8 +231,7 @@ pub(crate) fn try_fast_exit(
     }
     let pseq = parked_wake_seq.load(Ordering::Acquire);
     let bseq = host_inbox_mail_seq.load(Ordering::Acquire);
-    let dormancy = cadence.browser_dormancy.get();
-    match cert_still_valid(s, now, tx, &cert, pseq, bseq, dormancy) {
+    match cert_still_valid(s, now, tx, &cert, pseq, bseq, cadence) {
         CertCheck::Valid => {}
         CertCheck::MissKeepCadence => {
             state.set(FastExitState::Uncertified);
@@ -419,7 +423,5 @@ pub(crate) fn try_certify_fast_exit(
         window_visible,
         checkout_ver,
         picker_reads_rev: s.jobs.server.picker_reads.rev(),
-        skip_mask,
-        key,
     })
 }

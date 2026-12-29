@@ -483,23 +483,23 @@ fn ensure_unwrapped_limits_rest_hook() {
         if !done.get() {
             done.set(true);
             rune::register_thread_rest_hook(|| {
-                let _ = UNWRAPPED_ROW_LIMITS.try_with(|cell| {
+                UNWRAPPED_ROW_LIMITS.try_with(|cell| {
                     if let Ok(mut map) = cell.try_borrow_mut() {
                         map.clear();
                         map.shrink_to_fit();
                     }
-                });
+                }).ok();
             });
         }
     });
 }
 
 fn prune_unwrapped_limits(sid: &str, sr: &SessionReview) {
-    let _ = UNWRAPPED_ROW_LIMITS.try_with(|cell| {
+    UNWRAPPED_ROW_LIMITS.try_with(|cell| {
         if let Ok(mut map) = cell.try_borrow_mut() {
             map.retain(|(s, p), _| s != sid || sr.narrow.is_open(p));
         }
-    });
+    }).ok();
 }
 
 pub(super) fn unwrapped_row_limit(sid: &str, path: &str) -> usize {
@@ -515,14 +515,14 @@ pub(super) fn unwrapped_row_limit(sid: &str, path: &str) -> usize {
 
 fn expand_unwrapped_row_limit(sid: &str, path: &str, total: usize) {
     ensure_unwrapped_limits_rest_hook();
-    let _ = UNWRAPPED_ROW_LIMITS.try_with(|cell| {
+    UNWRAPPED_ROW_LIMITS.try_with(|cell| {
         if let Ok(mut map) = cell.try_borrow_mut() {
             let entry = map
                 .entry((sid.to_owned(), path.to_owned()))
                 .or_insert(MAX_WHOLE_ROWS);
             *entry = entry.saturating_add(MAX_WHOLE_ROWS).min(total);
         }
-    });
+    }).ok();
 }
 
 #[inline(never)]

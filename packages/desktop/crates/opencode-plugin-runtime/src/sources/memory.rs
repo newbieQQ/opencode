@@ -32,9 +32,10 @@ pub fn secret_owner<'a>(id: &'a str, server: Option<&str>) -> Cow<'a, str> {
             h.update(srv.as_bytes());
             let mut out = String::with_capacity(5 + 32 + id.len());
             out.push_str("srv_");
-            for b in &h.finalize()[..16] {
-                use std::fmt::Write as _;
-                let _ = write!(out, "{b:02x}");
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            for &b in &h.finalize()[..16] {
+                out.push(char::from(HEX[usize::from(b >> 4)]));
+                out.push(char::from(HEX[usize::from(b & 15)]));
             }
             out.push('_');
             out.push_str(id);

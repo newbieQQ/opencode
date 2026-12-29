@@ -157,6 +157,7 @@ pub fn want_wake(armed: &mut CadenceWake, want: WakeEffect) -> WakeEffect {
 }
 
 #[derive(Clone, Copy, Default)]
+#[expect(clippy::large_enum_variant, reason = "The frame scheduler reads this Copy state from a Cell without allocating")]
 pub enum PollCadence {
     #[default]
     Initial,
@@ -181,6 +182,7 @@ pub struct PollCadenceInput {
 }
 
 #[derive(Clone, Copy)]
+#[expect(clippy::large_enum_variant, reason = "The scheduler consumes both frame stamps synchronously on every tick")]
 pub enum PollCadenceEvent {
     Begin(PollCadenceInput),
     Finished {

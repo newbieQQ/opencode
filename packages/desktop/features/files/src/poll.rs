@@ -1,7 +1,7 @@
 //! Non-generic frame polling, background read landing, and keyboard dispatch for the Files panel.
 
 use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use opencode_ui::keymap::Bind;
 use rune::time::Instant;
@@ -429,7 +429,7 @@ thread_local! {
     /// `stage_size` rather than `pane.images` so clearing the optional `ImageCache` while a
     /// `Body::prepare` image read is queued can never skip a pending decode; holding a `Weak`
     /// prevents pointer-reuse ABA across windows.
-    static SETTLED_IMAGE_DECODES: RefCell<Vec<(Weak<Cell<[f32; 2]>>, u64)>> =
+    static SETTLED_IMAGE_DECODES: RefCell<Vec<crate::data::PaneStamp>> =
         const { RefCell::new(Vec::new()) };
 }
 

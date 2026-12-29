@@ -80,6 +80,7 @@ impl ClosedHandles {
         self.ranges.insert(prev_start.unwrap_or(id), next_end.unwrap_or(id));
     }
 
+    #[cfg(feature = "perf-monitor")]
     fn estimated_bytes(&self) -> usize {
         self.ranges.len().saturating_mul(std::mem::size_of::<(u64, u64)>() * 2)
     }
@@ -128,6 +129,7 @@ pub fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
     }
 }
 
+#[cfg(feature = "perf-monitor")]
 pub fn estimated_bytes(app: &App) -> usize {
     let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_TREE_HANDLES) else { return 0 };
     let map = slot.handles.borrow();

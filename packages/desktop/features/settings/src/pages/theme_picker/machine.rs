@@ -51,7 +51,7 @@ pub enum State {
     /// Deferred `cancel_wake` after `dispose` ran without a `Tx` while a wake was armed.
     Cancelling,
     Open {
-        query: TextEdit,
+        query: Box<TextEdit>,
         active_id: String,
         nav_source: NavSource,
         preview: Preview,
@@ -112,7 +112,7 @@ impl State {
         match event {
             Event::Opened { committed_id } => {
                 let was_open = self.is_open();
-                let mut query = TextEdit::new("");
+                let mut query = Box::new(TextEdit::new(""));
                 query.focused = true;
                 let scroll = committed_id.clone();
                 *self = Self::Open {

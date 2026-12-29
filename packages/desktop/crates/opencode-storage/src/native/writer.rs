@@ -506,7 +506,7 @@ impl Writer {
         name: String,
         key: String,
         value: Arc<str>,
-        can_claim: Box<dyn FnOnce(Option<&str>) -> bool + Send>,
+        can_claim: crate::CanClaim,
         gate: &AtomicU8,
     ) -> crate::StateClaim {
         if gate.load(Ordering::Acquire) == super::CLAIM_CANCELLED {

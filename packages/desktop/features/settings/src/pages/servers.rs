@@ -112,9 +112,11 @@ strict_map!('de, WireShell, WireShell(None), |map| {
     Ok(WireShell(path.zip(name).map(|(p, n)| (p, n, acceptable.unwrap_or(true)))))
 });
 
+type ShellRow = (String, String, bool);
+
 /// Streams `GET /api/config/shell` JSON bytes directly into `(path, name, acceptable)` rows without
 /// building a `serde_json::Value` DOM.
-pub fn parse_shells_bytes(bytes: &[u8]) -> Result<Option<Vec<(String, String, bool)>>, String> {
+pub fn parse_shells_bytes(bytes: &[u8]) -> Result<Option<Vec<ShellRow>>, String> {
     opencode_kit::json::from_slice::<StrictOptSeq<WireShell>>(bytes)
         .map(|r| r.0)
         .map_err(|e| e.to_string())

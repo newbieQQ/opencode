@@ -497,10 +497,11 @@ pub fn sync_browser_openers(app: &mut dyn BrowserSurfaceHost) -> bool {
         let prev = app.browser_mut().openers.last_selected.insert(sid, active);
         app.browser_mut().openers.on_select(prev, active);
     }
-    if {
+    let needs_sync = {
         let browser = app.browser_untracked();
         browser.openers.needs_sync_unnamed(&browser.host)
-    } {
+    };
+    if needs_sync {
         let browser = app.browser_mut();
         changed |= browser.openers.sync_unnamed(&browser.host);
     }

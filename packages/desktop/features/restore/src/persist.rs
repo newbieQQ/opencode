@@ -547,7 +547,7 @@ fn prepare_debounced_restore(
     let deferred_ready = host.restore().side_deferred.get() && !host.side_resizing();
     let event = PersistDebounceEvent::Poll {
         current: debounce_current,
-        persisted,
+        persisted: persisted.as_ref(),
         deferred_ready,
         busy: host.persist_frame_busy(),
         now,

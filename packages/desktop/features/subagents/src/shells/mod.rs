@@ -520,7 +520,7 @@ fn poll_impl(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
                     Due::Machine { attempt, timer: Timer::Ending } => Some(Event::EndedTimedOut { attempt, now: t }),
                     Due::TailWait { scope, panel_attempt, attempt } => {
                         (host.same_server_scope(&scope, host.server_scope()) && host.shells().activity.panel_attempt == panel_attempt && host.same_server_scope(&host.shells().activity.panel_scope, &scope))
-                            .then(|| Event::Tail { scope, panel_attempt, event: TailEvent::WaitElapsed { attempt } })
+                            .then_some(Event::Tail { scope, panel_attempt, event: TailEvent::WaitElapsed { attempt } })
                     }
                     Due::FollowWait { scope, id, generation, attempt } => {
                         if host.same_server_scope(&scope, host.server_scope()) {

@@ -69,9 +69,9 @@ pub fn sweep_left_copies() {
     if !dir.is_dir() {
         return;
     }
-    let _ = std::thread::Builder::new().name("browser-import-sweep".into()).spawn(move || {
+    std::thread::Builder::new().name("browser-import-sweep".into()).spawn(move || {
         browser_pane::cookies::database::sweep_snapshots(&SnapshotScratch::new(dir));
-    });
+    }).ok();
 }
 
 /// Explicit lifecycle stage of an active cookie import (`Reading` -> `Sending` -> `Draining`).
@@ -393,7 +393,7 @@ pub fn start_source_sites( source: String, profile: String, done: Completer) {
     let filled = slot.clone();
     let spawned = std::thread::Builder::new().name("browser-source-sites".into()).spawn(move || {
         let scratch = SnapshotScratch::new(SnapshotScratch::default_dir());
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let now = opencode_kit::client::wall_time().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         let data = match list_source_sites(&source, &profile, &scratch, now) {
             SiteList::Listed { sites, order } => map([
                 (
@@ -699,7 +699,7 @@ fn read_disk_count(profile: &std::path::Path) -> Option<usize> {
     };
     // Chromium's time: microseconds since 1601-01-01; an expired cookie is not counted, as the
     // engine's listing leaves it out.
-    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64);
+    let unix = opencode_kit::client::wall_time().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64);
     let now = unix + 11_644_473_600 * 1_000_000;
     let scratch = SnapshotScratch::new(SnapshotScratch::default_dir());
     browser_pane::cookies::database::snapshot_database(&file, &scratch, |conn| {

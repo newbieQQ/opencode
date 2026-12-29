@@ -7,35 +7,38 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use opencode_kit::model::Message;
+use opencode_kit::model::{Message, Transcript};
 use rune::time::Instant;
 
 use super::{DeliveredPage, Key, Page, PageResult, bridge::ReadOf};
 
-/// Owned message payload carried alongside a [`Page`] with guaranteed single ownership.
-pub(super) enum OwnedMessages {
-    /// Worker-prepared `Transcript` with pre-shrunk `Vec<Message>`, restamped parts, and pre-built `TranscriptIndex`.
-    Prepared(opencode_kit::model::Transcript),
+/// Exclusive access to the messages during a synchronous page merge.
+pub(super) enum OwnedMessages<'a> {
+    /// Take the prepared transcript directly from its page without allocating a second box.
+    Prepared(&'a mut Transcript),
     /// Plain owned `Vec<Message>` (history pages, fixture pages, bridge joins, or duplicate/empty IDs).
     Raw(Vec<Message>),
 }
 
-impl OwnedMessages {
+impl OwnedMessages<'_> {
     #[inline]
     pub(super) fn as_slice(&self) -> &[Message] {
         match self { Self::Prepared(t) => &t.messages, Self::Raw(v) => v }
     }
     #[inline]
     pub(super) fn into_vec(self) -> Vec<Message> {
-        match self { Self::Prepared(t) => t.messages, Self::Raw(v) => v }
+        match self { Self::Prepared(t) => std::mem::take(t).messages, Self::Raw(v) => v }
     }
 }
 
 /// Sole-owner page plus optional off-UI prepared `Transcript`, eliminating dual-`Arc` clone races.
 pub(super) struct OwnedPage {
     pub(super) page: Page,
-    pub(super) prepared: Option<opencode_kit::model::Transcript>,
+    pub(super) prepared: Option<Transcript>,
 }
+
+/// Keep the worker's original allocation intact through cache transfers and off-UI disposal.
+pub(super) type BoxedPage = Box<OwnedPage>;
 
 impl OwnedPage {
     #[inline]
@@ -43,19 +46,19 @@ impl OwnedPage {
         match &self.prepared { Some(t) => &t.messages, None => &self.page.messages }
     }
     #[inline]
-    pub(super) fn into_parts(mut self) -> (Page, OwnedMessages) {
-        let owned = match self.prepared.take() {
+    pub(super) fn take_parts(&mut self) -> (&Page, OwnedMessages<'_>) {
+        let owned = match &mut self.prepared {
             Some(t) => OwnedMessages::Prepared(t),
             None => OwnedMessages::Raw(std::mem::take(&mut self.page.messages)),
         };
-        (self.page, owned)
+        (&self.page, owned)
     }
 }
 
 /// Single-owner worker delivery: either an owned [`OwnedPage`] transferred directly or a lightweight
 /// token referencing the sole `ReadyEntry::Loaded` owner in `Queue::ready`.
 pub(super) enum DeliveredOutcome {
-    Direct(Box<OwnedPage>),
+    Direct(BoxedPage),
     Ready { slot_id: u64, key: Key, explicit_open: bool, read_of: ReadOf },
     Err((Key, ReadOf, bool, opencode_kit::wire_error::WireError)),
 }
@@ -86,7 +89,7 @@ const SPECULATIVE_TTL: Duration = Duration::from_secs(60);
 /// Stored separately from `ReadyCache::entries` so cache eviction, `evict_ready(id)` on an unrelated
 /// failed read, or same-session replacement can never drop an undelivered page before `poll_pages`.
 pub(super) struct PendingDelivery {
-    pub(super) entry: Box<OwnedPage>,
+    pub(super) entry: BoxedPage,
     pub(super) loaded_at: Instant,
 }
 
@@ -106,7 +109,7 @@ pub(super) struct ReadyCache {
 /// - `Adopted`: body moved into `App::transcripts`; tiny metadata stub retained for freshness.
 pub(super) enum ReadyEntry {
     AwaitingDelivery { slot_id: u64, meta: Arc<Page> },
-    Cached { entry: Box<OwnedPage>, loaded_at: Instant },
+    Cached { entry: BoxedPage, loaded_at: Instant },
     Adopted(Arc<Page>),
 }
 
@@ -127,9 +130,9 @@ impl ReadyEntry {
 /// Outcome of inspecting the ready cache when opening an unsynced session.
 pub(super) enum OpenCache {
     /// Sole-owner undelivered page claimed directly from `ReadyCache::deliveries` before `poll_pages`.
-    ClaimedDelivery(Box<OwnedPage>),
+    ClaimedDelivery(BoxedPage),
     /// Sole-owner cached speculative page taken from `ReadyCache::entries` (`poll_pages` already saw it).
-    Cached(Box<OwnedPage>),
+    Cached(BoxedPage),
     /// Metadata-only stub whose body was already moved into `App::transcripts`.
     Adopted(Arc<Page>),
     Miss,
@@ -190,7 +193,7 @@ pub(super) fn should_store(ready: &ReadyCache, page: &Page) -> bool {
     })
 }
 
-fn remove_id_entries(entries: &mut VecDeque<ReadyEntry>, id: &str, evicted: &mut Vec<Box<OwnedPage>>) {
+fn remove_id_entries(entries: &mut VecDeque<ReadyEntry>, id: &str, evicted: &mut Vec<BoxedPage>) {
     let mut i = 0;
     while i < entries.len() {
         if entries[i].page().key.id == id {
@@ -207,7 +210,7 @@ fn evict_cached_over_cap(
     entries: &mut VecDeque<ReadyEntry>,
     body_cap: usize,
     byte_cap: usize,
-    evicted: &mut Vec<Box<OwnedPage>>,
+    evicted: &mut Vec<BoxedPage>,
 ) {
     loop {
         let (mut count, mut bytes) = (0usize, 0usize);
@@ -235,10 +238,10 @@ fn evict_cached_over_cap(
 pub(super) fn insert_awaiting(
     ready: &mut ReadyCache,
     protected: &HashSet<String>,
-    entry: Box<OwnedPage>,
+    entry: BoxedPage,
     body_cap: usize,
     byte_cap: usize,
-    evicted: &mut Vec<Box<OwnedPage>>,
+    evicted: &mut Vec<BoxedPage>,
 ) -> DeliveredOutcome {
     let bytes = entry.page.bytes;
     if bytes > byte_cap {
@@ -284,7 +287,7 @@ pub(super) fn settle_unadopted_delivery(
     slot_id: u64,
     body_cap: usize,
     byte_cap: usize,
-    evicted: &mut Vec<Box<OwnedPage>>,
+    evicted: &mut Vec<BoxedPage>,
 ) {
     let Some(PendingDelivery { entry, loaded_at }) = ready.deliveries.remove(&slot_id) else {
         return;
@@ -314,11 +317,11 @@ pub(super) fn cache_delivered(
     ready: &mut ReadyCache,
     protected: &HashSet<String>,
     epoch: u64,
-    entry: Box<OwnedPage>,
+    entry: BoxedPage,
     loaded_at: Instant,
     body_cap: usize,
     byte_cap: usize,
-    evicted: &mut Vec<Box<OwnedPage>>,
+    evicted: &mut Vec<BoxedPage>,
 ) {
     if entry.page.epoch != epoch || entry.page.bytes > byte_cap || !should_store(ready, &entry.page) {
         evicted.push(entry);
@@ -373,7 +376,7 @@ pub(super) fn adopt_meta(
     ready: &mut ReadyCache,
     protected: &HashSet<String>,
     page: &Page,
-    evicted: &mut Vec<Box<OwnedPage>>,
+    evicted: &mut Vec<BoxedPage>,
 ) {
     if page.history || !should_store(ready, page) {
         return;
@@ -398,12 +401,12 @@ pub(super) fn adopt_meta(
 
 /// Removes cache entries for session `id` from `ready.entries` without touching `ready.deliveries`,
 /// so an unrelated failed read or invalidation never drops an undelivered newer `slot_id`.
-pub(super) fn evict_id(ready: &mut ReadyCache, id: &str, evicted: &mut Vec<Box<OwnedPage>>) {
+pub(super) fn evict_id(ready: &mut ReadyCache, id: &str, evicted: &mut Vec<BoxedPage>) {
     remove_id_entries(&mut ready.entries, id, evicted);
 }
 
 /// Removes all ready entries AND pending deliveries for sessions rejected by `keep` (`rest` / `forget`).
-pub(super) fn evict_unkept(ready: &mut ReadyCache, keep: impl Fn(&str) -> bool, dropped: &mut Vec<Box<OwnedPage>>) {
+pub(super) fn evict_unkept(ready: &mut ReadyCache, keep: impl Fn(&str) -> bool, dropped: &mut Vec<BoxedPage>) {
     let mut i = 0;
     while i < ready.entries.len() {
         if keep(&ready.entries[i].page().key.id) {
@@ -645,8 +648,10 @@ impl super::State {
                 total = total
                     .saturating_add(j.key.id.capacity())
                     .saturating_add(j.cursor.as_ref().map_or(0, String::capacity));
-                if let Some((wire, _, _)) = &j.preloaded {
+                if let Some(preloaded) = j.preloaded.as_deref() {
+                    let (wire, _, _) = preloaded;
                     total = total
+                        .saturating_add(std::mem::size_of_val(preloaded))
                         .saturating_add(wire.messages.capacity().saturating_mul(size_of::<Message>()))
                         .saturating_add(
                             wire.stubs

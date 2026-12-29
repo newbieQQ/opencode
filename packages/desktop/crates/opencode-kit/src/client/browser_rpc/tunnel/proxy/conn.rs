@@ -136,7 +136,7 @@ fn handle_client(stream: TcpStream, ctx: Arc<ProxyCtx>, mut guard: ConnGuard) {
         let io_abort = if !is_connect && !is_ws {
             http_abort.get_or_insert_with(AbortHandle::new).clone()
         } else {
-            http_abort.take().unwrap_or_else(AbortHandle::new)
+            http_abort.take().unwrap_or_default()
         };
         if !guard.track_abort(&io_abort) {
             return;

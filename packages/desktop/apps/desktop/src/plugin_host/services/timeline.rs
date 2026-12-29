@@ -374,7 +374,7 @@ fn row_message_id(
             | RowContent::TurnFooter { reply, anchor, .. } => reply
                 .and_then(|m| message_id_at(t, m as usize))
                 .or_else(|| message_id_at(t, *anchor as usize)),
-            RowContent::TurnDiff { from, .. } => Some((&**from).to_owned()),
+            RowContent::TurnDiff { from, .. } => Some((**from).to_owned()),
             _ => None,
         };
         if id.is_some() {

@@ -184,7 +184,9 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         let w = r[2];
         (w.is_finite() && w >= 0.0 && w < fits).then(|| if w >= STRIP_BUCKET_PT { (w / STRIP_BUCKET_PT).floor() * STRIP_BUCKET_PT } else { 0.0 })
     }).flatten();
-    let strip = super::tab_strip::tab_strip_filtered(s, p, STRIP, TabOrientation::Horizontal, viewport, Some(new_button(p)), &visible_indices, sections);
+    let strip = super::tab_strip::tab_strip_filtered(
+        s, p, STRIP, TabOrientation::Horizontal, viewport, Some(new_button(p)), (&visible_indices, sections),
+    );
     let bar = bar.leading(nav);
     let mut bar = match pinned_bar {
         Some(pins) => bar.leading(pins.no_window_drag()),

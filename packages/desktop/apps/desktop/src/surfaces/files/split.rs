@@ -64,7 +64,8 @@ use crate::surfaces::split::{failed_pane, loading_pane, slot_failed_stale, toast
 /// Per-window split slot and queued actions for the `workspace_code` Wasm chunk (`0` new `App` fields).
 pub(crate) static WORKSPACE_CODE_SPLIT: Slot<WorkspaceCodeSplit> = Slot::new_untracked_mut();
 
-static LINK_TIP_HOOKS: OnceLock<(fn(&str, &str) -> Option<String>, fn() -> u64)> = OnceLock::new();
+type LinkTipHooks = (fn(&str, &str) -> Option<String>, fn() -> u64);
+static LINK_TIP_HOOKS: OnceLock<LinkTipHooks> = OnceLock::new();
 static CODE_NODE_TRIM: OnceLock<fn(bool) -> bool> = OnceLock::new();
 #[cfg(feature = "perf-monitor")]
 static CODE_NODE_BYTES: OnceLock<fn() -> usize> = OnceLock::new();
@@ -193,10 +194,10 @@ pub(crate) async fn load_workspace_code_module() -> WorkspaceCodeModule {
 }
 
 pub(super) fn register_global_hooks() {
-    let _ = LINK_TIP_HOOKS.set((files_feat::link_tip::tip, files_feat::link_tip::version));
-    let _ = CODE_NODE_TRIM.set(crate::plugin_host::ui::code_node::trim_cache_impl);
+    LINK_TIP_HOOKS.set((files_feat::link_tip::tip, files_feat::link_tip::version)).ok();
+    CODE_NODE_TRIM.set(crate::plugin_host::ui::code_node::trim_cache_impl).ok();
     #[cfg(feature = "perf-monitor")]
-    let _ = CODE_NODE_BYTES.set(crate::plugin_host::ui::code_node::estimated_bytes_impl);
+    CODE_NODE_BYTES.set(crate::plugin_host::ui::code_node::estimated_bytes_impl).ok();
 }
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -230,14 +231,14 @@ pub(crate) fn ready_module(_s: &App) -> Option<WorkspaceCodeModule> {
 #[inline]
 pub(crate) fn is_failed(s: &App) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { let _ = s; return false; }
+    { let _ = s; false }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     s.kernel.slots.try_untracked(&WORKSPACE_CODE_SPLIT).is_some_and(|st| st.phase.is_failed())
 }
 
 pub(crate) fn split_needs_poll(s: &App) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { let _ = s; return false; }
+    { let _ = s; false }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     s.kernel.slots.try_untracked(&WORKSPACE_CODE_SPLIT).is_some_and(WorkspaceCodeSplit::needs_poll)
 }
@@ -368,7 +369,7 @@ pub(crate) fn prune_stale_pending(s: &mut App) {
 /// Polls the split loader, settles permanent failures, initializes slots, and drains valid queued actions.
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { let _ = (s, tx); return false; }
+    { let _ = (s, tx); false }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         enum Outcome {
@@ -469,7 +470,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 
 pub(crate) fn render_lazy(s: &App, p: &Pal, key: &str, label: &'static str, compact: bool, f: impl FnOnce(WorkspaceCodeModule) -> El) -> El {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { let _ = (s, p, key, label, compact); return f(eager_module()); }
+    { let _ = (s, p, key, label, compact); f(eager_module()) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         let split = s.kernel.slots.get(&WORKSPACE_CODE_SPLIT);

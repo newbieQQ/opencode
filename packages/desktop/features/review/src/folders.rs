@@ -192,9 +192,8 @@ pub(crate) fn reopen_expanded(host: &mut dyn ReviewHost) -> bool {
     let mut paths: Vec<String> = sr
         .folders
         .iter()
-        .filter_map(|(p, l)| {
-            (l.is_unopened_or_dead() && sr.tree.is_expanded(p)).then(|| p.clone())
-        })
+        .filter(|(p, l)| l.is_unopened_or_dead() && sr.tree.is_expanded(p))
+        .map(|(p, _)| p.clone())
         .collect();
     paths.sort();
     let sid = sid.to_owned();

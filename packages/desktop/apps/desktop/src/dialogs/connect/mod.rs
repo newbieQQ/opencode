@@ -542,7 +542,7 @@ impl Feature<App> for ConnectFeature {
         );
         builder.register_overlay(
             dialog_overlay!(OVERLAY_ID, crate::message_nav::JUMP_OVERLAY_ID, SplitOverlay::Connect)
-                .with_key(|s, ev, tx| split::key_connect(s, ev, tx)),
+                .with_key(split::key_connect),
         );
         builder.register_overlay(dialog_overlay!(WELCOME_OVERLAY_ID, OVERLAY_ID, SplitOverlay::Welcome));
         builder.register_overlay(dialog_overlay!(USAGE_LIMIT_OVERLAY_ID, WELCOME_OVERLAY_ID, SplitOverlay::UsageLimit));

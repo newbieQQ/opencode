@@ -224,6 +224,8 @@ pub enum Hydration {
     Done,
 }
 
+type DraftVersions = (u64, u64, u64, u64, bool);
+
 #[derive(Default)]
 pub struct Restore {
     /// Unsent composer text per draft key (synchronous zstd/deflate compressed when settled
@@ -273,7 +275,7 @@ pub struct Restore {
     /// Last `route` version forwarded to `set_active_exit_session` immediately on route switch.
     pub(crate) exit_route_ver: Cell<Option<u64>>,
     /// Last `(restore, tabs, route, checkout, hydrated)` tuple checked by immediate draft journaling.
-    pub(crate) full_drafts_ver: Cell<Option<(u64, u64, u64, u64, bool)>>,
+    pub(crate) full_drafts_ver: Cell<Option<DraftVersions>>,
     /// Cached active draft's resolved `(TabKey, encoded_key)` (`RefCell`: zero slot bumps).
     pub(crate) active_draft_key: RefCell<Option<ActiveDraftKey>>,
     /// Order-independent hash of the last open-tab + routed-session ID set used for `side`/`side.rest`.

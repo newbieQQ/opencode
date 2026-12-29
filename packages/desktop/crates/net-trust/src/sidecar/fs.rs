@@ -61,9 +61,18 @@ pub fn removable_versions<V: Copy + Ord>(versions: &[V], keep: V, rev: impl Fn(V
     versions.iter().copied().filter(|&v| { let r = rev(v); r < keep_rev || (r == keep_rev && v < keep) }).collect()
 }
 
-fn clear_readonly_bit(path: &Path, meta: &std::fs::Metadata) {
+/// Make a non-link entry removable while leaving group and other permissions intact.
+pub fn clear_readonly_bit(path: &Path, meta: &std::fs::Metadata) {
+    if meta_is_reparse_or_symlink(meta) { return; }
     let mut perms = meta.permissions();
     if perms.readonly() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            perms.set_mode(perms.mode() | 0o200);
+        }
+        #[cfg(windows)]
+        #[expect(clippy::permissions_set_readonly_false, reason = "Windows clears FILE_ATTRIBUTE_READONLY without changing the ACL")]
         perms.set_readonly(false);
         std::fs::set_permissions(path, perms).ok();
     }

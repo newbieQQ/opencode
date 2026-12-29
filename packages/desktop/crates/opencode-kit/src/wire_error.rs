@@ -169,7 +169,7 @@ fn parse_retry_after_date(trimmed: &str) -> Option<Duration> {
 #[cfg(not(target_arch = "wasm32"))]
 fn parse_retry_after_date(trimmed: &str) -> Option<Duration> {
     let target_secs = parse_imf_fixdate(trimmed)?;
-    let now_secs = std::time::SystemTime::now()
+    let now_secs = crate::client::wall_time()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs() as i64;

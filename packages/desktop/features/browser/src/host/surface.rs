@@ -38,6 +38,7 @@ pub type ClipboardTextDone = Box<dyn FnOnce(&mut dyn BrowserSurfaceHost, &str, &
 
 /// Callback invoked when a host clipboard text write finishes.
 pub type CopyTextDone = Box<dyn FnOnce(&mut dyn BrowserSurfaceHost, bool, &mut Tx)>;
+type ClaimCheck = Box<dyn FnOnce(Option<&str>) -> bool + Send>;
 
 /// Object-safe base host boundary required by `surfaces/browser/**` and `surfaces/browser/rpc/**`.
 pub trait BrowserSurfaceHost: BrowserLinksHost {
@@ -296,7 +297,7 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
         namespace: &str,
         key: &str,
         value: String,
-        can_claim: Box<dyn FnOnce(Option<&str>) -> bool + Send>,
+        can_claim: ClaimCheck,
     ) -> StateClaim;
     fn storage_set_and_commit(&self, namespace: &str, key: &str, value: String);
     fn storage_release_claim(&self, namespace: &str, key: &str, expected: &str);

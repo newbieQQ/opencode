@@ -283,7 +283,7 @@ fn search_record_display_face(p: &Pal, strokes: &[Chord]) -> El {
     let content = if strokes.is_empty() {
         text(t!("settings.shortcuts.pressKeys").to_owned()).font(pages::NAME_REGULAR).color(p.faint)
     } else {
-        keycap::chord(p, &sequence::caps(strokes), KeycapSize::Md, KeycapTone::Selected)
+        keycap::chord(p, sequence::caps(strokes), KeycapSize::Md, KeycapTone::Selected)
     };
     row()
         .key("settings-shortcuts-search-record")

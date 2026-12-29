@@ -80,7 +80,7 @@ mod native {
     pub enum Tear {
         #[default]
         Idle,
-        Out(Out),
+        Out(Box<Out>),
     }
 
     impl Tear {
@@ -195,7 +195,7 @@ mod native {
             // Where it let go is unknown: the tab stays here, and a window following it goes.
             let Some(point) = t.screen_point else { return self.tear_back() };
             let out = match std::mem::take(&mut self.window.tear) {
-                Tear::Out(out) => out,
+                Tear::Out(out) => *out,
                 // No window followed the pointer: open one where it let go.
                 Tear::Idle => {
                     let Some(tab) = self.tab(&t.id).cloned() else { return };
@@ -286,7 +286,7 @@ mod native {
             let Some(handle) = open(self, w, Some(frame), true) else { return };
             self.gestures.tab_drag.hand_off();
             let group = sections::project_group(self, &tab);
-            self.window.tear = Tear::Out(Out { tab, id, handle, offset, over: None, lone, group, preview: Arc::new(PreviewGate::default()) });
+            self.window.tear = Tear::Out(Box::new(Out { tab, id, handle, offset, over: None, lone, group, preview: Arc::new(PreviewGate::default()) }));
         }
 
         /// Where a window showing the torn tab goes so the pointer at `point` holds it at `grab`

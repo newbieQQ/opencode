@@ -44,16 +44,22 @@ pub struct Item {
     pub(super) glyph: Option<Glyph>,
     /// A row that only tells (`SessionLocationDetail`): never lit or picked, in the base ink.
     pub(super) detail: bool,
+    /// Keep plain rows inline when rebuilding a searchable menu.
+    pub(super) annotations: Option<Box<Annotations>>,
+    /// Medium-weight (530) label, as the session location card's project title uses.
+    pub(super) medium: bool,
+    /// Picking it leaves the menu open, its rows built again ([`open_drawn_live`](super::open_drawn_live)).
+    pub(super) keep_open: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Annotations {
     /// Lines added and removed after the title, in the diff's inks (drawn menus only).
     pub(super) diff: Option<(u32, u32)>,
     /// A muted "· hint" after the title (`ServerLabel`'s "This computer"; drawn menus only).
     pub(super) hint: Option<String>,
     /// A faint word at the row's end (the server switcher's "Unreachable"; drawn menus only).
     pub(super) note: Option<String>,
-    /// Medium-weight (530) label, as the session location card's project title uses.
-    pub(super) medium: bool,
-    /// Picking it leaves the menu open, its rows built again ([`open_drawn_live`](super::open_drawn_live)).
-    pub(super) keep_open: bool,
 }
 
 /// A row's icon, the same when it's the same icon.
@@ -117,9 +123,7 @@ impl Item {
             keycaps: Vec::new(),
             glyph: None,
             detail: false,
-            diff: None,
-            hint: None,
-            note: None,
+            annotations: None,
             medium: false,
             keep_open: false,
         }
@@ -159,11 +163,11 @@ impl Item {
 
     /// A muted "· hint" after the title, as a server's "This computer".
     #[inline] pub fn hint(self, hint: impl Into<String>) -> Item { self.hint_in(hint.into()) }
-    #[inline(never)] fn hint_in(mut self, hint: String) -> Item { self.hint = Some(hint); self }
+    #[inline(never)] fn hint_in(mut self, hint: String) -> Item { self.annotations.get_or_insert_default().hint = Some(hint); self }
 
     /// A faint word at the row's end, as a server's "Unreachable".
     #[inline] pub fn note(self, note: impl Into<String>) -> Item { self.note_in(note.into()) }
-    #[inline(never)] fn note_in(mut self, note: String) -> Item { self.note = Some(note); self }
+    #[inline(never)] fn note_in(mut self, note: String) -> Item { self.annotations.get_or_insert_default().note = Some(note); self }
 
     pub fn enabled(mut self, on: bool) -> Item {
         self.enabled = on;
@@ -225,7 +229,7 @@ impl Item {
 
     /// A change count's lines after the title, as Desktop's `DiffChanges` reads them.
     pub fn diff(mut self, added: u32, removed: u32) -> Item {
-        self.diff = Some((added, removed));
+        self.annotations.get_or_insert_default().diff = Some((added, removed));
         self
     }
 
@@ -714,9 +718,10 @@ pub(super) fn hug_width(menu: &Menu) -> f32 {
             let lead = if i.glyph.is_some() || i.project.is_some() { 16.0 + item_look.gap } else { 0.0 };
             let check = if i.checked || matches!(i.glyph, Some(Glyph::Status(_))) { item_look.gap + 16.0 } else { 0.0 };
             let keycaps = if i.keycaps.is_empty() { 0.0 } else { item_look.gap + crate::keycap::chord_width(&i.keycaps, crate::keycap::Size::Md) };
-            let hint = i.hint.as_deref().map_or(0.0, |t| 4.0 + with_prefixed_key("· ", t, |s| w(s, ui)));
-            let note = i.note.as_deref().map_or(0.0, |t| 2.0 * item_look.gap + w(t, ui));
-            let diff = i.diff.map_or(0.0, |(a, d)| item_look.gap + w("·", ui) + 8.0 + with_u64_key("+", u64::from(a), |s| w(s, diff_count)) + 8.0 + with_u64_key("-", u64::from(d), |s| w(s, diff_count)));
+            let annotations = i.annotations.as_deref();
+            let hint = annotations.and_then(|a| a.hint.as_deref()).map_or(0.0, |t| 4.0 + with_prefixed_key("· ", t, |s| w(s, ui)));
+            let note = annotations.and_then(|a| a.note.as_deref()).map_or(0.0, |t| 2.0 * item_look.gap + w(t, ui));
+            let diff = annotations.and_then(|a| a.diff).map_or(0.0, |(a, d)| item_look.gap + w("·", ui) + 8.0 + with_u64_key("+", u64::from(a), |s| w(s, diff_count)) + 8.0 + with_u64_key("-", u64::from(d), |s| w(s, diff_count)));
             item_look.pad_l + lead + w(&i.title, font) + hint + note + diff + check + keycaps + item_look.pad_r
         }
         Entry::Group(t) => MENU.pad_l + w(t, GROUP) + MENU.pad_r,

@@ -92,7 +92,7 @@ fn send_point_cdp_in_frame(
 }
 
 fn release_point_obj(app: &mut dyn BrowserRpcHost, host_id: u64, oid: String, sid: Option<String>) {
-    let _ = app.browser_mut().host.send_typed_cdp(host_id, "Runtime.releaseObject", json!({ "objectId": oid }), sid);
+    app.browser_mut().host.send_typed_cdp(host_id, "Runtime.releaseObject", json!({ "objectId": oid }), sid).ok();
 }
 
 impl PointResolver {

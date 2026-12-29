@@ -69,6 +69,8 @@ fn build_inline(diffs: &DiffDocState, idx: usize, file: &FileDiff, expand_mode: 
     doc
 }
 
+type CachedPlan = ((u64, u64, bool, u64), Rc<flat::NarrowPlan>);
+
 /// The open files of a session's narrow review, in the order they opened, each with its own
 /// unified diff (`Accordion multiple`).
 #[derive(Default)]
@@ -77,7 +79,7 @@ pub struct NarrowReview {
     /// Cached flattened virtual-list plan keyed by `(sr.stamp, sr.meta_rev, touch, open_diffs_rev_stamp)`
     /// so every frame reuses the sorted `FileSlot` table and encoded file keys without sorting
     /// `sr.meta` or allocating `2N` heap strings.
-    plan_cache: std::cell::RefCell<Option<((u64, u64, bool, u64), Rc<flat::NarrowPlan>)>>,
+    plan_cache: std::cell::RefCell<Option<CachedPlan>>,
 }
 
 impl NarrowReview {

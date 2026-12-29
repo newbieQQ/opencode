@@ -72,7 +72,7 @@ impl StoreSlot {
     }
     pub(super) fn ref_bytes(&self) -> usize { self.refs.try_borrow().map_or(0, |r| cache::ref_bytes(&r)) }
 
-    fn sync_demoted(&self, demoted: Vec<(String, Arc<[u8]>)>) {
+    fn sync_demoted(&self, demoted: cache::DemotedImages) {
         if demoted.is_empty() { return; }
         let mut state = self.media_state.lock().unwrap_or_else(|e| e.into_inner());
         for (hash, bytes) in demoted { state.insert(hash, Fetched::Ready(bytes)); }

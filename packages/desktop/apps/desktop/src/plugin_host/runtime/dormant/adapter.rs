@@ -106,13 +106,13 @@ impl App {
 }
 
 #[inline]
-fn plugins_untracked(app: &App) -> &PluginHost { &**Tracked::untracked(&app.plugins) }
+fn plugins_untracked(app: &App) -> &PluginHost { Tracked::untracked(&app.plugins).as_ref() }
 
 #[inline]
 fn plugins_ref(app: &App, mode: ReadMode) -> &PluginHost {
     match mode {
         ReadMode::Tracked => &app.plugins,
-        ReadMode::Untracked => &**Tracked::untracked(&app.plugins),
+        ReadMode::Untracked => plugins_untracked(app),
     }
 }
 

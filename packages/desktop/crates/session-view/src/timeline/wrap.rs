@@ -63,7 +63,7 @@ fn assistive_heading_el(
         .role("heading")
         .level(level);
     let node = match &label {
-        std::borrow::Cow::Borrowed(s) => node.label_static(*s),
+        std::borrow::Cow::Borrowed(s) => node.label_static(s),
         std::borrow::Cow::Owned(s) => node.label(s.clone()),
     };
     let node = if focusable { node.focusable(true).tab_index(-1).no_focus_ring() } else { node };

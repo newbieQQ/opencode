@@ -240,6 +240,8 @@ enum PrewarmAttempt {
     Failed(UpgradePhase, TunnelUpgradeError),
 }
 
+type GrantGate = Arc<(Mutex<bool>, Condvar)>;
+
 /// Thread-safe controller for negotiated transport state and per-target `tunnel.grant` gates.
 pub(super) struct TransportController {
     endpoint: Arc<AttachmentEndpoint>,
@@ -247,7 +249,7 @@ pub(super) struct TransportController {
     prewarm_abort: AbortHandle,
     state: Mutex<TransportState>,
     cv: Condvar,
-    grants: Mutex<BTreeMap<(String, u16), Arc<(Mutex<bool>, Condvar)>>>,
+    grants: Mutex<BTreeMap<(String, u16), GrantGate>>,
 }
 
 impl TransportController {

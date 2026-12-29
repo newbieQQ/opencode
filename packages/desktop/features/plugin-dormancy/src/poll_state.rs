@@ -199,6 +199,7 @@ fn sync_timer_wake(slot: &PluginPollSlot, now: f64, next: Option<f64>, tx: &mut 
 
 /// Explicit per-window quiescent poll state machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[expect(clippy::large_enum_variant, reason = "The per-window poll stamp is copied from a Cell each frame without allocation")]
 pub(crate) enum PluginPollState {
     /// At least one input, timer, waker, or host signal may have work; run a full `lifecycle::poll`.
     #[default]

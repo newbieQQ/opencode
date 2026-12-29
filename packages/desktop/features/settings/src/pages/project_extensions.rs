@@ -51,6 +51,7 @@ pub struct Lsp {
 
 /// `(server_skills, project_skills)` loaded for a project's Extensions tab.
 pub type SkillPairs = (Vec<SkillInfo>, Vec<SkillInfo>);
+type PluginPairs = (Vec<String>, Vec<String>);
 
 #[derive(Default)]
 pub struct State {
@@ -60,7 +61,7 @@ pub struct State {
     /// "Shared with all projects" unfolded.
     pub shared: bool,
     /// (the server's, the folder's), loading (`None`), or failed (`Some(Err(()))`).
-    plugins: Option<Result<(Vec<String>, Vec<String>), ()>>,
+    plugins: Option<Result<PluginPairs, ()>>,
     /// (the server's, the folder's)
     skills: Option<SkillPairs>,
     /// Console-managed MCP sources for this project folder.

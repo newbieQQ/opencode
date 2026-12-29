@@ -238,13 +238,11 @@ pub fn step(phase: &mut AuxWindowPhase, event: AuxWindowEvent) -> Vec<AuxWindowE
         AuxWindowEvent::Resized { mailbox_key, width, height } => match phase {
             AuxWindowPhase::Opening { mailbox_key: cur, attrs, .. }
             | AuxWindowPhase::Open { mailbox_key: cur, attrs, .. }
-                if *cur == mailbox_key =>
+                if *cur == mailbox_key && ((attrs.width - width).abs() > 0.5 || (attrs.height - height).abs() > 0.5) =>
             {
-                if (attrs.width - width).abs() > 0.5 || (attrs.height - height).abs() > 0.5 {
-                    attrs.width = width;
-                    attrs.height = height;
-                    effects.push(AuxWindowEffect::EmitChanged);
-                }
+                attrs.width = width;
+                attrs.height = height;
+                effects.push(AuxWindowEffect::EmitChanged);
             }
             _ => {}
         },

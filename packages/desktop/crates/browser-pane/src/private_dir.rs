@@ -56,7 +56,7 @@ pub(crate) fn private_short_dir() -> std::io::Result<PathBuf> {
 /// The first 8 bytes of `digest` as 16 lowercase hex digits, written into `out` on the stack.
 fn hex16<'a>(digest: &[u8], out: &'a mut [u8; 16]) -> Result<&'a str, std::str::Utf8Error> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    for (pair, &b) in out.chunks_exact_mut(2).zip(digest) {
+    for (pair, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(digest) {
         pair[0] = HEX[usize::from(b >> 4)];
         pair[1] = HEX[usize::from(b & 0xf)];
     }
@@ -159,7 +159,7 @@ impl Drop for Handle {
     fn drop(&mut self) {
         // SAFETY: an owned handle from `CreateFileW` / `OpenProcessToken`.
         unsafe {
-            let _ = CloseHandle(self.0);
+            CloseHandle(self.0).ok();
         }
     }
 }
@@ -179,7 +179,11 @@ impl UserSid {
         let token = Handle(token);
         let mut len = 0u32;
         // SAFETY: a size query; it fails with ERROR_INSUFFICIENT_BUFFER and sets `len`.
-        let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut len) };
+        if let Err(err) = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut len) }
+            && len == 0
+        {
+            return Err(std::io::Error::other(err));
+        }
         let mut token_user = vec![0u8; len as usize];
         // SAFETY: `token_user` holds `len` bytes.
         unsafe { GetTokenInformation(token.0, TokenUser, Some(token_user.as_mut_ptr().cast()), len, &mut len) }

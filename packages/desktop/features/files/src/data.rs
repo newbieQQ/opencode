@@ -15,13 +15,15 @@ pub use opencode_search::file_rank::{
 };
 pub use crate::path_index::rank_file_query;
 
+pub(crate) type PaneStamp = (std::rc::Weak<std::cell::Cell<[f32; 2]>>, u64);
+
 std::thread_local! {
     /// Per-`FilesPane` (`Weak<Cell<[f32; 2]>>` of `pane.stage_size`) tracked version at which
     /// `any_paths_building()` is false, zero sessions own videos or `Decode::Decoding` images,
     /// and zero sessions have active `tree_load` / `tree_refresh` work. Keying on `Weak` prevents
     /// pointer-reuse ABA across windows, and caching strictly the zero-video / zero-decoding /
     /// zero-tree-work case guarantees zero stale skips on interior-mutable video/image updates.
-    static CLEAN_SESSION_WORK: std::cell::RefCell<Vec<(std::rc::Weak<std::cell::Cell<[f32; 2]>>, u64)>> =
+    static CLEAN_SESSION_WORK: std::cell::RefCell<Vec<PaneStamp>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 

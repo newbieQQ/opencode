@@ -2,8 +2,10 @@
 //! (`features/composer-input`).
 
 pub use opencode_feature_composer_input::slash::{
-    BuiltinSlashCommand, Command, CommandRead, Item, Slash, SlashHost, commands, parse_slash,
+    BuiltinSlashCommand, CommandRead, Item, Slash, SlashHost, commands,
 };
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub use opencode_feature_composer_input::slash::parse_slash;
 
 use opencode_kit::client::Server;
 use opencode_kit::model::{SessionInfo, Transcript};

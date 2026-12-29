@@ -32,6 +32,8 @@ const CALLED_CAP: usize = 2_048;
 /// Max per-session entries retained across `runs`/`steps`/`began`/`ends`.
 const SESSIONS_CAP: usize = 512;
 
+type RunningRow<'a> = &'a mut dyn FnMut(&str, Option<&str>, Option<&ToolStatus>) -> bool;
+
 /// Object-safe host boundary for live subagent row tracking, steered-call windowing, and
 /// shared whole-second run-clock ticking.
 pub trait AgentRowsHost: opencode_kernel::AppEnv {
@@ -68,7 +70,7 @@ pub trait AgentRowsHost: opencode_kernel::AppEnv {
     fn drawn_subagent_row_matching(
         &self,
         _session: &str,
-        _is_running: &mut dyn FnMut(&str, Option<&str>, Option<&ToolStatus>) -> bool,
+        _is_running: RunningRow<'_>,
     ) -> Option<bool> {
         None
     }
@@ -242,7 +244,7 @@ impl Live {
         h.finish().max(1)
     }
 
-    pub(super) fn ended_run(&self, scope: &str, id: &str) -> Option<(i64, &RunOutcome)> {
+    fn ended_run(&self, scope: &str, id: &str) -> Option<(i64, &RunOutcome)> {
         match get_scoped(&self.runs, scope, id) {
             Some(LiveRun::Ended { ended_at, outcome }) => Some((*ended_at, outcome)),
             Some(LiveRun::Running { .. }) | None => None,
@@ -580,7 +582,7 @@ pub(super) fn running_fingerprint(running: &HashSet<String>) -> (u64, usize) {
     (xor, running.len())
 }
 
-pub(super) fn quiet_cache(scope: String, poll_stamp: Option<[(u64, u64); 3]>, fallback: Option<(String, (u64, usize))>, live_mode: Option<SubagentTimer>) -> Option<PollFastState> {
+fn quiet_cache(scope: String, poll_stamp: Option<[(u64, u64); 3]>, fallback: Option<(String, (u64, usize))>, live_mode: Option<SubagentTimer>) -> Option<PollFastState> {
     match (poll_stamp, fallback) {
         (Some(s), _) => Some(PollFastState::Quiet { scope, stamp: Some(s), active_sid: String::new(), running_fp: (0, 0), live_mode }),
         (None, Some((active_sid, running_fp))) => Some(PollFastState::Quiet { scope, stamp: None, active_sid, running_fp, live_mode }),

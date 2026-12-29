@@ -85,8 +85,8 @@ mod imp {
         static REST_HOOK: Cell<bool> = const { Cell::new(false) };
     }
 
-    fn ensure_rest_hook() { let _ = REST_HOOK.try_with(|r| { if !r.replace(true) { rune::register_thread_rest_hook(trim_rest); } }); }
-    pub(super) fn trim_rest() { let _ = COORD.try_with(|cell| { if let Ok(mut c) = cell.try_borrow_mut() { c.staged.clear_all(); } }); }
+    fn ensure_rest_hook() { REST_HOOK.try_with(|r| { if !r.replace(true) { rune::register_thread_rest_hook(trim_rest); } }).ok(); }
+    pub(super) fn trim_rest() { COORD.try_with(|cell| { if let Ok(mut c) = cell.try_borrow_mut() { c.staged.clear_all(); } }).ok(); }
     #[cfg(feature = "perf-monitor")]
     pub(super) fn staged_bundle_bytes() -> usize { COORD.try_with(|c| c.try_borrow().map_or(0, |g| g.staged.total_bytes())).unwrap_or(0) }
     fn update_staged<'a>(c: &mut Coordinator, key: &ServerKey, active: &ServerKey, stamp: u64, iter: impl IntoIterator<Item = &'a FetchedPackage>) {
@@ -154,7 +154,7 @@ mod imp {
     }
 
     pub(super) fn unregister_window(window_id: u64) {
-        let _ = COORD.try_with(|cell| {
+        COORD.try_with(|cell| {
             if let Ok(mut c) = cell.try_borrow_mut() {
                 if let Some(prev) = c.window_server.remove(&window_id) {
                     if let Some(srv) = c.servers.get_mut(&prev) { srv.scopes.remove_window(window_id); }
@@ -163,7 +163,7 @@ mod imp {
                 if let Some(own) = c.servers.get_mut(&ServerKey::sidecar()) { own.scopes.remove_window(window_id); }
                 if c.window_server.is_empty() { c.staged.clear_all(); }
             }
-        });
+        }).ok();
     }
 
     fn inspect_sidecar_target(host: &dyn PluginSourcesHost, env: PluginSourcesEnv, key: &ServerKey) -> SidecarTarget {

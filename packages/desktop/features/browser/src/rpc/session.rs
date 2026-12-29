@@ -241,13 +241,13 @@ impl SessionAttachment {
         }
         for (hid, rec) in self.cpu_started.drain() {
             if rec.auto_stopped.is_none() && app.browser().host.tab_open_in_engine(hid) {
-                let _ = app.browser_mut().host.send_typed_cdp(hid, "Profiler.stop", serde_json::json!({}), None);
-                let _ = app.browser_mut().host.send_typed_cdp(hid, "Profiler.disable", serde_json::json!({}), None);
+                app.browser_mut().host.send_typed_cdp(hid, "Profiler.stop", serde_json::json!({}), None).ok();
+                app.browser_mut().host.send_typed_cdp(hid, "Profiler.disable", serde_json::json!({}), None).ok();
             }
         }
         for (hid, _) in self.heap_chunks.drain() {
             if app.browser().host.tab_open_in_engine(hid) {
-                let _ = app.browser_mut().host.send_typed_cdp(hid, "HeapProfiler.disable", serde_json::json!({}), None);
+                app.browser_mut().host.send_typed_cdp(hid, "HeapProfiler.disable", serde_json::json!({}), None).ok();
             }
         }
         captures::offload_map(std::mem::take(&mut self.captures));
@@ -398,10 +398,10 @@ impl SessionAttachment {
             return;
         }
         let host = &mut app.browser_mut().host;
-        let _ = host.send_typed_cdp(host_id, "Page.enable", serde_json::json!({}), None);
-        let _ = host.send_typed_cdp(host_id, "Runtime.enable", serde_json::json!({}), None);
-        let _ = host.send_typed_cdp(host_id, "Log.enable", serde_json::json!({}), None);
-        let _ = host.send_typed_cdp(
+        host.send_typed_cdp(host_id, "Page.enable", serde_json::json!({}), None).ok();
+        host.send_typed_cdp(host_id, "Runtime.enable", serde_json::json!({}), None).ok();
+        host.send_typed_cdp(host_id, "Log.enable", serde_json::json!({}), None).ok();
+        host.send_typed_cdp(
             host_id,
             "Network.enable",
             serde_json::json!({
@@ -410,9 +410,9 @@ impl SessionAttachment {
                 "maxPostDataSize": 20_000,
             }),
             None,
-        );
+        ).ok();
         if !host.engine_frame_authority() {
-            let _ = host.send_typed_cdp(
+            host.send_typed_cdp(
                 host_id,
                 "Target.setAutoAttach",
                 serde_json::json!({
@@ -421,7 +421,7 @@ impl SessionAttachment {
                     "flatten": true,
                 }),
                 None,
-            );
+            ).ok();
         }
         if let Ok(req_id) = host.send_typed_cdp(host_id, "Page.getFrameTree", serde_json::json!({}), None) {
             self.bootstrap_frame_reqs.push((host_id, req_id, None));

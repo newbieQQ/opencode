@@ -72,7 +72,7 @@ fn slot_id(plugin_id: &str, key: &'static str, spec_id: &str) -> Cow<'static, st
 
 pub(in crate::plugin_host) fn shows_header(app: &App, owner: &crate::plugin_host::Plugin) -> bool {
     owner.manifest.navigation.is_none() || rune::Tracked::untracked(&app.settings).new_navigation.layout.as_deref()
-        .is_some_and(|layout| &*layout.id == owner.manifest.id)
+        .is_some_and(|layout| *layout.id == owner.manifest.id)
 }
 
 /// True when any listed plugin contributes a slot at `at`.

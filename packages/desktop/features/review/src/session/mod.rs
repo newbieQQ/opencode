@@ -646,7 +646,7 @@ impl SessionReview {
     }
 
     fn resolve_active_path(&self, tree: &TreeModel<FileNode<Arc<ReviewFileMeta>>>, listed: &[String], prepared_active: Option<&str>) -> Option<String> {
-        let is_file = |p: &&str| tree.get(*p).is_some_and(|n| !n.dir);
+        let is_file = |p: &&str| tree.get(p).is_some_and(|n| !n.dir);
         self.active_path.as_deref().filter(is_file).or_else(|| prepared_active.filter(is_file)).map(str::to_owned).or_else(|| listed.first().cloned())
     }
 

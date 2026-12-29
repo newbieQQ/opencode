@@ -22,6 +22,8 @@ use crate::bindings::{
 };
 use crate::js::{call_fn_val, data_to_val, method};
 
+type InvokeInVm = fn(&HostCtx<'_>, &str, u64, &JsFn, &[Data]) -> Result<Data, String>;
+
 /// Host callbacks used by [`build`] to record contract reads, bump surface epochs, trace calls,
 /// and invoke a pinned [`JsFn`] inside another plugin VM.
 #[derive(Clone, Copy)]
@@ -33,7 +35,7 @@ pub struct Hooks {
     pub trace_call: fn(&str, &str, &str, u64),
     /// Pass the caller and contract id so the host can enforce route scope at invocation time.
     /// Same-VM calls run re-entrantly on the caller's [`HostCtx`] without calling this hook.
-    pub invoke_in_vm: fn(&HostCtx<'_>, &str, u64, &JsFn, &[Data]) -> Result<Data, String>,
+    pub invoke_in_vm: InvokeInVm,
     /// Whether `vm_id` is currently reachable to execute contract calls (never called while
     /// `CONTRACTS` is borrowed).
     pub is_vm_live: fn(vm_id: u64) -> bool,

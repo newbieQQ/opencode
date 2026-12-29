@@ -299,7 +299,8 @@ struct Job {
     had_resident: bool,
     one: bool,
     retry: worker::RetryState,
-    preloaded: Option<(WireMessagePage, Instant, Instant)>,
+    // Only the launch read carries a page. Keep ordinary jobs and worker handoffs small.
+    preloaded: Option<Box<(WireMessagePage, Instant, Instant)>>,
     flight: Option<shared::PageFlight>,
 }
 
@@ -559,14 +560,14 @@ impl Pages {
                 cb_job.epoch = cb_spec.0;
                 cb_job.flight = Some(shared.begin_flight());
                 Box::new(move |answer, ended| {
-                    if let Some(value) = answer { cb_job.preloaded = Some((value, asked, ended)); }
+                    if let Some(value) = answer { cb_job.preloaded = Some(Box::new((value, asked, ended))); }
                     #[cfg(not(target_arch = "wasm32"))] let _ = opencode_kit::async_task::block_on_fast(worker::read(&shared, &fetch, &out, &wake, &images, true, cb_job));
                     #[cfg(target_arch = "wasm32")] let _ = opencode_kit::async_task::spawn_async("session-pages", async move { let _ = worker::read(&shared, &fetch, &out, &wake, &images, true, cb_job).await; });
                 })
             }) {
                 early::Claim::Ready { value, asked, ended } => {
                     rune::marks::mark("session.read.sent");
-                    job.preloaded = Some((value, asked, ended));
+                    job.preloaded = Some(Box::new((value, asked, ended)));
                 }
                 early::Claim::Attached => {
                     rune::marks::mark("session.read.sent");
@@ -616,7 +617,7 @@ fn is_timed_history(h: Option<&History>) -> bool {
 impl crate::App {
     pub(crate) fn show_page(&mut self, page: &Page, tx: &mut rune::Tx) { self.show_page_with(page, None, false, tx); }
 
-    fn show_page_with(&mut self, page: &Page, owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
+    fn show_page_with(&mut self, page: &Page, owned: Option<OwnedMessages<'_>>, from_cache: bool, tx: &mut rune::Tx) {
         if self.deleted_sessions.contains(&page.key.id) { return; }
         self.tail_page(&page.key.id);
         let shown = Instant::now();
@@ -624,7 +625,7 @@ impl crate::App {
         crate::telemetry::page(&page.key.id, page.history, &page.read, (shown, Instant::now()));
     }
 
-    fn merge_joined(&mut self, page: &Page, mut owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
+    fn merge_joined(&mut self, page: &Page, owned: Option<OwnedMessages<'_>>, from_cache: bool, tx: &mut rune::Tx) {
         let id = &page.key.id;
         let cur_epoch = self.pages.pool.as_ref().map_or(0, Pages::epoch);
         let stale_cache = !page.explicit_open
@@ -648,8 +649,8 @@ impl crate::App {
         let (first, delivered, prepended) = self.transcript_edits.edit_or_insert_with_gap(&mut self.transcripts, id, |t, first, stream_gap| {
             // Fast path: adopt worker-prepared `Transcript` directly into an empty hot transcript
             // with zero `Vec<Message>` clone, zero `shrink_to_fit`, and zero UI-thread index rebuild.
-            if !page.history && !t.has_cold() && t.messages.is_empty() && matches!(owned, Some(OwnedMessages::Prepared(_))) {
-                let Some(OwnedMessages::Prepared(prepared)) = owned.take() else { unreachable!() };
+            if !page.history && !t.has_cold() && t.messages.is_empty() && let Some(OwnedMessages::Prepared(prepared)) = owned {
+                let prepared = std::mem::take(prepared);
                 crate::attachments::reconcile(echoes, t, &prepared.messages);
                 let delivered: Vec<_> = prepared.messages.iter().map(|m| m.id().to_owned()).collect();
                 let dirty = if stale_cache {
@@ -659,7 +660,7 @@ impl crate::App {
                 };
                 return ((dirty != usize::MAX).then_some(dirty), (first, delivered, 0usize));
             }
-            let mut messages = owned.take().map_or_else(|| page.messages.clone(), OwnedMessages::into_vec);
+            let mut messages = owned.map_or_else(|| page.messages.clone(), OwnedMessages::into_vec);
             let island = if page.history { gaps.get(id.as_str()).cloned() } else { None };
             // Avoid unconditional `t.unpack_all()` on history prepend: unpack only the overlapping
             // cold suffix when an island/ID intersects a cold chunk; disjoint older history pages

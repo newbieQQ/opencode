@@ -499,7 +499,7 @@ mod imp {
                 let _ = catalogs.get("en", "");
             }
             let compiled = if embedded {
-                sources.compile_lazy().ok().map(|b| { for &rel in extra { let _ = b.with_entry(rel); } b })
+                sources.compile_lazy().ok().inspect(|b| { for &rel in extra { b.with_entry(rel).ok(); } })
             } else {
                 sources.compile().ok()
             }

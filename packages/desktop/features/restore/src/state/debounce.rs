@@ -292,8 +292,8 @@ pub(crate) enum PersistDebounce {
     Pending { seen: RestoreVersions, first_dirty: f64, due: f64, wake_armed: f64 },
 }
 
-pub(crate) enum PersistDebounceEvent {
-    Poll { current: RestoreVersions, persisted: Option<RestoreVersions>, deferred_ready: bool, busy: bool, now: f64 },
+pub(crate) enum PersistDebounceEvent<'a> {
+    Poll { current: RestoreVersions, persisted: Option<&'a RestoreVersions>, deferred_ready: bool, busy: bool, now: f64 },
     Flushed,
 }
 
@@ -304,14 +304,14 @@ pub(crate) enum PersistDebounceEffect {
 }
 
 impl PersistDebounce {
-    pub(crate) fn step(&mut self, event: PersistDebounceEvent) -> PersistDebounceEffect {
+    pub(crate) fn step(&mut self, event: PersistDebounceEvent<'_>) -> PersistDebounceEffect {
         match (*self, event) {
             (_, PersistDebounceEvent::Flushed) => {
                 *self = Self::Clean;
                 PersistDebounceEffect::Skip
             }
             (_, PersistDebounceEvent::Poll { current, persisted: Some(prev), deferred_ready: false, .. })
-                if current == prev =>
+                if current == *prev =>
             {
                 *self = Self::Clean;
                 PersistDebounceEffect::Skip

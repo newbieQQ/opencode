@@ -487,7 +487,7 @@ fn on_more_press(s: &mut dyn ops::GalleryOps, session: &str, origin: &Origin<Str
 #[inline(never)]
 fn render_gallery_inner(s: &dyn ops::GalleryOps, p: &Pal, a: GalleryArgs<'_>) -> Option<El> {
     let GalleryArgs { session, gallery_key, scope, paths, mentioned, folders, cfg, width, show_toggle, origin } = a;
-    if paths.is_empty() || !(width > 0.0) { return None; }
+    if paths.is_empty() || width.is_nan() || width <= 0.0 { return None; }
     let width = width.min(s.reply_media_width());
     let store = s.media_store();
     let sid = (!session.is_empty()).then_some(session).or_else(|| s.active_session_id());

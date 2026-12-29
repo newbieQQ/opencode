@@ -114,7 +114,7 @@ pub fn sync_renderer_boot_marker_on_save(renderer: Renderer, persists: bool) {
 }
 
 /// Effective renderer driving this launch after applying `RUNE_CPU_FIRST` over [`launch_renderer`].
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "macos")]
 pub fn effective_launch_renderer() -> Renderer {
     env_renderer_override().unwrap_or_else(launch_renderer)
 }

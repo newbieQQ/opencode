@@ -190,7 +190,7 @@ impl State {
                         | State::Refreshing { target, sessions, .. }
                             if target.server == *server =>
                         {
-                            sessions.retain(|s| !ids.iter().any(|id| id == &s.id));
+                            sessions.retain(|s| !ids.iter().any(|id| id == s.id));
                         }
                         _ => {}
                     }

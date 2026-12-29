@@ -24,8 +24,10 @@ pub use opencode_runtime::sections::{drag, model, naming, select};
 pub use ops::{
     clear_selection, close_tabs, closed_membership, delete, header_drag, header_press,
     move_to, on_tab_closed, press, put_back, remove_section, reopen_tab_index,
-    reorder_section, restore_closed, run_undo, session_count, tab_drag, toggle, undo_at, ungroup,
+    restore_closed, run_undo, session_count, tab_drag, toggle, undo_at, ungroup,
 };
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+pub use ops::reorder_section;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use ops::{land, torn_out};
 pub(crate) use ops::{shown_items, viewport_bounds_from_items_y};

@@ -192,6 +192,11 @@ pub(crate) type MarkdownCodeBlockFn = fn(
     ui::surfaces::CodeBlockInput<'_>,
 ) -> Option<El>;
 
+type ComposerPill = (opencode_plugin_spec::ComposerPillView, Vec<Option<JsFn>>);
+type LazyRender = fn(&App, &Pal, usize, &str, &JsFn, u64, &mut dyn FnMut() -> Data) -> Option<El>;
+#[cfg(feature = "perf-monitor")]
+type VmBreakdownFn = fn(&dyn LiveVm, &mut HashSet<usize>) -> (AllocatedBytes, usize, usize);
+
 /// `Copy` vtable of plain function pointers returned across `#[rune::split("psychoscript")]`.
 #[derive(Clone, Copy)]
 pub(crate) struct PsychoscriptEngine {
@@ -215,7 +220,7 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) fire_named: fn(&App, usize, &str, Data) -> bool,
     pub(crate) sync_editor_watches: fn(&App, usize, usize),
     pub(crate) eval_fn: fn(&dyn LiveVm, &JsFn, &[Data]) -> Option<Data>,
-    pub(crate) eval_composer_pill: fn(&dyn LiveVm, &JsFn, &str, &str, bool) -> Option<(opencode_plugin_spec::ComposerPillView, Vec<Option<JsFn>>)>,
+    pub(crate) eval_composer_pill: fn(&dyn LiveVm, &JsFn, &str, &str, bool) -> Option<ComposerPill>,
     pub(crate) spawn_fn: fn(&dyn LiveVm, &JsFn, &[Data], Option<&mut Tx>),
     pub(crate) run_command_fn: fn(&mut App, usize, &JsFn, Option<&str>, &mut Tx) -> bool,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -225,8 +230,7 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) run_mcp_call: fn(&mut App, usize, &JsFn, McpCall, &str, &str, &mut Tx),
     pub(crate) run_server_source:
         fn(&dyn LiveVm, &JsFn, &str, Option<server_sources::Settle>, &mut Tx),
-    pub(crate) render_opt_lazy:
-        fn(&App, &Pal, usize, &str, &JsFn, u64, &mut dyn FnMut() -> Data) -> Option<El>,
+    pub(crate) render_opt_lazy: LazyRender,
     pub(crate) live_titlebar_pills: fn(&App, &Pal, bool, bool, &mut Vec<El>),
     pub(crate) live_composer_pills: fn(&App, &Pal, &str) -> Vec<El>,
     pub(crate) reconcile_pill_menu: fn(&mut App, &mut Tx) -> bool,
@@ -282,7 +286,7 @@ pub(crate) struct PsychoscriptEngine {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(crate) dormant_evict_app_half_compiled: fn(&dyn Fn(&str) -> bool) -> usize,
     #[cfg(feature = "perf-monitor")]
-    pub(crate) breakdown_vm_bytes: fn(&dyn LiveVm, &mut HashSet<usize>) -> (AllocatedBytes, usize, usize),
+    pub(crate) breakdown_vm_bytes: VmBreakdownFn,
     #[cfg(feature = "perf-monitor")]
     pub(crate) boot_image_bytes: fn(&mut HashSet<usize>) -> usize,
     #[cfg(feature = "perf-monitor")]
@@ -323,7 +327,7 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
         eval_composer_pill: ui::overlays::eval_composer_pill_impl,
         spawn_fn: |vm, f, args, tx| {
             if let Some(s) = as_script(vm) {
-                let _ = s.spawn_fn(f, args, tx);
+                s.spawn_fn(f, args, tx).ok();
             }
         },
         run_command_fn: commands::run_fn_impl,

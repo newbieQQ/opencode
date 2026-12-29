@@ -243,13 +243,16 @@ pub fn cleanup_temp_dirs() {
 
 // ── Dock / Taskbar badge override ────────────────────────────────────────────────────────────────
 
+type Badges = BTreeMap<(usize, u64), (Rc<str>, u32)>;
+type RemovedEvent = (u64, String, String);
+
 thread_local! {
     /// Per-(half_token, vm) badge counts paired with owning plugin ID, set via `App:SetBadge(count?)`.
-    static BADGES: RefCell<BTreeMap<(usize, u64), (Rc<str>, u32)>> = const { RefCell::new(BTreeMap::new()) };
+    static BADGES: RefCell<Badges> = const { RefCell::new(BTreeMap::new()) };
     /// Process-wide sequence + history of `App.HostWindowClosed` events: `(seq, remaining_count)`.
     static CLOSED_EVENTS: RefCell<(u64, Vec<(u64, usize)>)> = const { RefCell::new((0, Vec::new())) };
     /// Process-wide sequence + history of `Workspace.Removed` events: `(seq, server, directory)`.
-    static REMOVED_EVENTS: RefCell<(u64, Vec<(u64, String, String)>)> = const { RefCell::new((0, Vec::new())) };
+    static REMOVED_EVENTS: RefCell<(u64, Vec<RemovedEvent>)> = const { RefCell::new((0, Vec::new())) };
 }
 
 const MAX_BROADCAST_HISTORY: usize = 64;

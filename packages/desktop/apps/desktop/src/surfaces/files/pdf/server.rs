@@ -212,8 +212,9 @@ fn handle_connection(
     port: u16,
     entries: &RwLock<HashMap<String, PdfEntry>>,
 ) {
-    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+    if stream.set_read_timeout(Some(READ_TIMEOUT)).is_err() || stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err() {
+        return;
+    }
     let Some(req_bytes) = read_http_head(&mut stream) else {
         return;
     };

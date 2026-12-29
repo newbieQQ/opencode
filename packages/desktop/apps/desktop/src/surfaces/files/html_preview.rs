@@ -54,6 +54,7 @@ impl HtmlPreviewEntry {
         }
     }
 
+    #[cfg(feature = "perf-monitor")]
     fn error(&self) -> Option<&str> {
         match self.phase {
             HtmlPreviewPhase::Refused(code) => Some(code),
@@ -619,9 +620,7 @@ pub fn view(app: &App, p: &Pal, sid: &str, path: &str) -> Option<El> {
         let HtmlPreviewPhase::Attached { tab_id: tid, .. } = entry.phase else {
             return None;
         };
-        if app.workspace_panes.browser.host.tab(tid).is_none() {
-            return None;
-        }
+        app.workspace_panes.browser.host.tab(tid)?;
         let panel_sc = rune::Tracked::untracked(&app.plugins).panel_scale.get();
         let scale = if panel_sc > 1.001 { panel_sc } else { crate::windows::view_scale(app) };
         let zoom = app.effective_zoom();

@@ -574,7 +574,7 @@ pub async fn execute_job(srv: &Server, job: TerminalJob) -> TerminalReply {
             TerminalReply::Removed { pty_id }
         }
         TerminalJob::List { ws, session, order, active } => calls::list_now(srv, ws, &session, order, active).await,
-        TerminalJob::Create { ws, session, create, launch, after } => calls::create_now(srv, ws, &session, create, &launch, after).await,
+        TerminalJob::Create { ws, session, create, launch, after } => calls::create_now(srv, ws, &session, *create, &launch, after).await,
     }
 }
 

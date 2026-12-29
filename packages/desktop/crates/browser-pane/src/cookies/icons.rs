@@ -230,14 +230,16 @@ fn windows_icon(path: &Path) -> Option<AppIcon> {
             return None;
         }
         let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
-        let mut bmi = BITMAPINFO::default();
-        bmi.bmiHeader = BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut bgra = vec![0u8; len];
@@ -250,14 +252,15 @@ fn windows_icon(path: &Path) -> Option<AppIcon> {
         let lines = unsafe { GetDIBits(dc, info.hbmColor, 0, h as u32, Some(bgra.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS) };
         // SAFETY: `dc` came from `CreateCompatibleDC` above and is deleted once.
         unsafe {
-            let _ = DeleteDC(dc);
+            let _released = DeleteDC(dc);
         }
         if lines != h {
             return None;
         }
         // An icon drawn without an alpha channel is opaque where it draws.
-        let has_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
-        for p in bgra.chunks_exact_mut(4) {
+        let pixels = bgra.as_chunks_mut::<4>().0;
+        let has_alpha = pixels.iter().any(|p| p[3] != 0);
+        for p in pixels {
             p.swap(0, 2);
             if !has_alpha {
                 p[3] = 255;
@@ -269,10 +272,10 @@ fn windows_icon(path: &Path) -> Option<AppIcon> {
     // each is released once.
     unsafe {
         if ok {
-            let _ = DeleteObject(HGDIOBJ(info.hbmColor.0));
-            let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
+            let _color_released = DeleteObject(HGDIOBJ(info.hbmColor.0));
+            let _mask_released = DeleteObject(HGDIOBJ(info.hbmMask.0));
         }
-        let _ = DestroyIcon(icon);
+        DestroyIcon(icon).ok();
     }
     pixels.flatten()
 }

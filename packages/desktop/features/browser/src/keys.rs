@@ -16,7 +16,7 @@ static HOOKS: OnceLock<(ClaimsFn, ChannelFn)> = OnceLock::new();
 
 /// Registers the host shell's browser shortcut predicate and build-channel lookup once at startup.
 pub fn configure(claims_from_browser: ClaimsFn, build_channel: ChannelFn) {
-    let _ = HOOKS.set((claims_from_browser, build_channel));
+    HOOKS.set((claims_from_browser, build_channel)).ok();
 }
 
 /// Resolves in-page browser zoom direction (`1` in, `-1` out, `0` reset) from the active

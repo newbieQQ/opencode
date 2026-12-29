@@ -234,7 +234,7 @@ fn prepare_attach(
 fn attach_to_reactor(ws: Box<RawWebSocket>, ctx: ConnContext) {
     enum Action {
         Notify(Option<Arc<polling::Poller>>, Option<Waker>),
-        Close(Box<RawWebSocket>, Option<ConnContext>),
+        Close(Box<RawWebSocket>, Option<Box<ConnContext>>),
     }
     let action = {
         let mut state = lock(reactor_mutex());
@@ -245,7 +245,7 @@ fn attach_to_reactor(ws: Box<RawWebSocket>, ctx: ConnContext) {
             },
             ReactorState::Stopped if ctx.is_closed() => Action::Close(ws, None),
             ReactorState::Stopped => match polling::Poller::new().map(Arc::new) {
-                Err(_) => Action::Close(ws, Some(ctx)),
+                Err(_) => Action::Close(ws, Some(Box::new(ctx))),
                 Ok(poller) => match prepare_attach(&poller, ws, ctx) {
                     Err(ws) => Action::Close(ws, None),
                     Ok((item, wake)) => {
@@ -254,7 +254,7 @@ fn attach_to_reactor(ws: Box<RawWebSocket>, ctx: ConnContext) {
                             *state = ReactorState::Running { poller, incoming: VecDeque::from([item]) };
                             Action::Notify(None, wake)
                         } else {
-                            Action::Close(item.ws, Some(item.ctx))
+                            Action::Close(item.ws, Some(Box::new(item.ctx)))
                         }
                     }
                 },
@@ -268,7 +268,7 @@ fn attach_to_reactor(ws: Box<RawWebSocket>, ctx: ConnContext) {
         }
         Action::Close(mut ws, retry) => {
             send_normal_close(&mut ws);
-            if let Some(ctx) = retry { schedule_retry(ctx); }
+            if let Some(ctx) = retry { schedule_retry(*ctx); }
         }
     }
 }

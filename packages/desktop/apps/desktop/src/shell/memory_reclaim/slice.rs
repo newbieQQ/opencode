@@ -63,7 +63,7 @@ impl SweepAccum {
 /// Process-wide (UI-thread) RAII ownership lease for the single `MaintenanceSweep` perf bracket so
 /// concurrent multi-window incremental maintenance sweeps never double-begin or prematurely end
 /// another window's bracket, and cancelling or closing the owning window always releases it.
-struct MaintenanceBracket(u64);
+pub(super) struct MaintenanceBracket(u64);
 
 thread_local! {
     static NEXT_BRACKET_TOKEN: Cell<u64> = const { Cell::new(1) };

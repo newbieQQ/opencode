@@ -426,10 +426,9 @@ impl ChunkHasher {
             self.tail_len = 0;
             bytes = &bytes[need..];
         }
-        let chunks = bytes.chunks_exact(8);
-        let rem = chunks.remainder();
+        let (chunks, rem) = bytes.as_chunks::<8>();
         for c in chunks {
-            let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            let w = u64::from_le_bytes(*c);
             self.hash = (self.hash ^ w).wrapping_mul(FNV_PRIME);
         }
         if !rem.is_empty() {

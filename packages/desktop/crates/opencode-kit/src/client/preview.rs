@@ -343,6 +343,7 @@ impl Server {
     /// `abort.abort()` (including mid-DNS), resolve/connect/header/per-read timeout.
     /// Returns `true` only on clean completion.
     #[inline]
+    #[expect(clippy::too_many_arguments, reason = "Keep the public streaming callback signature stable for embedders")]
     pub fn preview_stream(
         &self,
         method: &str,
@@ -355,8 +356,7 @@ impl Server {
     ) -> bool {
         let mut on_head = Some(on_head);
         self.preview_stream_inner(
-            method,
-            path,
+            (method, path),
             range,
             max_bytes,
             abort,
@@ -367,8 +367,7 @@ impl Server {
 
     fn preview_stream_inner(
         &self,
-        method: &str,
-        path: &str,
+        (method, path): (&str, &str),
         range: Option<&str>,
         max_bytes: u64,
         abort: &PreviewAbort,

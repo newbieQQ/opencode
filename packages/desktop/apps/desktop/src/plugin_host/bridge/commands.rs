@@ -70,6 +70,7 @@ pub struct Cmd {
     pub title: &'static str,
     pub description: &'static str,
     pub slash: Option<&'static str>,
+    #[cfg(target_arch = "wasm32")]
     pub slash_args: bool,
     pub keybind: Option<Keybind>,
     pub order: Option<i64>,
@@ -80,6 +81,7 @@ pub struct Cmd {
     pub follows: Option<&'static str>,
     /// Among the palette's opening rows (`featured`, `palette.ts:160-165`).
     pub featured: bool,
+    #[cfg(target_arch = "wasm32")]
     pub editable: bool,
     pub needs_session: bool,
     pub enabled: bool,
@@ -99,6 +101,7 @@ pub fn all(app: &App) -> Vec<Cmd> {
             title: intern(&s.title),
             description: intern(s.description.as_deref().unwrap_or_default()),
             slash: s.slash.as_ref().map(|sl| intern(sl.name.trim_start_matches('/'))),
+            #[cfg(target_arch = "wasm32")]
             slash_args: s.slash.as_ref().is_some_and(|sl| sl.arguments == Some(true)),
             keybind: s.bind.as_deref().and_then(key::parse_cached_bind),
             order: s.order,
@@ -107,6 +110,7 @@ pub fn all(app: &App) -> Vec<Cmd> {
             slash_only: is_slash_only_spec(&s, hidden.is_some()),
             follows: s.follows.as_deref().map(intern),
             featured: s.featured == Some(true),
+            #[cfg(target_arch = "wasm32")]
             editable: s.editable == Some(true),
             needs_session: s.requires_session == Some(true),
             enabled: flag(app, i, key, "enabled", enabled.as_ref(), s.enabled, true),
@@ -180,6 +184,7 @@ pub enum SlashRun {
     /// Executed synchronously without declining or failing.
     Ran,
     /// Queued on `wasm32` while the owning plugin finishes loading.
+    #[cfg(target_arch = "wasm32")]
     Queued,
     /// Matched an offered command, but synchronous execution declined or failed.
     Failed,
@@ -190,8 +195,10 @@ pub enum SlashRun {
 /// Runs plugin command `id` with `input`; false when there is none, it is off, or it declined
 /// or failed synchronously.
 pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
-    matches!(run_with_on_ran(app, id, input, None, tx, None), SlashRun::Ran | SlashRun::Queued)
+    !matches!(run_with_on_ran(app, id, input, None, tx, None), SlashRun::Failed | SlashRun::NotHandled)
 }
+
+type OnRan = Box<dyn FnOnce(&mut App)>;
 
 /// Runs plugin command `id` with `input`, returning the exact [`SlashRun`] outcome and invoking
 /// `on_ran` only once synchronous execution succeeds (including after `wasm32` cold-load replay).
@@ -205,7 +212,7 @@ pub(in crate::plugin_host) fn run_with_on_ran(
     restore_input: Option<&str>,
     tx: &mut Tx,
     #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
-    mut on_ran: Option<Box<dyn FnOnce(&mut App) + 'static>>,
+    mut on_ran: Option<OnRan>,
 ) -> SlashRun {
     // The palette's and Settings' Check for Updates run the host's own check with its progress
     // toast, as the app menu's does, without waking `updater`'s VM.

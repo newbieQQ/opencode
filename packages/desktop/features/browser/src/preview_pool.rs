@@ -426,7 +426,7 @@ fn worker_loop(shared: &SharedPool) {
         };
         let FetchTask { job, on_panic, .. } = task;
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(on_panic));
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(on_panic)).ok();
         }
         drop(guard);
     }

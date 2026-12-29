@@ -363,10 +363,9 @@ fn eyebrow_text(info: &SessionRef) -> Option<String> {
 fn status_row(p: &Pal, busy: bool, age: Option<&str>) -> Option<El> {
     let (dot_color, label, text_color) = if busy {
         (p.success, opencode_i18n::t!("rune.session.chip.running").to_owned(), p.text)
-    } else if let Some(age) = age {
-        (p.faint.alpha(0.55), opencode_i18n::t!("rune.session.chip.active", ago = age), p.muted)
     } else {
-        return None;
+        let age = age?;
+        (p.faint.alpha(0.55), opencode_i18n::t!("rune.session.chip.active", ago = age), p.muted)
     };
     Some(
         row()

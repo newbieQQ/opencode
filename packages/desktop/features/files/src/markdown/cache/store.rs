@@ -430,8 +430,8 @@ pub(in crate::markdown) fn prepare_doc(
     }
 
     let split = frontmatter::split(raw_text);
+    let plan = build_plan(sid, path, keys_rev, doc_rev, &split);
     let properties = split.properties.map(Rc::<[Property]>::from);
-    let plan = build_plan(sid, path, keys_rev, doc_rev, split.rest, &split.body);
     ensure_rest_hook();
     MD_VIRTUAL_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();

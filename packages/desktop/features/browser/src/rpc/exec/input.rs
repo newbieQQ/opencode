@@ -85,21 +85,21 @@ impl InputState {
         }
         if self.intercepting_drags {
             self.intercepting_drags = false;
-            let _ = app.browser_mut().host.send_typed_cdp(
+            app.browser_mut().host.send_typed_cdp(
                 self.host_id,
                 "Input.setInterceptDrags",
                 json!({ "enabled": false }),
                 None,
-            );
+            ).ok();
         }
         // A cancelled or failed press never leaves the button down (official `chromium.ts:1852-1856`).
         if let Some((x, y, button)) = self.pressed.take() {
-            let _ = app.browser_mut().host.send_typed_cdp(
+            app.browser_mut().host.send_typed_cdp(
                 self.host_id,
                 "Input.dispatchMouseEvent",
                 json!({ "type": "mouseReleased", "x": x.round(), "y": y.round(), "button": button, "clickCount": 1 }),
                 None,
-            );
+            ).ok();
         }
         release_saved_obj(app, self);
     }

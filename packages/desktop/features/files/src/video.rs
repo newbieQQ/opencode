@@ -382,7 +382,7 @@ pub(super) fn is_fullscreen_video(host: &dyn FilesHost, sid: &str, path: &str) -
         .is_some_and(|fs| fs.reply().is_none() && fs.sid == sid && fs.path == path && fullscreen_video_alive(host, fs))
 }
 
-pub(super) fn active_fullscreen<'a>(host: &'a dyn FilesHost) -> Option<(&'a str, &'a str, &'a FileVideo)> {
+pub(super) fn active_fullscreen(host: &dyn FilesHost) -> Option<(&str, &str, &FileVideo)> {
     let pane = host.files();
     let fs = pane.fullscreen_video.as_ref()?;
     if !fullscreen_video_alive(host, fs) {

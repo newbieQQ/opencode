@@ -178,7 +178,7 @@ pub struct Marks {
     rows: RefCell<RowMarks>,
     /// Open sticky disclosure headers (outer and nested) paired with their natural-top anchors.
     sticky: RefCell<HashMap<String, StickyMark>>,
-    pub(super) sticky_clamp: StickyClamp,
+    sticky_clamp: StickyClamp,
     touched: Cell<u64>,
     /// Monotonic counter bumped only when an already-seeded row mark's shape rotates. Live layout
     /// rect updates, new mark insertions, and LRU evictions deliberately do NOT bump this counter

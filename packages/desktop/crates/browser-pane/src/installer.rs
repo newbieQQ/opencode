@@ -19,11 +19,11 @@ pub use crate::ended::Ended;
 #[cfg(feature = "engine")]
 pub(crate) use net_trust::sidecar::{debug_env_os as dev_override, is_reparse_or_symlink};
 
-/// The engine programs this build speaks to: an engine's version is CEF's (`158.0.7`) and this
-/// revision (`158.0.7.49`). Bump it when the app needs an engine built from newer engine code (a
-/// protocol change); a release of a newer CEF with the same revision is an update for every app
-/// that accepts it.
-pub const ENGINE_REVISION: u32 = 76;
+/// Local engine source revision, including the browser-policy changes in this tree.
+pub const ENGINE_REVISION: u32 = 77;
+/// MYOC downloads the upstream engine. Its revision 77 is a different build from our local 77.
+/// Keep the existing protocol until a newer published revision has been verified with this host.
+const PUBLISHED_REVISION: u32 = 76;
 pub const ENGINE_BUNDLE_NAME: &str = if cfg!(any(windows, target_os = "linux")) {
     "OpenCode Browser Engine"
 } else {
@@ -298,10 +298,13 @@ impl Version {
         parts.next().is_none().then_some(v)
     }
 
-    /// Whether this build speaks to an engine of this version.
-    pub fn accepted(self) -> bool {
-        self.revision == ENGINE_REVISION
+    pub fn expected_revision() -> u32 {
+        #[cfg(all(feature = "engine", debug_assertions))]
+        if crate::source::local_build() { return ENGINE_REVISION; }
+        PUBLISHED_REVISION
     }
+
+    pub fn accepted(self) -> bool { self.revision == Self::expected_revision() }
 }
 
 impl std::fmt::Display for Version {
@@ -318,9 +321,7 @@ static HOME: std::sync::OnceLock<rune::dirs::AppDirs> = std::sync::OnceLock::new
 
 /// Sets the engine's folders, once, before any page opens.
 #[cfg(feature = "engine")]
-pub fn set_home(dirs: rune::dirs::AppDirs) {
-    HOME.set(dirs).ok();
-}
+pub fn set_home(dirs: rune::dirs::AppDirs) { HOME.set(dirs).ok(); }
 
 /// The app quits: an engine download that runs in the background stops where it is, its threads
 /// get normal priority back for what they still do, and it closes the files it writes
@@ -360,8 +361,11 @@ fn user_id() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// Keep local installs and their CEF cache out of the published engine's cleanup scope.
 #[cfg(feature = "engine")]
 pub fn try_engines_root() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if crate::source::local_build() { return Some(engine_dirs()?.state().join("browser-engine-local")); }
     Some(engine_dirs()?.state().join("browser-engine"))
 }
 
@@ -733,11 +737,10 @@ pub(crate) fn custom_socket(path: &Path) -> Result<PathBuf, &'static str> {
     Ok(path.to_owned())
 }
 
-/// Per-executable, per-`ENGINE_REVISION` socket file name so each app installation runs its own
-/// sidecar and an update that bumps `ENGINE_REVISION` never reattaches to an older sidecar.
+/// Include the selected revision so an update never reattaches to an incompatible sidecar.
 #[cfg(feature = "engine")]
 pub fn socket_name_for(exe: &Path, uid: u32) -> String {
-    format!("browser-r{ENGINE_REVISION}-{uid}-{}.sock", exe_tag(exe))
+    format!("browser-r{}-{uid}-{}.sock", Version::expected_revision(), exe_tag(exe))
 }
 
 #[cfg(feature = "engine")]
@@ -787,9 +790,7 @@ pub(crate) fn discard(root: &Path, version: Version) {
     if is_reparse_or_symlink(&dir) {
         return;
     }
-    let Some(lock_guard) = try_lock_unused_version(root, &dir, version) else {
-        return;
-    };
+    let Some(lock_guard) = try_lock_unused_version(root, &dir, version) else { return };
     discard_dir_to_trash(root, &name);
     if !dir.exists() {
         std::fs::remove_file(version_lock_path(root, version)).ok();

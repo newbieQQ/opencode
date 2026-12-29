@@ -43,8 +43,7 @@ impl Job {
         let mut unlisted = false;
         let mut reached_partial: Option<PathBuf> = None;
         let (mut reached, mut stalls) = (0, 0);
-        loop {
-            let Some(mode) = self.ctl.mode() else { break };
+        while let Some(mode) = self.ctl.mode() {
             self.pace_thread(mode, false, &low);
             let installed = installer::installed();
             if mode == Mode::Launch && let Some(engine) = installed.as_ref() {

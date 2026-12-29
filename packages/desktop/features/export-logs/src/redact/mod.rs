@@ -56,7 +56,7 @@ impl Redactor {
             push_unique(&mut variants, fwd.clone());
             push_unique(&mut variants, percent_encode_path(&fwd));
             push_unique(&mut variants, percent_encode_path(&back));
-            variants.sort_by(|a, b| b.len().cmp(&a.len()));
+            variants.sort_by_key(|a| std::cmp::Reverse(a.len()));
         }
         let mut home_first_byte = [0u8; 32];
         for v in &variants {

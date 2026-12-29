@@ -455,7 +455,7 @@ fn split_license_dash(s: &str) -> (&str, Option<&str>) {
 fn extract_url(s: &str) -> Option<String> {
     let start = s.find("https://").or_else(|| s.find("http://"))?;
     let tail = &s[start..];
-    let end = tail.find(|c: char| matches!(c, '`' | ')' | ',' | ' ' | '"' | '\'' | '<' | '>')).unwrap_or(tail.len());
+    let end = tail.find(['`', ')', ',', ' ', '"', '\'', '<', '>']).unwrap_or(tail.len());
     let u = tail[..end].trim_end_matches('.');
     (!u.is_empty()).then(|| u.to_owned())
 }

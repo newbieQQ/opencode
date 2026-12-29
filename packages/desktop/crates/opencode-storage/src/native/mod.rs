@@ -247,7 +247,7 @@ impl Backend {
         name: &str,
         key: &str,
         value: Arc<str>,
-        can_claim: Box<dyn FnOnce(Option<&str>) -> bool + Send>,
+        can_claim: crate::CanClaim,
     ) -> crate::StateClaim {
         if std::thread::current().name() == Some(crate::WRITER_THREAD) {
             return crate::StateClaim::Unavailable;
@@ -308,10 +308,10 @@ impl Backend {
     /// (never runs SQLite pragmas synchronously on the UI thread and never spawns a parked writer).
     pub(crate) fn shrink_memory(&self) {
         let w = self.lock();
-        if let Writer::Running { tx, .. } = &*w {
-            if self.enqueue(Cmd::ShrinkMemory) {
-                tx.send(writer::Msg::Wake).ok();
-            }
+        if let Writer::Running { tx, .. } = &*w
+            && self.enqueue(Cmd::ShrinkMemory)
+        {
+            tx.send(writer::Msg::Wake).ok();
         }
     }
 

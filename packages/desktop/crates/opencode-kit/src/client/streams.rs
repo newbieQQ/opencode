@@ -159,7 +159,7 @@ impl Stream {
         self.track
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .step(TrackEvent::LineRead { epoch, at, wall: SystemTime::now() });
+            .step(TrackEvent::LineRead { epoch, at, wall: super::wall_time() });
     }
 }
 
@@ -170,7 +170,7 @@ impl Stream {
 /// overlapping probe cannot replace a fresh reader started by a faster probe.
 pub fn verify() {
     let at = Instant::now();
-    let wall = SystemTime::now();
+    let wall = super::wall_time();
     let streams: Vec<Arc<Stream>> = STREAMS
         .lock()
         .unwrap_or_else(|e| e.into_inner())

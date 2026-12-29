@@ -24,6 +24,8 @@ use session_view::ChangedFile;
 use crate::App;
 use crate::tool_open::Target;
 
+type TrimTodos = fn(&App, &dyn Fn(&str) -> bool);
+
 /// `Copy` vtable of plain function pointers returned across `#[rune::split("session_overlays")]`.
 #[derive(Clone, Copy)]
 pub(crate) struct SessionOverlaysModule {
@@ -38,7 +40,7 @@ pub(crate) struct SessionOverlaysModule {
     pub(super) tp_previewed_tab: fn(&App) -> Option<&str>,
 
     pub(super) todos_shown: fn(&App, &str) -> Vec<Todo>,
-    pub(super) todos_rest: fn(&App, &dyn Fn(&str) -> bool),
+    pub(super) todos_rest: TrimTodos,
     pub(super) todos_close: fn(&App),
     #[cfg(feature = "perf-monitor")]
     pub(super) todos_plan_cache_bytes: fn() -> usize,

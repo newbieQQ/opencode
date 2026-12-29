@@ -65,6 +65,7 @@ impl crate::BrowserHost {
     ///   `<profile>-throwaway/pid-*/opencode-page-downloads/<tab_id>/<file_id>/<file>`).
     /// - Isolated (`RemoteServer` / `Private`) tabs:
     ///   `<profile>-isolated-downloads/pid-<digits>/<tab_id>/<file_id>/<file>` (strictly off `<profile>`).
+    ///
     /// Rejects non-`agent_driven` tabs, `Preview`/`Artifact` tabs, symlinks/reparse points, and
     /// any path outside the tab's own context staging directory.
     pub fn download_path(&self, tab_id: u64, file: &DownloadFile) -> Option<PathBuf> {

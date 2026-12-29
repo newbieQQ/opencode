@@ -588,12 +588,12 @@ impl App {
                 }
                 return;
             }
-            self.run_session_queue_edit(Some(prev.clone()), session, |s, sid| park_edit(s, sid));
+            self.run_session_queue_edit(Some(prev.clone()), session, park_edit);
             park_outgoing_same_id_draft(self, &prev, session);
             return;
         }
         let target = shown_draft_server(self, session);
-        self.run_session_queue_edit(target, session, |s, sid| park_edit(s, sid));
+        self.run_session_queue_edit(target, session, park_edit);
     }
 
     pub(crate) fn resume_queue_edit(&mut self, session: &str) {
@@ -604,7 +604,7 @@ impl App {
             }
             restore_parked_draft(self, server, session);
         }
-        self.run_session_queue_edit(target, session, |s, sid| resume_edit(s, sid));
+        self.run_session_queue_edit(target, session, resume_edit);
     }
 
     /// Leaves any active queue edit for `session` on the currently checked-out server only.
@@ -616,7 +616,7 @@ impl App {
 
     pub(crate) fn leave_session_queue_edit(&mut self, session: &str) {
         let target = queue_edit_server(self, session);
-        self.run_session_queue_edit(target, session, |s, sid| leave_edit(s, sid));
+        self.run_session_queue_edit(target, session, leave_edit);
     }
 
     pub(crate) fn has_parked_queue_drafts(&self) -> bool {
@@ -639,7 +639,7 @@ impl App {
 
     pub(crate) fn leave_queue_edits(&mut self) {
         for key in self.kernel.slots.untracked(&QUEUE_OPS).servers_with_edits() {
-            crate::servers::runtime::with_server_no_snap(self, &key, |s| leave_edits(s));
+            crate::servers::runtime::with_server_no_snap(self, &key, leave_edits);
         }
     }
 

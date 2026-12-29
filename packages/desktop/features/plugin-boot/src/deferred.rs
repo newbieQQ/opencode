@@ -56,7 +56,7 @@ pub(super) enum BootSliceItem {
     WakeSettings,
     NotifyOpenPicker,
     FolderEntry {
-        found: Found,
+        found: Box<Found>,
         precompiled: Option<ErasedCompiled>,
     },
     FinishFolders,
@@ -476,7 +476,7 @@ fn step_one_slice_item(
         }
         BootSliceItem::FolderEntry { found, precompiled } => {
             let id = found.manifest.id.clone();
-            adopt_one(host, found, None, precompiled);
+            adopt_one(host, *found, None, precompiled);
             loading_or_visible(host, &id)
         }
         BootSliceItem::FinishFolders => {
@@ -720,7 +720,7 @@ pub fn finish_read_folders_precompiled(
     }
     let mut batch = Vec::with_capacity(entries.len() + 1);
     for (found, precompiled) in entries {
-        batch.push(BootSliceItem::FolderEntry { found, precompiled });
+        batch.push(BootSliceItem::FolderEntry { found: Box::new(found), precompiled });
     }
     batch.push(BootSliceItem::FinishFolders);
     enqueue_slice_items(host, batch);

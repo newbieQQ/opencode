@@ -721,7 +721,7 @@ impl Feature<App> for NarrowFeature {
         }
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("narrow.sheet")
-                .with_is_open(|s| crate::narrow::narrow(s))
+                .with_is_open(crate::narrow::narrow)
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     sheet::layer(s, p, cx)
@@ -737,7 +737,7 @@ impl Feature<App> for NarrowFeature {
         );
         // Precaution: layout and narrow machines coordinate sidebar/tab layout transitions.
         builder
-            .schedule(crate::tick::stage::REACT_SHELL, "narrow.poll", |s, now, tx| poll(s, now, tx))
+            .schedule(crate::tick::stage::REACT_SHELL, "narrow.poll", poll)
             .after("layout_state.poll");
     }
 }

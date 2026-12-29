@@ -168,7 +168,7 @@ fn spawn_as(s: &mut App, tx: &mut Tx, titled: bool) {
         opencode_kit::model::ToolPayload::new("subagent", json!({ "agent": agent, "description": title, "background": true }), json!({ "sessionID": id, "status": "running" })),
     );
     if let Some(a) = last_answer(s, &parent) {
-        let pos = a.parts.iter().position(|p| matches!(p, Part::Tool(t) if &*t.id == call_id));
+        let pos = a.parts.iter().position(|p| matches!(p, Part::Tool(t) if *t.id == call_id));
         match pos {
             Some(idx) => a.parts.set(idx, call),
             None => a.parts.push(call),

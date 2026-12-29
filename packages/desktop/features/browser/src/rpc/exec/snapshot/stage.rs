@@ -44,13 +44,13 @@ impl SnapshotState {
                 }
                 FieldResolveStep::CallDescribe { object_id, cdp_req, .. } => {
                     app.browser_mut().host.cancel_cdp(*cdp_req);
-                    let _ = send_rpc_cdp(
+                    send_rpc_cdp(
                         app,
                         self.host_id,
                         "Runtime.releaseObject",
                         json!({ "objectId": object_id }),
                         self.cdp_session.clone(),
-                    );
+                    ).ok();
                 }
             },
         }

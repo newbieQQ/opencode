@@ -557,7 +557,8 @@ impl App {
                 record_draft_worktree_stamp(self, stamp);
                 return;
             }
-            self.ensure_project_worktrees(&pid.to_owned());
+            let project_id = pid.to_owned();
+            self.ensure_project_worktrees(&project_id);
             let next = draft_worktree_stamp(self);
             record_draft_worktree_stamp(self, next);
             return;

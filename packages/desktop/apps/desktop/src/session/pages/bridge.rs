@@ -99,19 +99,19 @@ const REFRESH: usize = 16;
 impl App {
     /// Shows a sole-owner [`OwnedPage`] delivered from the worker or taken from `Pages::ready`,
     /// moving its messages (or worker-prepared `Transcript`) directly with zero `Vec<Message>` clone.
-    pub(super) fn show_page_owned(&mut self, owned: OwnedPage, from_cache: bool, tx: &mut rune::Tx) {
+    pub(super) fn show_page_owned(&mut self, mut owned: OwnedPage, from_cache: bool, tx: &mut rune::Tx) {
         rune::Tracked::untracked(&self.pages).sync_protected_tabs(
             rune::Tracked::version(&self.tabs),
             crate::servers::runtime::active(self),
             rune::Tracked::untracked(&self.tabs),
         );
-        let (page, msgs) = owned.into_parts();
-        self.show_page_with(&page, Some(msgs), from_cache, tx);
+        let (page, msgs) = owned.take_parts();
+        self.show_page_with(page, Some(msgs), from_cache, tx);
     }
 
     /// A page landed: into the transcript, unless it has to wait for the pages between it and
     /// the loaded messages.
-    pub(super) fn merge_page(&mut self, page: &Page, owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
+    pub(super) fn merge_page(&mut self, page: &Page, owned: Option<OwnedMessages<'_>>, from_cache: bool, tx: &mut rune::Tx) {
         let id = page.key.id.clone();
         match &page.read_of {
             ReadOf::One => {

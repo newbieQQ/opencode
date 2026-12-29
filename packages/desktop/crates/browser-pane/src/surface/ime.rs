@@ -79,8 +79,9 @@ fn with_host_ime_mut<R>(host_key: usize, f: impl FnOnce(&mut HostImeState) -> R)
         if entries.len() >= MAX_IME_HOSTS {
             entries.remove(0);
         }
+        let pos = entries.len();
         entries.push((host_key, HostImeState::default()));
-        f(&mut entries.last_mut().unwrap().1)
+        f(&mut entries[pos].1)
     })
 }
 

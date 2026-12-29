@@ -719,8 +719,9 @@ fn fade_width_frac(dist: f32) -> f32 {
 /// Bounded per-(window, pane) `Live<f32>` pair driving inline-start/end scrim width fraction.
 fn strip_fades(key: (usize, usize)) -> [Live<f32>; 2] {
     const CAP: usize = 32;
+    type FadeEntry = ((usize, usize), [Live<f32>; 2]);
     thread_local! {
-        static FADES: std::cell::RefCell<Vec<((usize, usize), [Live<f32>; 2])>> =
+        static FADES: std::cell::RefCell<Vec<FadeEntry>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
     FADES.with_borrow_mut(|entries| {

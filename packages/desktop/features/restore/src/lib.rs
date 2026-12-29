@@ -565,7 +565,7 @@ fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
                     && !r.drafts.contains_key(key)
                     && !r.parked.get(key).is_some_and(|p| !p.is_empty())
                     && !r.blobs.has_any_for(key)
-                    && !parked::has_staged_attachments(win, *srv, key)
+                    && !parked::has_staged_attachments(win, srv, key)
                     && !modes
                         .get_or_insert_with(|| host.parked_composer_modes())
                         .iter()

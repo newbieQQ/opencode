@@ -135,7 +135,7 @@ fn parked_rank(bounds: &[i64], ts: i64) -> (usize, usize) {
 #[inline]
 fn row_text_hash(i: &SessionInfo) -> u64 {
     let mut h = FxHasher::default();
-    (&*i.title).hash(&mut h);
+    i.title.as_ref().hash(&mut h);
     if i.outcome == SessionOutcome::Custom {
         i.outcome_str().hash(&mut h);
     }

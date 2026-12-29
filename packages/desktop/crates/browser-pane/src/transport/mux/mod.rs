@@ -293,7 +293,7 @@ impl MuxSession {
         let stream = self.shutdown_stream.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(stream) = stream {
             if shutdown {
-                let _ = stream.shutdown(std::net::Shutdown::Both);
+                stream.shutdown(std::net::Shutdown::Both).ok();
             }
             drop(stream);
         }

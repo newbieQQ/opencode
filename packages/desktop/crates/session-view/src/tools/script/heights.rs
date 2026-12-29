@@ -437,7 +437,7 @@ fn estimate_files_row_lower_bound_in(
         } else {
             let first_id = run.first().and_then(|st| st.tool_ref().map(|t| t.id))?;
             for st in run {
-                let Some(t) = st.tool_ref() else { return None };
+                let t = st.tool_ref()?;
                 let sum = t.summary();
                 if sum.files_len().unwrap_or(0) == 0 {
                     return None;

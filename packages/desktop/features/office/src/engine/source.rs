@@ -15,7 +15,7 @@ use net_trust::sidecar::{CheckedFetchError, is_loopback_or_local_url, resolve_re
 use serde_json::Value;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::installer::{Distrust, Fault, OFFICE_ENGINE_REVISION, TRUST_MARKER, Version};
+use super::installer::{Distrust, Fault, TRUST_MARKER, Version};
 
 /// Maximum accepted archive byte size (512 MiB).
 #[cfg(not(target_arch = "wasm32"))]
@@ -150,6 +150,12 @@ pub fn source_url() -> String {
     inputs().0
 }
 
+#[cfg(all(not(target_arch = "wasm32"), debug_assertions))]
+pub(super) fn local_build() -> bool {
+    let (source, trust) = inputs();
+    trust.trim() == "local" && net_trust::sidecar::is_local_source(source.trim())
+}
+
 /// Parsed manifest envelope: either the `opencode.ai/update` 3-segment JSON envelope or the
 /// legacy `anoma.ly/release` manifest.
 #[cfg(not(target_arch = "wasm32"))]
@@ -207,7 +213,7 @@ pub(crate) fn latest() -> Result<Release, Fault> {
                 if current_revoked && version.accepted() {
                     return Err(Fault::Untrusted(Distrust::Rule));
                 }
-                return Err(Fault::Incompatible { expected: OFFICE_ENGINE_REVISION, served: version });
+                return Err(Fault::Incompatible { expected: Version::expected_revision(), served: version });
             }
             match parse_release(metadata, version, &final_url, &trust) {
                 Ok(release) => Ok(release),
@@ -221,12 +227,12 @@ pub(crate) fn latest() -> Result<Release, Fault> {
         Envelope::Legacy { release, version: raw_version } => {
             let version = Version::parse(raw_version).ok_or(Fault::NotPublished)?;
             if !version.accepted() {
-                if version.revision > OFFICE_ENGINE_REVISION
+                if version.revision > Version::expected_revision()
                     && let Some(compatible) = find_compatible_in_history(&index, source, &trust)
                 {
                     return Ok(compatible);
                 }
-                return Err(Fault::Incompatible { expected: OFFICE_ENGINE_REVISION, served: version });
+                return Err(Fault::Incompatible { expected: Version::expected_revision(), served: version });
             }
             parse_release(release, version, &final_url, &trust)
         }
@@ -338,7 +344,7 @@ fn find_compatible_in_metadata_history(
 }
 
 /// Walks immutable history manifests (`<app_prefix>/history/<artifact>/<channel>/<seq>.json`)
-/// when the live channel serves a newer `OFFICE_ENGINE_REVISION`, picking the newest non-revoked
+/// when the live channel serves a newer revision, picking the newest non-revoked
 /// compatible engine satisfying this build's trust rule. Fails closed if `revoked_versions` is absent.
 #[cfg(not(target_arch = "wasm32"))]
 fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Option<Release> {
@@ -374,7 +380,7 @@ fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Opt
         let release = &hist["release"];
         let Some(raw_version) = release["version"].as_str() else { continue };
         let Some(version) = Version::parse(raw_version) else { continue };
-        if version.revision < OFFICE_ENGINE_REVISION {
+        if version.revision < Version::expected_revision() {
             break;
         }
         if !version.accepted() || is_revoked_version(&revoked, raw_version, version) {
@@ -389,7 +395,13 @@ fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Opt
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn accepts_install(version_dir: &std::path::Path) -> bool {
-    Trust::parse(&inputs().1).is_some_and(|t| t.accepts_dir(version_dir, TRUST_MARKER))
+    let Some(trust) = Trust::parse(&inputs().1) else { return false };
+    #[cfg(debug_assertions)]
+    if matches!(trust, Trust::Local) {
+        let marker = std::fs::read_to_string(version_dir.join(TRUST_MARKER)).ok();
+        return local_build() && marker.as_deref().map(str::trim) == Some("local");
+    }
+    trust.accepts_dir(version_dir, TRUST_MARKER)
 }
 
 /// The index, whole (it's a few hundred bytes; at most 1 MB is read), validating every redirect

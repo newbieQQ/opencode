@@ -488,7 +488,7 @@ pub fn reported(ty: &str, data: &Value) -> Option<Option<String>> {
 /// the last one's, which a stale echo mustn't overwrite: that boundary is returned.
 pub fn landed(host: &mut dyn RewindHost, ty: &str, data: &Value, sid: &str) -> Option<Option<String>> {
     let reported = reported(ty, data)?;
-    if host.rewind().get_session(host.rewind_server(), sid).is_none() { return None; }
+    host.rewind().get_session(host.rewind_server(), sid)?;
     let event = if ty == "session.revert.committed" { Event::Committed } else { Event::Reported(reported) };
     step_revert(host, sid, event);
     host.rewind().get_session(host.rewind_server(), sid)?.expected().cloned()

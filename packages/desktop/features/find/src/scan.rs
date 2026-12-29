@@ -535,7 +535,7 @@ fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&So
         }
         other => {
             retire_copying(other);
-            if let Some((next, meta)) = prev.and_then(|p| Source::reuse_prefix(&t.messages[..shown], p, stamp, &hash_bubble)) {
+            if let Some((next, meta)) = prev.and_then(|p| Source::reuse_prefix(&t.messages[..shown], p, stamp, hash_bubble)) {
                 let (done, hash, last_prompt) = (meta.msgs, meta.hash.clone(), meta.last_prompt);
                 (next, done, hash, last_prompt, None, Some(meta))
             } else {
@@ -565,7 +565,7 @@ fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&So
                     stamp, msgs: done, rows: next.len(), last_prompt, hash: hash.clone(), fp: h.finish(),
                 });
             }
-        } else if fp.as_mut().is_some_and(|h| !Source::hash_prefix_msg(&t.messages[done], h, &hash_bubble)) {
+        } else if fp.as_mut().is_some_and(|h| !Source::hash_prefix_msg(&t.messages[done], h, hash_bubble)) {
             fp = None;
         }
         match &t.messages[done] {

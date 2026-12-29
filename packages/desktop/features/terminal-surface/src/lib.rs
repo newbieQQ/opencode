@@ -143,7 +143,7 @@ pub enum TerminalJob {
     /// Lists `session`'s terminals (`GET /api/experimental/session/:id/terminal`) for workspace `ws`.
     List { ws: String, session: String, order: Vec<String>, active: Option<String> },
     /// Starts a terminal for `session` (`POST /api/experimental/session/:id/terminal`).
-    Create { ws: String, session: String, create: TerminalCreate, launch: calls::Launch, after: calls::After },
+    Create { ws: String, session: String, create: Box<TerminalCreate>, launch: calls::Launch, after: calls::After },
 }
 
 /// Result of a [`TerminalJob`], delivered back on the UI thread via [`apply_reply`].

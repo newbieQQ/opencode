@@ -161,7 +161,7 @@ fn match_window(
         .iter()
         .filter(|(_, win)| win.server.as_ref().is_some_and(|s| s.same_target(server)))
         .collect();
-    matching_wins.sort_unstable_by(|(ka, _), (kb, _)| ka.cmp(kb));
+    matching_wins.sort_unstable_by_key(|(ka, _)| *ka);
     for (_, win) in matching_wins {
         win.known_parents.for_each(|k, v| {
             merged_parents.insert(k, v);

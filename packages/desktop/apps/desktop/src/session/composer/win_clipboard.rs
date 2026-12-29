@@ -216,9 +216,11 @@ fn read_format_bytes(fmt: u32, expected_seq: Option<u32>) -> Option<(Vec<u8>, u3
     }
 }
 
+type DecodedDib = (u32, u32, Vec<u8>);
+
 /// Reads and decodes one clipboard DIB format, returning `(decoded, observed_seq)` where
 /// `observed_seq` is `Some(seq)` when raw bytes were read under a non-zero clipboard sequence.
-fn try_read_and_decode(fmt: u32, expected_seq: Option<u32>) -> (Option<(u32, u32, Vec<u8>)>, Option<u32>) {
+fn try_read_and_decode(fmt: u32, expected_seq: Option<u32>) -> (Option<DecodedDib>, Option<u32>) {
     if !has_format(fmt) {
         return (None, None);
     }
@@ -274,7 +276,7 @@ fn extract_channel(pixel: u32, mask: u32) -> u8 {
 
 /// Decodes an uncompressed `BITMAPINFOHEADER` / V2 / V3 / V4 / V5 DIB (32, 24, or 16 bpp) into
 /// top-down straight-alpha RGBA8 pixels.
-fn decode_dib(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+fn decode_dib(data: &[u8]) -> Option<DecodedDib> {
     let header_size = usize::try_from(u32_le(data, 0)?).ok()?;
     if !matches!(header_size, 40 | 52 | 56 | 108 | 124) || header_size > data.len() {
         return None;
@@ -372,7 +374,7 @@ fn decode_dib(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
                 let src_y = if top_down { y } else { h_usize - 1 - y };
                 let src = &pixels[src_y * row_stride..][..dst_row_bytes];
                 let dst = &mut rgba[y * dst_row_bytes..][..dst_row_bytes];
-                for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
                     d[0] = s[2];
                     d[1] = s[1];
                     d[2] = s[0];
@@ -402,7 +404,7 @@ fn decode_dib(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
                 let src = &pixels[src_y * row_stride..][..dst_row_bytes];
                 let dst = &mut rgba[y * dst_row_bytes..][..dst_row_bytes];
                 if standard_bgra {
-                    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                    for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
                         d[0] = s[2];
                         d[1] = s[1];
                         d[2] = s[0];
@@ -414,7 +416,7 @@ fn decode_dib(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
                         };
                     }
                 } else {
-                    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                    for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
                         let px = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
                         d[0] = extract_channel(px, r_mask);
                         d[1] = extract_channel(px, g_mask);
@@ -436,7 +438,7 @@ fn decode_dib(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
                 let src_y = if top_down { y } else { h_usize - 1 - y };
                 let src = &pixels[src_y * row_stride..][..src_len];
                 let dst = &mut rgba[y * dst_row_bytes..][..dst_row_bytes];
-                for (s, d) in src.chunks_exact(3).zip(dst.chunks_exact_mut(4)) {
+                for (s, d) in src.as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
                     d[0] = s[2];
                     d[1] = s[1];
                     d[2] = s[0];
@@ -457,7 +459,7 @@ fn decode_dib(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
                 let src_y = if top_down { y } else { h_usize - 1 - y };
                 let src = &pixels[src_y * row_stride..][..src_len];
                 let dst = &mut rgba[y * dst_row_bytes..][..dst_row_bytes];
-                for (s, d) in src.chunks_exact(2).zip(dst.chunks_exact_mut(4)) {
+                for (s, d) in src.as_chunks::<2>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
                     let px = u32::from(u16::from_le_bytes([s[0], s[1]]));
                     d[0] = extract_channel(px, r_mask);
                     d[1] = extract_channel(px, g_mask);
@@ -478,7 +480,7 @@ fn decode_dib(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     // Legacy GDI screenshots often zero every pixel's alpha byte even when `bV5AlphaMask` is set;
     // treat an all-zero alpha channel as opaque so screenshots never attach invisible.
     if track_alpha && !any_nonzero_alpha {
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
     }

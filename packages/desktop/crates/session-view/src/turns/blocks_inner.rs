@@ -431,6 +431,8 @@ fn collect_multi_thought_parts<'a>(
     (thinking || (live && any_unfinished), sum, collected)
 }
 
+type RenderThoughts<'a> = dyn Fn(&str, &[ThoughtPart<'_>], Option<i64>, bool, bool) -> El + 'a;
+
 #[inline(never)]
 pub(super) fn thoughts_in_row_in(
     expanded: &Disclosures,
@@ -438,7 +440,7 @@ pub(super) fn thoughts_in_row_in(
     live: bool,
     thinking: bool,
     default_open: &dyn Fn() -> bool,
-    render: &dyn Fn(&str, &[ThoughtPart<'_>], Option<i64>, bool, bool) -> El,
+    render: &RenderThoughts<'_>,
 ) -> El {
     let Some(Step::Thought {
         msg,
@@ -494,10 +496,12 @@ pub(super) fn find_turn_media_for_tool(t: &Transcript, tool_id: &str) -> Option<
     Some(crate::media::turn::turn_media(&t.messages[range], "", &[]))
 }
 
+type Gallery<'a> = dyn Fn(&str, &str, &[Attachment]) -> Option<El> + 'a;
+
 pub(super) struct CallsHooks<'a> {
     pub(super) files: &'a dyn Fn() -> El,
     pub(super) reads: &'a dyn Fn(&[Call<'_>]) -> El,
-    pub(super) gallery: &'a dyn Fn(&str, &str, &[Attachment]) -> Option<El>,
+    pub(super) gallery: &'a Gallery<'a>,
     pub(super) one_body: &'a dyn Fn(&Call<'_>) -> El,
     pub(super) one_app: &'a dyn Fn(&Call<'_>) -> Option<El>,
 }

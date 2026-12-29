@@ -120,7 +120,7 @@ impl Search {
                 Effects::one(Effect::Abort)
             }
             Event::Forget { ids } => match &self.status {
-                Status::Found(session) if ids.iter().any(|id| id == &session.id) => {
+                Status::Found(session) if ids.iter().any(|id| id == session.id) => {
                     self.status = Status::Idle;
                     Effects::none()
                 }

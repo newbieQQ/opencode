@@ -50,7 +50,7 @@ pub(super) fn reconcile_window_packages(
             .copied();
         match host.find_plugin_tier(&id) {
             None => {
-                host.adopt_package(snap.into_found());
+                host.adopt_package(snap.to_found());
                 changed = true;
             }
             Some((_, tier)) if tier != Tier::Package => {
@@ -86,7 +86,7 @@ pub(super) fn reconcile_window_packages(
                         if stop_stale_app_half {
                             host.stop_package_app_half(&id);
                         }
-                        host.adopt_package(snap.into_found());
+                        host.adopt_package(snap.to_found());
                         changed = true;
                     }
                 }

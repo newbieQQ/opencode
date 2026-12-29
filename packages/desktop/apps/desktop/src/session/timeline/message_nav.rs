@@ -176,6 +176,7 @@ impl App {
                 split::unpack_if(self, id);
             }
             (m.nav_navigate)(self, offset, tx);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             return;
         }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -205,6 +206,7 @@ impl App {
     pub fn close_jump_dialog(&mut self, restore_focus: bool) {
         if let Some(m) = split::ready_module(self) {
             (m.jump_close)(self, restore_focus);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             return;
         }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

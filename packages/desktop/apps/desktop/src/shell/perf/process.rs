@@ -256,7 +256,7 @@ enum MaintenanceReclaimEvent {
     CompactCancelled,
     #[cfg(target_os = "windows")]
     CompactFinished { finished_at: Instant },
-    Sample { after: rune_perf_monitor::MemorySample },
+    Sample { at: Instant },
     Reset,
 }
 
@@ -265,7 +265,7 @@ enum MaintenanceReclaimEvent {
 enum MaintenanceReclaimEffect {
     None,
     RequestSample,
-    Record { before: rune_perf_monitor::MemorySample, after: rune_perf_monitor::MemorySample, kind: MaintenanceReclaimKind },
+    Record { before: rune_perf_monitor::MemorySample, kind: MaintenanceReclaimKind },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -328,11 +328,9 @@ fn step_maintenance_reclaim(
         }
         #[cfg(target_os = "windows")]
         (_, Ev::CompactFinished { .. }) => Eff::None,
-        (St::AwaitingSample { before, kind, ready_at }, Ev::Sample { after })
-            if after.at > ready_at =>
-        {
+        (St::AwaitingSample { before, kind, ready_at }, Ev::Sample { at }) if at > ready_at => {
             *state = St::Idle;
-            Eff::Record { before, after, kind }
+            Eff::Record { before, kind }
         }
         (_, Ev::Sample { .. }) => Eff::None,
     }
@@ -528,12 +526,12 @@ pub(super) fn ingest_outside_lock() {
         ) {
             st.feed.record_rest_reclaim(rest_at, before_rss, after_rss);
         }
-        if let MaintenanceReclaimEffect::Record { before, after, kind } = step_maintenance_reclaim(
+        if let MaintenanceReclaimEffect::Record { before, kind } = step_maintenance_reclaim(
             &mut st.maintenance_reclaim,
-            MaintenanceReclaimEvent::Sample { after: pending },
+            MaintenanceReclaimEvent::Sample { at: pending.at },
         ) {
             let prev_count = st.last_maintenance_reclaim.map_or(0, |r| r.count);
-            if let Some(rec) = build_maintenance_reclaim(before, after, kind, prev_count) {
+            if let Some(rec) = build_maintenance_reclaim(before, pending, kind, prev_count) {
                 st.last_maintenance_reclaim = Some(rec);
             }
         }

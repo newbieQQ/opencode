@@ -1,5 +1,5 @@
 //! Where installed office engines live (`co.anomaly.opencode/office-engine/<version>/`),
-//! version compatibility (`OFFICE_ENGINE_REVISION`), and failure types.
+//! version compatibility and failure types.
 //! Mirrors `crates/browser-pane/src/installer.rs`.
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -15,11 +15,12 @@ use net_trust::sidecar::{
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use net_trust::sidecar::{debug_env_os as dev_override, is_reparse_or_symlink};
 
-/// The office engine revision this build speaks to. An engine's version is BetterOffice's semver
-/// (`0.5.1`) and this revision (`0.5.1.1` on disk, `0.5.1-1` in the release index). Bump it when
-/// the desktop requires a newer `apps/office-engine` protocol or behavior; desktop updates with the
-/// same revision reuse the already-installed engine without redownloading.
-pub const OFFICE_ENGINE_REVISION: u32 = 15;
+/// The source revision for builds of `apps/office-engine` in this tree.
+pub const OFFICE_ENGINE_REVISION: u32 = 16;
+
+/// MYOC uses the upstream engine feed. Our revision 16 only names a GPU callback type.
+/// Keep the published protocol pinned until a new upstream engine is verified separately.
+const PUBLISHED_REVISION: u32 = 15;
 
 pub const ENGINE_BUNDLE_NAME: &str = if cfg!(target_os = "macos") {
     "OpenCode Office Engine.app"
@@ -53,12 +54,15 @@ pub(crate) fn engine_dirs() -> Option<rune::dirs::AppDirs> {
     HOME.get().cloned().or_else(|| rune::dirs::AppDirs::new("co.anomaly.opencode"))
 }
 
+/// Local packages must never supersede published engines during cleanup.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn try_engines_root() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if super::source::local_build() { return Some(engine_dirs()?.state().join("office-engine-local")); }
     Some(engine_dirs()?.state().join("office-engine"))
 }
 
-/// An engine version: BetterOffice's three numbers plus `OFFICE_ENGINE_REVISION`.
+/// BetterOffice's three numbers and the engine revision, e.g. `0.5.1-15`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
     pub betteroffice: [u32; 3],
@@ -72,8 +76,14 @@ impl Version {
         parts.next().is_none().then_some(v)
     }
 
+    pub(super) fn expected_revision() -> u32 {
+        #[cfg(all(not(target_arch = "wasm32"), debug_assertions))]
+        if super::source::local_build() { return OFFICE_ENGINE_REVISION; }
+        PUBLISHED_REVISION
+    }
+
     pub fn accepted(self) -> bool {
-        self.revision == OFFICE_ENGINE_REVISION
+        self.revision == Self::expected_revision()
     }
 }
 
@@ -172,7 +182,7 @@ pub struct Installed {
 }
 
 /// Finds the office engine to start: debug `OPENCODE_OFFICE_ENGINE_BIN` override first, then
-/// the newest complete trusted version in `<state>/office-engine/` matching `OFFICE_ENGINE_REVISION`.
+/// the newest complete trusted version in the selected engine directory matching its revision.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn installed() -> Option<Installed> {
     if let Some(bin) = dev_override("OPENCODE_OFFICE_ENGINE_BIN").map(PathBuf::from).filter(|p| p.is_file()) {

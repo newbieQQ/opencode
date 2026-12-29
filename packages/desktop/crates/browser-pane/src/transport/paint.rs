@@ -82,10 +82,8 @@ pub(super) fn parse_cpu_frame_bytes(line: &[u8]) -> Option<WirePaintBytes<'_>> {
         (b64, false)
     } else if let Some(b64) = rest.strip_suffix(b"\",\"downscaled\":true}") {
         (b64, true)
-    } else if let Some(b64) = rest.strip_suffix(b"\",\"downscaled\":false}") {
-        (b64, false)
     } else {
-        return None;
+        (rest.strip_suffix(b"\",\"downscaled\":false}")?, false)
     };
     let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
     let raw_len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
@@ -124,13 +122,15 @@ pub(crate) fn paint_event(event: PaintEvent) {
     }
 }
 
+type DecodedPlane = (Vec<u8>, Option<Arc<dyn PlaneRecycler>>);
+
 /// `on_paint` sends one tightly packed, top-down BGRA plane with standard padded base64.
 fn decode_frame(
     width: u32,
     height: u32,
     encoded: &[u8],
     cpu_slots: Option<&SharedCpuSlots>,
-) -> Option<(Vec<u8>, Option<Arc<dyn PlaneRecycler>>)> {
+) -> Option<DecodedPlane> {
     let len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
     if len == 0 || base64::encoded_len(len, true)? != encoded.len() {
         return None;
@@ -161,7 +161,7 @@ pub(super) fn push_shared(surfaces: &Surfaces, tab_id: u64, frame_id: u64, width
     if let Some(surface) = surface && surface.allows_gpu_frame() {
         let frame = rune::native_surface::windows::SharedTexture::named(texture, width, height)
             .release_fence(release_fence, frame_id);
-        let _ = surface.push_gpu_frame(|ns| ns.push_shared(frame, frame_id));
+        surface.push_gpu_frame(|ns| ns.push_shared(frame, frame_id)).ok();
     }
 }
 

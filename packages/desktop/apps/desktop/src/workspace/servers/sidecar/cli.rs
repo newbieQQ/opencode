@@ -302,9 +302,10 @@ pub(super) fn spawn_clean_stages(
     }
     let Some(staged) = resolved.staged_binary.clone() else { return };
     let running_version = running_version.map(str::to_owned);
-    let _ = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("opencode-cli-clean".into())
-        .spawn(move || clean_stages(&staged, running_version.as_deref(), pid, adopted_existing));
+        .spawn(move || clean_stages(&staged, running_version.as_deref(), pid, adopted_existing))
+        .ok();
 }
 
 /// cleanStages (packages/desktop/src/main/service/cli-stages.ts:6-31): removes old staged
@@ -329,7 +330,7 @@ pub(super) fn clean_stages(staged_binary: &Path, running_version: Option<&str>, 
         }
         let target = entry.path();
         if target.is_dir() {
-            let _ = fs::remove_dir_all(&target);
+            fs::remove_dir_all(&target).ok();
         } else {
             super::staging::remove_stale_entry(root, &target, name_str);
         }
@@ -400,14 +401,17 @@ fn find_bundled_cli(isolated: bool) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let exe_dir = exe.parent()?;
     let name = if !packaged() && isolated { dev_executable_name() } else { executable_name() };
-    let mut candidates = Vec::new();
     #[cfg(target_os = "macos")]
-    if let Some(contents) = exe_dir.parent() {
-        candidates.push(contents.join("Resources").join(name));
+    if let Some(resource) = exe_dir.parent().map(|p| p.join("Resources").join(name))
+        && resource.is_file()
+    {
+        return Some(resource);
     }
-    candidates.push(exe_dir.join(name));
+    let bundled = exe_dir.join(name);
+    if bundled.is_file() { return Some(bundled); }
     #[cfg(target_os = "linux")]
     if let Some(prefix) = exe_dir.parent() {
+        let mut candidates = Vec::new();
         if let Some(stem) = exe.file_stem().and_then(|s| s.to_str()) {
             candidates.push(prefix.join("share").join(stem).join(name));
         }
@@ -417,8 +421,9 @@ fn find_bundled_cli(isolated: bool) -> Option<PathBuf> {
             candidates.push(prefix.join("share").join("opencode-dev").join(name));
         }
         candidates.push(prefix.join("share").join("opencode-rune").join(name));
+        return candidates.into_iter().find(|p| p.is_file());
     }
-    candidates.into_iter().find(|p| p.is_file())
+    None
 }
 
 fn read_bundled_version_file(bundled: &Path) -> Option<String> {
@@ -452,7 +457,7 @@ fn run_version(binary: &Path) -> Result<String, String> {
         .spawn(move || {
             let mut buf = Vec::new();
             if let Some(ref mut out) = stdout {
-                let _ = out.take(64 << 10).read_to_end(&mut buf);
+                out.take(64 << 10).read_to_end(&mut buf).ok();
             }
             tx.send(buf).ok();
         })
@@ -563,7 +568,7 @@ fn write_stage_cache(cli_root: &Path, entry: &StageCache) {
     }
     let temp = cli_root.join(format!("{STAGE_CACHE_FILE}.{}.tmp", std::process::id()));
     if fs::write(&temp, bytes).is_err() || fs::rename(&temp, cli_root.join(STAGE_CACHE_FILE)).is_err() {
-        let _ = fs::remove_file(&temp);
+        fs::remove_file(&temp).ok();
     }
 }
 

@@ -269,6 +269,7 @@ pub fn shared_failed(s: &mut App, e: &opencode_kit::wire_error::WireError, tx: &
 
 /// A server's key (`opencode_kit::servers::ServerKey`'s text: `"sidecar"`, an address, `wsl:…`).
 pub type ServerId = String;
+type ProbeStamp = (u64, u64, u64, u64, u64, u64);
 
 /// After a reconnect, the subagents read again: their step logs give way to the fresh page when
 /// it lands, and the next list of running sessions may name subagents that started meanwhile.
@@ -301,7 +302,7 @@ pub struct Links {
     /// Subagents whose pages were asked for again after a reconnect, by server.
     refreshing: HashMap<ServerId, HashSet<String>>,
     /// Cached `(health, healthy_probe, runtime, checkout, launch, links)` versions for `probed()`.
-    probe_stamp: Cell<Option<(u64, u64, u64, u64, u64, u64)>>,
+    probe_stamp: Cell<Option<ProbeStamp>>,
     retry_wakes: RefCell<RetryWakes>,
     /// Bit `0..=2`: armed `RETRY_WAKE_KEYS`; bit `3`: armed `RECONNECT_IDL_WAKE_KEY` (cleared only in `poll`).
     wake_mask: Cell<u8>,

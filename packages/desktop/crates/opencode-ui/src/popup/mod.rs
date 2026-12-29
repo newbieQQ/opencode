@@ -153,6 +153,9 @@ pub trait PopupHost: Sized {
 
 pub(super) type Pick<S> = Box<dyn FnOnce(&mut S, Option<&str>, &mut Tx)>;
 pub(super) type SearchRows<S> = Rc<dyn Fn(&S, &str) -> Menu>;
+type FieldLead<S> = Rc<dyn Fn(&S, &Pal) -> El>;
+type FieldAction<S> = Rc<dyn Fn(&mut S, &str, &mut Tx)>;
+type Highlight<S> = Rc<dyn Fn(&mut S, &str)>;
 
 /// A search field over a drawn menu's rows, which `rows` rebuilds from what's typed.
 pub(super) struct Search<S> {
@@ -171,9 +174,9 @@ impl<S> Clone for Search<S> {
 /// What an editing field draws before its text, what each edit does, and what choosing a radio
 /// row does (the menu stays open, as Kobalte's `Menu.RadioItem` leaves it).
 pub(super) struct Field<S> {
-    pub(super) lead: Rc<dyn Fn(&S, &Pal) -> El>,
-    pub(super) changed: Rc<dyn Fn(&mut S, &str, &mut Tx)>,
-    pub(super) radio: Rc<dyn Fn(&mut S, &str, &mut Tx)>,
+    pub(super) lead: FieldLead<S>,
+    pub(super) changed: FieldAction<S>,
+    pub(super) radio: FieldAction<S>,
 }
 
 impl<S> Clone for Field<S> {
@@ -196,7 +199,7 @@ pub(super) struct Shown<S> {
     /// Live search builder when opened with [`open_searchable`].
     pub(super) search: Option<Search<S>>,
     /// Optional callback run when a root-level item becomes highlighted by pointer or keys.
-    pub(super) highlight: Option<Rc<dyn Fn(&mut S, &str)>>,
+    pub(super) highlight: Option<Highlight<S>>,
     /// Rebuilds the rows and flips a `Item::keep_open` toggle, when opened with [`open_drawn_live`].
     pub(super) live: Option<Live<S>>,
     pub(super) pick: Pick<S>,
@@ -204,7 +207,7 @@ pub(super) struct Shown<S> {
 
 pub(super) struct Live<S> {
     pub(super) rows: Rc<dyn Fn(&S) -> Menu>,
-    pub(super) toggle: Rc<dyn Fn(&mut S, &str, &mut Tx)>,
+    pub(super) toggle: FieldAction<S>,
 }
 
 impl<S> Clone for Live<S> {
@@ -386,9 +389,13 @@ fn menu_bytes(menu: &Menu) -> usize {
                     .saturating_add(it.title.capacity())
                     .saturating_add(it.project.as_ref().map_or(0, String::capacity))
                     .saturating_add(it.shortcut.as_ref().map_or(0, String::capacity))
-                    .saturating_add(it.hint.as_ref().map_or(0, String::capacity))
-                    .saturating_add(it.note.as_ref().map_or(0, String::capacity))
                     .saturating_add(it.keycaps.capacity().saturating_mul(size_of::<String>()));
+                if let Some(a) = it.annotations.as_deref() {
+                    total = total
+                        .saturating_add(size_of::<menu::Annotations>())
+                        .saturating_add(a.hint.as_ref().map_or(0, String::capacity))
+                        .saturating_add(a.note.as_ref().map_or(0, String::capacity));
+                }
                 for k in &it.keycaps {
                     total = total.saturating_add(k.capacity());
                 }

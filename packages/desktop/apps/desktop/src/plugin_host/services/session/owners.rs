@@ -32,6 +32,7 @@ impl SessionOwners {
     }
 
     /// Approximate CPU-heap bytes retained by `by_session`.
+    #[cfg(feature = "perf-monitor")]
     pub fn estimated_bytes(&self) -> usize {
         let mut total = self.by_session.capacity().saturating_mul(
             std::mem::size_of::<String>() + std::mem::size_of::<BTreeMap<String, SessionOwner>>() + 1,
@@ -150,6 +151,7 @@ pub fn badge_of<'a>(app: &'a App, session_id: &str) -> Option<&'a str> {
 }
 
 /// Approximate retained bytes for memory breakdown.
+#[cfg(feature = "perf-monitor")]
 pub fn estimated_bytes(app: &App) -> usize {
     app.kernel
         .slots

@@ -62,7 +62,10 @@ pub(crate) trait ValueDigest {
 impl ValueDigest for Digest {
     fn of(value: &Value) -> Self {
         let mut writer = DigestWriter::new();
-        opencode_kit::json::to_writer_dyn(&mut writer, value).expect("a JSON value is serializable");
+        // Value has only JSON types and DigestWriter cannot fail. Never cache a partial digest.
+        if let Err(error) = opencode_kit::json::to_writer_dyn(&mut writer, value) {
+            unreachable!("serializing a JSON value into the digest failed: {error}");
+        }
         writer.digest()
     }
 }

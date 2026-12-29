@@ -132,7 +132,7 @@ pub(in crate::plugin_host::runtime) fn background(id: &str) -> bool {
 fn plugins(app: &App, mode: ReadMode) -> &PluginHost {
     match mode {
         ReadMode::Tracked => &app.plugins,
-        ReadMode::Untracked => &**Tracked::untracked(&app.plugins),
+        ReadMode::Untracked => Tracked::untracked(&app.plugins).as_ref(),
     }
 }
 

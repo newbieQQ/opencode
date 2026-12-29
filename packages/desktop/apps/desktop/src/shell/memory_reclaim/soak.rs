@@ -399,13 +399,13 @@ pub(super) fn prune_side_tables(s: &mut App, kept_ids: &HashSet<String>, kept_sc
         if s.kernel
             .slots
             .try_untracked(&crate::line_comments::LINE_COMMENTS)
-            .is_some_and(|lc| lc.has_prunable_sessions(&keep_lc))
+            .is_some_and(|lc| lc.has_prunable_sessions(keep_lc))
         {
             let _ = s
                 .kernel
                 .slots
                 .get_mut(&crate::line_comments::LINE_COMMENTS)
-                .retain_sessions(&keep_lc);
+                .retain_sessions(keep_lc);
         }
     }
     let now_ms = *s.now_ms;

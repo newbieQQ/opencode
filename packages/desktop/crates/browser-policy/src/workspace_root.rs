@@ -160,7 +160,8 @@ pub fn resolve_local_home(raw_home: &str) -> Option<String> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        static HOME_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(String, Option<String>)>>> =
+        type HomeEntry = (String, Option<String>);
+        static HOME_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<HomeEntry>>> =
             std::sync::OnceLock::new();
         let lock = HOME_CACHE.get_or_init(|| std::sync::Mutex::new(None));
         if let Ok(guard) = lock.lock()

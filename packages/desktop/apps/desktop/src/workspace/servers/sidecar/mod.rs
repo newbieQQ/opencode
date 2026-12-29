@@ -164,7 +164,7 @@ pub fn disable() {
     }
     let env = shell_env::cached_service_env(isolated);
     let Some(file) = registration_file(false, isolated, Some(&env)) else { return };
-    let _ = std::thread::Builder::new().name("opencode-sidecar-stop".into()).spawn(move || {
+    std::thread::Builder::new().name("opencode-sidecar-stop".into()).spawn(move || {
         let _guard = STOP_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !host::local_server_disabled() {
             return;
@@ -172,7 +172,7 @@ pub fn disable() {
         if let Err(err) = service::stop(&file, service::PtyMode::Clear, service::DEFAULT_TIMING) {
             eprintln!("opencode-rune: failed to stop local background service: {err}");
         }
-    });
+    }).ok();
 }
 
 /// Waits for (or starts) the local background service (BackgroundService.connection).
@@ -586,7 +586,7 @@ fn dispatch_with(m: &Manager, event: Event, meta: DispatchMeta) {
 }
 
 fn spawn_connect(attempt: Attempt, mode: ConnectMode, policy: VersionPolicy, cancel: Arc<AtomicBool>) {
-    let _ = std::thread::Builder::new().name("opencode-sidecar".into()).spawn(move || {
+    std::thread::Builder::new().name("opencode-sidecar".into()).spawn(move || {
         procwatch::alloc::tag_thread("desktop.server_sse");
         let Some(m) = MANAGER.get() else { return };
         // Wait for any in-flight `disable()` stop to finish before probing or spawning.
@@ -624,11 +624,11 @@ fn spawn_connect(attempt: Attempt, mode: ConnectMode, policy: VersionPolicy, can
                 }
             }
         }
-    });
+    }).ok();
 }
 
 fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
-    let _ = std::thread::Builder::new().name("opencode-sidecar-verify".into()).spawn(move || {
+    std::thread::Builder::new().name("opencode-sidecar-verify".into()).spawn(move || {
         procwatch::alloc::tag_thread("desktop.server_sse");
         let Some(m) = MANAGER.get() else { return };
         if cancel.load(Ordering::Acquire) || m.disposed.load(Ordering::Acquire) {
@@ -648,7 +648,7 @@ fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
                 }
             }
         }
-    });
+    }).ok();
 }
 
 /// Fast non-spawning initial probe (packages/desktop/src/main/service/sidecar-probe.ts,

@@ -127,13 +127,13 @@ impl<'de> Visitor<'de> for ProvidersVisitor {
     }
 }
 
-pub(super) fn parse_providers_str(raw: &str) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
+type Providers = (HashMap<String, String>, Box<[String]>, HashMap<String, String>);
+
+pub(super) fn parse_providers_str(raw: &str) -> Providers {
     decode_str(raw, ProvidersVisitor, || (HashMap::new(), Box::new([]), HashMap::new()))
 }
 
-pub(super) fn parse_providers_value(
-    providers: &Value,
-) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
+pub(super) fn parse_providers_value(providers: &Value) -> Providers {
     let Ok(raw) = serde_json::to_string(providers) else {
         return (HashMap::new(), Box::new([]), HashMap::new());
     };

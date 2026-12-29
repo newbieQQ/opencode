@@ -176,6 +176,7 @@ pub fn query_items(app: &App, query: &str) -> Vec<crate::mentions::Item> {
     out
 }
 
+#[cfg(feature = "perf-monitor")]
 pub fn estimated_bytes(app: &App) -> usize {
     let Some(cell) = app.kernel.slots.try_untracked(&PLUGIN_MENTIONS) else { return 0 };
     let cache = cell.borrow();

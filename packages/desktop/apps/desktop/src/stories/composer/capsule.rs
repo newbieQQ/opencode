@@ -75,8 +75,9 @@ fn open(s: &mut App, _: &mut Play<App>) {
 pub(crate) fn name_script(s: &mut App, session: &str, job: &str, code: &str) {
     use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
     let Some(t) = s.transcripts.get_mut(session) else { return };
+    let call_id = format!("call_{job}");
     let call = Part::tool(
-        format!("call_{job}"),
+        call_id.as_str(),
         "execute",
         ToolStatus::Completed,
         Vec::new(),
@@ -84,7 +85,7 @@ pub(crate) fn name_script(s: &mut App, session: &str, job: &str, code: &str) {
     );
     match t.messages.iter_mut().rev().find_map(|m| if let Message::Assistant(a) = m { Some(a) } else { None }) {
         Some(a) => {
-            a.parts.retain(|p| !matches!(p, Part::Tool(t) if &*t.id == format!("call_{job}")));
+            a.parts.retain(|p| !matches!(p, Part::Tool(t) if *t.id == call_id));
             a.parts.push(call);
         }
         None => t.messages.push(Message::Assistant(Assistant { id: "msg_story_script".into(), parts: vec![call].into(), ..Default::default() })),

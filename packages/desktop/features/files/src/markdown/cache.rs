@@ -273,11 +273,11 @@ impl DocRecall {
         }
         let next = (rect[1], rect[3]);
         self.view_yh.set(next);
-        let _ = LAST_LAYOUT.try_with(|cell| {
+        LAST_LAYOUT.try_with(|cell| {
             if let Ok(mut cache) = cell.try_borrow_mut() {
                 cache.record_view_yh(skey, next);
             }
-        });
+        }).ok();
     }
 
     /// Records non-spring drawn viewport width from `El::on_drawn_layout_tx` and returns `true`
@@ -293,11 +293,11 @@ impl DocRecall {
         }
         self.note_view_yh(skey, rect);
         self.settled_vw.set(rect[2]);
-        let _ = LAST_LAYOUT.try_with(|cell| {
+        LAST_LAYOUT.try_with(|cell| {
             if let Ok(mut cache) = cell.try_borrow_mut() {
                 cache.record_settled_vw(skey, rect[2]);
             }
-        });
+        }).ok();
         self.needs_read_width_refresh(frame)
     }
 
@@ -327,11 +327,11 @@ impl DocRecall {
         }
         let next = (rect[1], rect[3]);
         self.content_yh.set(next);
-        let _ = LAST_LAYOUT.try_with(|cell| {
+        LAST_LAYOUT.try_with(|cell| {
             if let Ok(mut cache) = cell.try_borrow_mut() {
                 cache.record_content(skey, next);
             }
-        });
+        }).ok();
     }
 
     /// Returns the settled viewport width and subscribes any enclosing `region_with` to

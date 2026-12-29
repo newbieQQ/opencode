@@ -42,7 +42,7 @@ const _: () = {
     assert!(EST_CACHE_SETS * EST_CACHE_WAYS == EST_CACHE_SLOTS);
     assert!(EST_CACHE_SETS > 1);
     assert!(EST_CACHE_SETS.is_power_of_two());
-    assert!(ESTIMATE_MAX_BYTES + 1 <= u16::MAX as usize);
+    assert!(ESTIMATE_MAX_BYTES < u16::MAX as usize);
 };
 
 /// Golden-ratio multiplicative set index for trusted monotonic `Assistant::part_gen` IDs so

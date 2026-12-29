@@ -479,7 +479,7 @@ impl Mentions {
                 for s in entry.found.drain(..) {
                     if keep_session(&s.id) { kept.push(s); } else { extra.push(s); }
                 }
-                extra.sort_by(|a, b| b.updated.cmp(&a.updated));
+                extra.sort_by_key(|a| std::cmp::Reverse(a.updated));
                 extra.truncate(closed_cap);
                 kept.extend(extra);
                 entry.found = kept;
@@ -518,7 +518,7 @@ pub(crate) fn cap_found(found: &mut Vec<SessionInfo>, max: usize, protect: &dyn 
         }
         let room = max.saturating_sub(protected.len());
         if historical.len() > room {
-            historical.sort_by(|a, b| b.updated.cmp(&a.updated));
+            historical.sort_by_key(|a| std::cmp::Reverse(a.updated));
             historical.truncate(room);
         }
         protected.extend(historical);

@@ -505,7 +505,7 @@ impl RuneMcpHub {
         let mut active_endpoints: HashSet<EndpointKey> = HashSet::new();
         let mut remote_endpoints: HashSet<EndpointKey> = HashSet::new();
         let mut windows: Vec<_> = inner.windows.iter().collect();
-        windows.sort_unstable_by(|(ka, _), (kb, _)| ka.cmp(kb));
+        windows.sort_unstable_by_key(|(ka, _)| *ka);
         for (_, win) in windows {
             let Some(srv) = &win.server else { continue };
             let ep = srv.endpoint_key();

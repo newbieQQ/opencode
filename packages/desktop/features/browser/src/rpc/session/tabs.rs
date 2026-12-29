@@ -61,8 +61,8 @@ impl SessionAttachment {
                 && rec.auto_stopped.is_none()
                 && app.browser().host.tab_open_in_engine(host_id)
             {
-                let _ = app.browser_mut().host.send_typed_cdp(host_id, "Profiler.stop", serde_json::json!({}), None);
-                let _ = app.browser_mut().host.send_typed_cdp(host_id, "Profiler.disable", serde_json::json!({}), None);
+                app.browser_mut().host.send_typed_cdp(host_id, "Profiler.stop", serde_json::json!({}), None).ok();
+                app.browser_mut().host.send_typed_cdp(host_id, "Profiler.disable", serde_json::json!({}), None).ok();
             }
             self.heap_chunks.remove(&host_id);
             if self.trace_recording.as_ref().is_some_and(|r| r.host_id == host_id)

@@ -379,7 +379,8 @@ fn open(s: &mut App, tx: &mut Play<App>, apply_variant_defaults: bool) {
     }
     session_view::timeline::take_reply_scans();
     let v = *s.fixture_run.variant;
-    let (def_tok, def_batch, build): (f64, f64, fn(f64, f64) -> Vec<Ev>) = match v {
+    type Script = fn(f64, f64) -> Vec<Ev>;
+    let (def_tok, def_batch, build): (f64, f64, Script) = match v {
         1 => (180.0, 32.0, |tok, batch| script(tok, batch, false, true)),
         2 => (18.0, 100.0, |tok, batch| script(tok, batch, false, false)),
         3 => (65.0, 100.0, |tok, batch| script(tok, batch, true, false)),

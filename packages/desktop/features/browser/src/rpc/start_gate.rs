@@ -32,7 +32,7 @@ impl StartWaiter {
 
 impl Drop for StartWaiter {
     fn drop(&mut self) {
-        let _ = self.release.send(());
+        self.release.send(()).ok();
     }
 }
 
@@ -52,11 +52,11 @@ pub fn release_start_waiters(app: &mut dyn BrowserRpcHost) {
 /// `Unavailable`/`Blocked`).
 pub fn hold_start_gate(app: &mut dyn BrowserRpcHost, session_id: &str, directory: &str, release: Sender<()>) {
     if !app.is_live() || !app.browser_rpc_enabled() || session_id.is_empty() {
-        let _ = release.send(());
+        release.send(()).ok();
         return;
     }
     let Some(server) = app.live_server_cloned() else {
-        let _ = release.send(());
+        release.send(()).ok();
         return;
     };
     let active_server = app.active_server().clone();
@@ -65,7 +65,7 @@ pub fn hold_start_gate(app: &mut dyn BrowserRpcHost, session_id: &str, directory
     let on_this_window = app.routed_session().is_some_and(|(rk, id)| *rk == active_server && id == session_id)
         || app.has_open_non_draft_tab(&active_server, session_id);
     if !on_this_window {
-        let _ = release.send(());
+        release.send(()).ok();
         return;
     }
     let dir = if !directory.is_empty() {
@@ -74,7 +74,7 @@ pub fn hold_start_gate(app: &mut dyn BrowserRpcHost, session_id: &str, directory
         session_directory(app, session_id, "")
     };
     if dir.is_empty() {
-        let _ = release.send(());
+        release.send(()).ok();
         return;
     }
 
@@ -138,7 +138,7 @@ pub fn hold_start_gate(app: &mut dyn BrowserRpcHost, session_id: &str, directory
             return;
         }
     }
-    let _ = release.send(());
+    release.send(()).ok();
 }
 
 pub(super) fn drain_start_waiters(app: &mut dyn BrowserRpcHost) {

@@ -207,7 +207,7 @@ impl rune::Compositor<App> for AppCompositor {
         {
             use std::sync::atomic::Ordering;
             if self.egg_yield.load(Ordering::Acquire) != EGG_YIELD_IDLE {
-                let prev = match self.egg_yield.fetch_update(
+                let prev = match self.egg_yield.try_update(
                     Ordering::AcqRel,
                     Ordering::Acquire,
                     |state| match state {

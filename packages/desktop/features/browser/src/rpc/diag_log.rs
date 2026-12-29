@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use browser_pane::PageDiagnostic;
 use opencode_kit::browser_rpc::{TunnelDiag, TunnelDiagSink, TunnelUpgradeFailureKind};
-use rune::time::{Instant, SystemTime, UNIX_EPOCH};
+use rune::time::Instant;
 use serde_json::{Value, json};
 
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
@@ -72,14 +72,11 @@ static DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Registers the host callback returning the diagnostics log directory.
 pub fn configure(logs: fn() -> Option<PathBuf>) {
-    let _ = LOGS_DIR.set(logs);
+    LOGS_DIR.set(logs).ok();
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    opencode_platform::wall_ms().max(0) as u64
 }
 
 fn sender() -> Option<&'static rune::task::Queue<LogItem>> {

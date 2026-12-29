@@ -179,11 +179,7 @@ fn any_inline_code_span(markdown: &str, mut visit: impl FnMut(&str) -> bool) -> 
             Event::Start(Tag::CodeBlock(_)) => code_block_depth += 1,
             Event::End(TagEnd::Link) => link_depth = link_depth.saturating_sub(1),
             Event::End(TagEnd::CodeBlock) => code_block_depth = code_block_depth.saturating_sub(1),
-            Event::Code(text) if link_depth == 0 && code_block_depth == 0 => {
-                if visit(&text) {
-                    return true;
-                }
-            }
+            Event::Code(text) if link_depth == 0 && code_block_depth == 0 && visit(&text) => return true,
             _ => {}
         }
     }

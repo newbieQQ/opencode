@@ -521,6 +521,8 @@ impl EmbedWake {
     }
 }
 
+type SurfaceEmbeds = FxHashMap<(Rc<str>, String), Vec<u64>>;
+
 /// Kernel slot holding every plugin-owned embed for one window (zero fields on `struct App`).
 #[derive(Default)]
 pub struct PluginEmbeds {
@@ -534,7 +536,7 @@ pub struct PluginEmbeds {
     pub message_listeners: RefCell<FxHashMap<(Rc<str>, u64), usize>>,
     /// Embed `tab_id`s rendered by each plugin surface (`"{plugin}:{surface}" -> tab_ids`),
     /// updated only when the render script executes (not on memo hits).
-    pub surface_embeds: RefCell<FxHashMap<(Rc<str>, String), Vec<u64>>>,
+    pub surface_embeds: RefCell<SurfaceEmbeds>,
     /// Embed tab that most recently received a click in this window (for IME without clobbering
     /// `BrowserHost::focused_tab`).
     pub focused_embed_tab: Option<u64>,

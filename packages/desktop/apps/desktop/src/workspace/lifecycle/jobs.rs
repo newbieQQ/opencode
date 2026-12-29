@@ -146,6 +146,8 @@ impl QueueTurn {
     }
 }
 
+type PickerEpoch = ((u64, u64), u64, u64);
+
 /// Server-scoped half of [`Jobs`] (`picker_reads` and off-thread `job` reply channel/overflow),
 /// parked directly on each server [`crate::servers::runtime::Half`] without allocating unused
 /// window-scoped channels.
@@ -166,7 +168,7 @@ pub(crate) struct ServerJobs {
     last_picker_stamp: Cell<Option<crate::connect::SyncActiveStamp>>,
     /// Certified `(current_mutation_epoch(), checkout.version(), picker_reads.rev())` matching
     /// `last_picker_stamp` so unchanged frames skip building the 10-field `SyncActiveStamp`.
-    last_picker_epoch: Cell<Option<((u64, u64), u64, u64)>>,
+    last_picker_epoch: Cell<Option<PickerEpoch>>,
 }
 
 impl ServerJobs {
