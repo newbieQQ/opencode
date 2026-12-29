@@ -70,6 +70,7 @@ test("exposes every standard HTTP API group", () => {
     "machine",
     "push",
     "space",
+    "worktree",
     "migration",
     "usage",
     "flag",
@@ -82,6 +83,7 @@ test("exposes every standard HTTP API group", () => {
     "import",
     "export",
     "skill",
+    "files",
     "wait",
     "takeBack",
     "contextUsage",
@@ -91,6 +93,7 @@ test("exposes every standard HTTP API group", () => {
     "log",
   ])
   expect(Object.keys(client.experimental.voice)).toEqual(["models", "session"])
+  expect(Object.keys(client.experimental.worktree)).toEqual(["graph", "recordMerge"])
   expect(Object.keys(client.experimental.usage)).toEqual(["limits"])
   expect(Object.keys(client.experimental.mcp)).toEqual(["add", "remove", "connect", "disconnect", "app", "client"])
   expect(Object.keys(client.experimental.integration.wellknown)).toEqual(["add"])
