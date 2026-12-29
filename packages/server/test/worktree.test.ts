@@ -44,6 +44,51 @@ live("list and refresh read saved inventory even when its checkout is missing, w
   }),
 )
 
+live(
+  "reports worktree relationships and places a child through the generated client",
+  () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir()))
+      const directory = path.join(tmp.path, "root")
+      yield* Effect.promise(() => initRepo(directory))
+      const server = yield* startServer(path.join(tmp.path, "config"))
+      const api = OpenCode.make({ baseUrl: server.base, headers: server.headers })
+      yield* Effect.promise(async () => {
+        const parent = await api.session.create({ location: { directory } })
+        const projectID = parent.projectID
+        const graph = await fetch(`${server.base}/api/experimental/worktree/graph?projectID=${projectID}`, {
+          headers: server.headers,
+        })
+        expect(graph.status).toBe(200)
+        expect(await graph.json()).toMatchObject([{ directory, merges: [] }])
+        const created = await api.worktree.create({ projectID, directory: tmp.path, name: "child" })
+        const child = await api.session.create({ parentID: parent.id, experimental: { worktree: created.directory } })
+        expect(child.location.directory).toBe(created.directory)
+        expect(await api.experimental.session.files({ sessionID: child.id })).toEqual([])
+        const merge = { projectID, source: created.directory, target: directory }
+        await api.experimental.worktree.recordMerge(merge)
+        await api.experimental.worktree.recordMerge(merge)
+        const entries = await api.experimental.worktree.graph({ projectID })
+        expect(entries.find((row) => row.directory === created.directory)).toMatchObject({
+          source: directory,
+          merges: [{ target: directory, created: expect.any(Number) }],
+        })
+        await $`git worktree remove ${created.directory}`.cwd(directory).quiet()
+        await $`git worktree add --detach ${created.directory} HEAD`.cwd(directory).quiet()
+        const placement = { parentID: parent.id, experimental: { worktree: created.directory } }
+        expect((await api.session.create({ ...placement, id: child.id })).id).toBe(child.id)
+        await expect(api.session.create(placement)).rejects.toMatchObject({ _tag: "InvalidRequestError" })
+        await api.worktree.refresh({ projectID })
+        expect((await api.session.create(placement)).location.directory).toBe(created.directory)
+        await api.worktree.remove({ projectID, directory: created.directory, force: false })
+        expect(await api.experimental.session.files({ sessionID: child.id })).toEqual([])
+        expect(await api.experimental.worktree.graph({ projectID })).toMatchObject([{ directory, merges: [] }])
+      })
+    }),
+  // Boot a real location and create and remove a Git checkout on Windows.
+  30_000,
+)
+
 live("refresh discovers both clones while list alone never discovers external worktrees", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-worktree-clones-")))

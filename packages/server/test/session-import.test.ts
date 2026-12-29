@@ -1,6 +1,8 @@
+import path from "node:path"
 import { expect } from "bun:test"
 import { Session } from "@opencode/schema/session"
 import { Effect, Schema } from "effect"
+import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
 
@@ -48,6 +50,41 @@ it.live("preserves imported parentID through HTTP import, read, and parent filte
       read: read.data.parentID,
       children: children.data.map((child) => child.id),
     }).toEqual({ imported: parent.data.id, read: parent.data.id, children: [id] })
+  }).pipe(Effect.scoped),
+)
+
+it.live("keeps only file evidence with a known location when imported moves omit previous", () =>
+  Effect.gen(function* () {
+    const request = yield* setup
+    const location = { directory: (yield* tmpdirScoped()).path }
+    const template = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", { location }))
+    const id = Session.ID.create()
+    const directory = template.data.location.directory
+    const other = path.join(directory, "other")
+    const step = (created: number) => ({
+      id: `msg_step${created}`,
+      type: "assistant",
+      agent: "build",
+      model: { providerID: "test", id: "test" },
+      time: { created, completed: created },
+      content: [],
+      snapshot: { files: [`file${created}.ts`] },
+    })
+    yield* request("/api/experimental/session/import", {
+      location,
+      info: { ...template.data, id },
+      messages: [
+        step(1),
+        { id: "msg_out", type: "location-switched", location: { directory: other }, time: { created: 2 } },
+        step(3),
+        { id: "msg_back", type: "location-switched", location: { directory }, time: { created: 4 } },
+        step(5),
+      ],
+    })
+    const files = yield* request(`/api/experimental/session/${id}/files`)
+    expect(files).toHaveLength(2)
+    expect(files).toContainEqual({ directory: other, file: "file3.ts", evidence: "snapshot" })
+    expect(files).toContainEqual({ directory, file: "file5.ts", evidence: "snapshot" })
   }).pipe(Effect.scoped),
 )
 

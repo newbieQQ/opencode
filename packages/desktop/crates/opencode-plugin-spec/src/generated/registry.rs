@@ -4,9 +4,9 @@
 use crate::{Half, string_enum};
 
 /// The contract version this crate describes.
-pub const CONTRACT: &str = "1.24";
+pub const CONTRACT: &str = "1.25";
 pub const CONTRACT_MAJOR: u16 = 1;
-pub const CONTRACT_MINOR: u16 = 24;
+pub const CONTRACT_MINOR: u16 = 25;
 
 string_enum! {
     /// A contribution kind, by its contract name.

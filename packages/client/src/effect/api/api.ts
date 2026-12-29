@@ -163,6 +163,7 @@ export type SessionCreateInput = {
   readonly agent?: Agent.ID | undefined
   readonly model?: Model.Ref | undefined
   readonly location?: Location.PublicRef | undefined
+  readonly experimental?: { readonly worktree?: AbsolutePath | undefined } | undefined
   readonly metadata?: Session.Metadata | undefined
   readonly permissions?: Permission.Ruleset | undefined
 }
@@ -591,6 +592,12 @@ export type ExperimentalSessionSkillOutput = void
 export type ExperimentalSessionSkillOperation<E = never> = (
   input: ExperimentalSessionSkillInput,
 ) => Effect.Effect<ExperimentalSessionSkillOutput, E>
+
+export type ExperimentalSessionFilesInput = { readonly sessionID: Session.ID }
+export type ExperimentalSessionFilesOutput = Session.Files
+export type ExperimentalSessionFilesOperation<E = never> = (
+  input: ExperimentalSessionFilesInput,
+) => Effect.Effect<ExperimentalSessionFilesOutput, E>
 
 export type ExperimentalSessionWaitInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionWaitOutput = void
@@ -1519,6 +1526,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly import: ExperimentalSessionImportOperation<E>
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
+  readonly files: ExperimentalSessionFilesOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly takeBack: ExperimentalSessionTakeBackOperation<E>
   readonly contextUsage: ExperimentalSessionContextUsageOperation<E>
@@ -3179,6 +3187,27 @@ export interface WorktreeApi<E = never> {
   readonly refresh: WorktreeRefreshOperation<E>
 }
 
+export type ExperimentalWorktreeGraphInput = { readonly projectID: Project.ID }
+export type ExperimentalWorktreeGraphOutput = Worktree.Graph
+export type ExperimentalWorktreeGraphOperation<E = never> = (
+  input: ExperimentalWorktreeGraphInput,
+) => Effect.Effect<ExperimentalWorktreeGraphOutput, E>
+
+export type ExperimentalWorktreeRecordMergeInput = {
+  readonly projectID: Project.ID
+  readonly source: AbsolutePath
+  readonly target: AbsolutePath
+}
+export type ExperimentalWorktreeRecordMergeOutput = void
+export type ExperimentalWorktreeRecordMergeOperation<E = never> = (
+  input: ExperimentalWorktreeRecordMergeInput,
+) => Effect.Effect<ExperimentalWorktreeRecordMergeOutput, E>
+
+export interface ExperimentalWorktreeApi<E = never> {
+  readonly graph: ExperimentalWorktreeGraphOperation<E>
+  readonly recordMerge: ExperimentalWorktreeRecordMergeOperation<E>
+}
+
 export type VcsInitInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly provider?: string | undefined
@@ -3600,6 +3629,7 @@ export interface AppApi<E = never> {
     readonly integration: ExperimentalIntegrationApi<E>
     readonly mcp: ExperimentalMcpApi<E>
     readonly file: ExperimentalFileApi<E>
+    readonly worktree: ExperimentalWorktreeApi<E>
     readonly migration: ExperimentalMigrationApi<E>
     readonly usage: ExperimentalUsageApi<E>
     readonly flag: ExperimentalFlagApi<E>

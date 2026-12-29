@@ -120,6 +120,20 @@ export const SessionMessageTable = sqliteTable(
   ],
 )
 
+// Reverts and forks can omit a move while retaining the steps before it.
+export const SessionFileBoundaryTable = sqliteTable(
+  "session_file_boundary",
+  {
+    session_id: text()
+      .$type<SessionSchema.ID>()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    seq: integer().notNull(),
+    previous: text(),
+  },
+  (table) => [primaryKey({ columns: [table.session_id, table.seq] })],
+)
+
 export const SessionPartTable = sqliteTable(
   "session_part",
   {

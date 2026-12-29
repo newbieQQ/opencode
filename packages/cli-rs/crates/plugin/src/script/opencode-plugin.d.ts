@@ -3532,6 +3532,12 @@ declare module "opencode:plugin" {
     sessionID: SessionID
   }>
 
+  export type SessionFiles = Array<{
+    directory: AbsolutePath
+    file: RelativePath
+    evidence: "tool" | "snapshot"
+  }>
+
   export type SessionForkBoundary = {
     type: "before"
     messageID: SessionMessageID
@@ -4625,6 +4631,19 @@ declare module "opencode:plugin" {
     strategy?: string
   }
 
+  export type WorktreeGraph = WorktreeGraphEntry[]
+
+  export type WorktreeGraphEntry = {
+    directory: AbsolutePath
+    strategy?: string
+    created: number | "Infinity" | "-Infinity" | "NaN"
+    source?: AbsolutePath
+    merges: Array<{
+      target: AbsolutePath
+      created: number | "Infinity" | "-Infinity" | "NaN"
+    }>
+  }
+
   export type WorktreeInfo = {
     directory: AbsolutePath
   }
@@ -5434,6 +5453,9 @@ declare module "opencode:plugin" {
           sessionID: string
           sanitize?: boolean
         }) => Promise<SessionTransferData>
+        files: (input: {
+          sessionID: string
+        }) => Promise<SessionFiles>
         import: (input: {
           info: SessionInfo
           messages: unknown[]
@@ -5540,6 +5562,16 @@ declare module "opencode:plugin" {
         }) => Promise<{
           transport: VoiceTransport
         }>
+      }
+      worktree: {
+        graph: (input: {
+          projectID: string
+        }) => Promise<WorktreeGraph>
+        recordMerge: (input: {
+          projectID: ProjectID
+          source: AbsolutePath
+          target: AbsolutePath
+        }) => Promise<void>
       }
     }
     file: {
@@ -5912,6 +5944,9 @@ declare module "opencode:plugin" {
         agent?: AgentID | null
         model?: ModelRef | null
         location?: LocationPublicRef | null
+        experimental?: {
+          worktree?: AbsolutePath
+        }
         metadata?: SessionMetadata | null
         permissions?: PermissionRuleset | null
       }) => Promise<SessionInfo>

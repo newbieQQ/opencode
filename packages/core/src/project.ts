@@ -22,6 +22,7 @@ import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
 import { KV } from "./kv.js"
 import { ProjectIcon } from "./project/icon.js"
 import { SessionTable } from "./session/sql.js"
+import { WorktreeDirectory } from "./worktree/directory.js"
 import { WorktreeTable } from "./worktree/sql.js"
 
 export const ID = ProjectSchema.ID
@@ -440,6 +441,7 @@ const layer = Layer.effect(
               ...(legacyRow && dirRow && dirID !== item.projectID ? [dirID] : []),
             ]),
           ]
+          const identity = yield* WorktreeDirectory.identity(fs, item.directory)
           yield* bus.publish(
             Worktree.Event.Resolved,
             {
@@ -452,7 +454,7 @@ const layer = Layer.effect(
               commit: () =>
                 db
                   .insert(WorktreeTable)
-                  .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy })
+                  .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy, identity })
                   .onConflictDoNothing()
                   .run()
                   .pipe(Effect.orDie, Effect.asVoid),

@@ -79,6 +79,8 @@ import m76 from "./migration/20261210063519_automation_timeout.js"
 import m77 from "./migration/20261211112203_session_asset.js"
 import m78 from "./migration/20261218030000_session_doorbell.js"
 import m79 from "./migration/20261220221803_clear_env_secret.js"
+import m80 from "./migration/20261229040732_worktree_relations.js"
+import m81 from "./migration/20261229095934_worktree_identity_and_file_boundaries.js"
 
 export const migrations = [
   m00,
@@ -161,4 +163,6 @@ export const migrations = [
   m77,
   m78,
   m79,
+  m80,
+  m81,
 ] satisfies DatabaseMigration.Migration[]

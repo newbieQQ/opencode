@@ -69,6 +69,11 @@ export function host(overrides: Overrides = {}): Plugin.Context {
     },
     event: { subscribe: events(overrides.event?.subscribe ?? (() => Stream.empty)) },
     experimental: overrides.experimental ?? {
+      worktree: {
+        graph: () => Effect.die("unused experimental.worktree.graph"),
+        recordMerge: () => Effect.die("unused experimental.worktree.recordMerge"),
+      },
+      session: { files: () => Effect.die("unused experimental.session.files") },
       terminal: {
         read: () => Effect.die("unused experimental.terminal.read"),
       },

@@ -24,6 +24,15 @@ export type Metadata = SessionMetadata
 
 export const Event = SessionEvent
 
+export const Files = Schema.Array(
+  Schema.Struct({
+    directory: AbsolutePath,
+    file: RelativePath,
+    evidence: Schema.Literals(["tool", "snapshot"]),
+  }),
+).annotate({ identifier: "Session.Files" })
+export type Files = typeof Files.Type
+
 export { Revert }
 export const ForkBoundary = SessionFork.Boundary
 export type ForkBoundary = SessionFork.Boundary

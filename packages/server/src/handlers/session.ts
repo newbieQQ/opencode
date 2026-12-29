@@ -156,6 +156,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 model: ctx.payload.model,
                 metadata: ctx.payload.metadata,
                 permissions: ctx.payload.permissions,
+                worktree: ctx.payload.experimental?.worktree,
                 ...(ctx.payload.parentID === undefined
                   ? { location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) } }
                   : { parentID: ctx.payload.parentID }),
@@ -163,7 +164,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               .pipe(
                 Effect.catchTag("Session.NotFoundError", missingSession),
                 Effect.catchTag(
-                  "Session.FolderNotFoundError",
+                  ["Session.FolderNotFoundError", "Session.InvalidWorktreeError"],
                   (error) => new InvalidRequestError({ message: error.message }),
                 ),
               ),
@@ -617,6 +618,9 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               ),
           }
         }),
+      )
+      .handle("session.files", (ctx) =>
+        session.files(ctx.params).pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
       )
       .handle(
         "session.diff",

@@ -99,6 +99,8 @@ import type {
   ExperimentalSessionExportOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
+  ExperimentalSessionFilesInput,
+  ExperimentalSessionFilesOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
   ExperimentalSessionTakeBackInput,
@@ -367,6 +369,10 @@ import type {
   WorktreeRemoveOutput,
   WorktreeRefreshInput,
   WorktreeRefreshOutput,
+  ExperimentalWorktreeGraphInput,
+  ExperimentalWorktreeGraphOutput,
+  ExperimentalWorktreeRecordMergeInput,
+  ExperimentalWorktreeRecordMergeOutput,
   VcsInitInput,
   VcsInitOutput,
   VcsGetInput,
@@ -534,6 +540,7 @@ const EndpointSessionCreate = (raw: RawClient["server.session"]) => (input?: Ses
         agent: input?.["agent"],
         model: input?.["model"],
         location: input?.["location"],
+        experimental: input?.["experimental"],
         metadata: input?.["metadata"],
         permissions: input?.["permissions"],
       },
@@ -919,6 +926,11 @@ const EndpointExperimentalSessionSkill = (raw: RawClient["server.session"]) => (
     }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointExperimentalSessionFiles = (raw: RawClient["server.session"]) => (input: ExperimentalSessionFilesInput) =>
+  preserveEffect<ExperimentalSessionFilesOutput>()(
+    raw["session.files"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointExperimentalSessionWait = (raw: RawClient["server.session"]) => (input: ExperimentalSessionWaitInput) =>
   preserveEffect<ExperimentalSessionWaitOutput>()(
     raw["session.wait"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
@@ -1018,6 +1030,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   import: EndpointExperimentalSessionImport(raw),
   export: EndpointExperimentalSessionExport(raw),
   skill: EndpointExperimentalSessionSkill(raw),
+  files: EndpointExperimentalSessionFiles(raw),
   wait: EndpointExperimentalSessionWait(raw),
   takeBack: EndpointExperimentalSessionTakeBack(raw),
   contextUsage: EndpointExperimentalSessionContextUsage(raw),
@@ -2384,6 +2397,25 @@ const adaptGroupWorktree = (raw: RawClient["server.worktree"]) => ({
   refresh: EndpointWorktreeRefresh(raw),
 })
 
+const EndpointExperimentalWorktreeGraph =
+  (raw: RawClient["server.worktree"]) => (input: ExperimentalWorktreeGraphInput) =>
+    preserveEffect<ExperimentalWorktreeGraphOutput>()(
+      raw["worktree.graph"]({ query: { projectID: input["projectID"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalWorktreeRecordMerge =
+  (raw: RawClient["server.worktree"]) => (input: ExperimentalWorktreeRecordMergeInput) =>
+    preserveEffect<ExperimentalWorktreeRecordMergeOutput>()(
+      raw["worktree.recordMerge"]({
+        payload: { projectID: input["projectID"], source: input["source"], target: input["target"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const adaptGroupExperimentalWorktree = (raw: RawClient["server.worktree"]) => ({
+  graph: EndpointExperimentalWorktreeGraph(raw),
+  recordMerge: EndpointExperimentalWorktreeRecordMerge(raw),
+})
+
 const EndpointVcsInit = (raw: RawClient["server.vcs"]) => (input?: VcsInitInput) =>
   preserveEffect<VcsInitOutput>()(
     raw["vcs.init"]({ query: { location: input?.["location"], provider: input?.["provider"] } }).pipe(
@@ -2535,6 +2567,7 @@ const adaptClient = (raw: RawClient) => {
       integration: adaptGroupExperimentalIntegration(raw["server.integration"]),
       mcp: adaptGroupExperimentalMcp(raw["server.mcp"]),
       file: adaptGroupExperimentalFile(raw["server.fs"]),
+      worktree: adaptGroupExperimentalWorktree(raw["server.worktree"]),
       migration: adaptGroupExperimentalMigration(raw["server.migration"]),
       usage: adaptGroupExperimentalUsage(raw["server.usage"]),
       flag: adaptGroupExperimentalFlag(raw["server.flag"]),

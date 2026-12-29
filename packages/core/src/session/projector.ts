@@ -12,6 +12,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Model } from "@opencode/schema/model"
 import { SessionCwdStore } from "./cwd-store.js"
 import { SessionEvent } from "./event.js"
+import { SessionFiles } from "./files.js"
 import { SessionMessage } from "./message.js"
 import { SessionMessageUpdater } from "./message-updater.js"
 import { SessionInbox } from "./inbox.js"
@@ -337,7 +338,10 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
 
     cursor = rows.at(-1)!.seq
   }
-  if (copiedSeq !== undefined) yield* Bus.reserveSequence(db, event.data.sessionID, copiedSeq)
+  if (copiedSeq !== undefined) {
+    yield* SessionFiles.retain(db, event.data.parentID, event.data.sessionID, copiedSeq)
+    yield* Bus.reserveSequence(db, event.data.sessionID, copiedSeq)
+  }
   yield* repl.fork(db, event.data.parentID, event.data.sessionID, copiedSeq)
   if (event.data.instructions) {
     // The parent's state through the copied history keeps the fork's prompt identical to the parent's, so it reuses the
@@ -1228,6 +1232,7 @@ function projectSession(
           .get()
           .pipe(Effect.orDie)
         if (!boundary) return yield* Effect.die(new Error(`Revert boundary message not found: ${event.data.to}`))
+        yield* SessionFiles.retain(db, event.data.sessionID, event.data.sessionID, boundary.seq - 1)
         yield* db
           .delete(SessionMessageTable)
           .where(

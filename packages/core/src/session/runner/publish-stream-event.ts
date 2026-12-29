@@ -9,6 +9,7 @@ import type { TokenUsage } from "@opencode/schema/token-usage"
 import { Effect, Fiber, Iterable } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { Bus } from "../../bus.js"
+import { Environment } from "../../environment/index.js"
 import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
@@ -625,12 +626,20 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     LiveToolMetadata.clear(assistantMessageID, id)
     const content = result.content
     if (!isReadonlyArrayNonEmpty(content)) return yield* Effect.die(new Error(`Tool execution has no content: ${id}`))
+    // A custom cwd can change between steps. Preserve the base of relative file resources at execution time.
+    const cwd =
+      result.metadata?.files && (name === "write" || name === "edit" || name === "patch" || name === "execute")
+        ? yield* Environment.CurrentWorkingDirectory
+        : undefined
+    const metadata = cwd
+      ? { ...result.metadata, fileCwd: cwd.environment.id === Environment.localID ? cwd.absolute : null }
+      : result.metadata
     yield* bus.publish(SessionEvent.Tool.Success, {
       sessionID: input.sessionID,
       assistantMessageID,
       id,
       content,
-      ...(result.metadata === undefined ? {} : { metadata: result.metadata }),
+      ...(metadata === undefined ? {} : { metadata }),
       executed: tool.providerExecuted,
     })
   })

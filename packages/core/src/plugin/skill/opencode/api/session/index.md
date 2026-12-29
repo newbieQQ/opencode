@@ -19,15 +19,16 @@ Returns: `SessionsResponse`
 
 ## POST /api/session
 
-Create a session at the requested location. A parentID creates a linked child session at its parent's location.
+Create a session at the requested location. A linked child inherits its parent's location unless experimental.worktree is set.
 
 Body:
 - `id?: string` If a session with this ID already exists, it is returned unchanged, so retries are safe.
-- `parentID?: string` Creates a child session at the parent's location. Each time the child finishes running, it sends its last reply to the parent as a `<background-result kind="subagent">` message and wakes the parent, unless the parent has a staged revert.
+- `parentID?: string` Creates a linked child session. Each time the child finishes running, it sends its last reply to the parent as a `<background-result kind="subagent">` message and wakes the parent, unless the parent has a staged revert.
 - `title?: string`
 - `agent?: string`
 - `model?: Model.Ref`
 - `location?: Location.PublicRef` Defaults to the server's working directory. Ignored when parentID is set.
+- `experimental?: { worktree?: string }`
 - `metadata?: Record<string, unknown>` Opaque to OpenCode. Child sessions inherit the parent's metadata unless you pass your own.
 - `permissions?: Permission.Ruleset` Applied on top of the agent's rules. Child sessions inherit the parent's rules unless you pass your own.
 

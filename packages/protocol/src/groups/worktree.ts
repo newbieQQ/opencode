@@ -34,6 +34,34 @@ export const WorktreeGroup = HttpApiGroup.make("server.worktree")
     ),
   )
   .add(
+    HttpApiEndpoint.get("worktree.graph", "/api/experimental/worktree/graph", {
+      query: Schema.Struct({ projectID: Project.ID }),
+      success: Worktree.Graph,
+      error: ProjectNotFoundError,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.worktree.graph",
+        summary: "Read worktree relationships",
+        description:
+          "Read the registered directories, known creation sources and all reported merge targets. Experimental: may change without compatibility guarantees.",
+      }),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("worktree.recordMerge", "/api/experimental/worktree/record-merge", {
+      payload: Worktree.RecordMergeInput,
+      success: HttpApiSchema.NoContent,
+      error: [WorktreeError, ProjectNotFoundError],
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.worktree.recordMerge",
+        summary: "Record a completed merge",
+        description:
+          "Record the first report for this pair of checkouts without running Git. Experimental: may change without compatibility guarantees.",
+      }),
+    ),
+  )
+  .add(
     HttpApiEndpoint.post("worktree.create", root, {
       payload: Worktree.CreateInput,
       success: Worktree.Info,

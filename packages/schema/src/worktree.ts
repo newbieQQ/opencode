@@ -52,6 +52,24 @@ export class OperationError extends Schema.TaggedError<OperationError>()("Worktr
 export const List = Schema.Array(Directory).annotate({ identifier: "Worktree.List" })
 export type List = typeof List.Type
 
+export const RecordMergeInput = Schema.Struct({
+  projectID: Project.ID,
+  source: AbsolutePath,
+  target: AbsolutePath,
+}).annotate({ identifier: "Worktree.RecordMergeInput" })
+export interface RecordMergeInput extends Schema.Schema.Type<typeof RecordMergeInput> {}
+
+export const GraphEntry = Schema.Struct({
+  ...Directory.fields,
+  created: Schema.Number,
+  source: optional(AbsolutePath),
+  merges: Schema.Array(Schema.Struct({ target: AbsolutePath, created: Schema.Number })),
+}).annotate({ identifier: "Worktree.GraphEntry" })
+export interface GraphEntry extends Schema.Schema.Type<typeof GraphEntry> {}
+
+export const Graph = Schema.Array(GraphEntry).annotate({ identifier: "Worktree.Graph" })
+export type Graph = typeof Graph.Type
+
 const Updated = ephemeral({
   type: "worktree.updated",
   schema: { projectID: Project.ID },

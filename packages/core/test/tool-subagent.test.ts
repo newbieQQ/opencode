@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { $ } from "bun"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Schema, Scope, Stream } from "effect"
 import { AIError, StreamEvent } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
@@ -17,7 +18,9 @@ import { Config } from "@opencode/core/config"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
-import { AbsolutePath } from "@opencode/core/schema"
+import { AbsolutePath, RelativePath } from "@opencode/core/schema"
+import { Environment } from "@opencode/core/environment/index"
+import { Snapshot } from "@opencode/core/snapshot"
 import { Agent } from "@opencode/core/agent"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { Job } from "@opencode/core/job"
@@ -31,6 +34,7 @@ import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { createStreamEventPublisher } from "@opencode/core/session/runner/publish-stream-event"
 import { SessionStore } from "@opencode/core/session/store"
 import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { Plugin } from "@opencode/core/plugin"
@@ -40,6 +44,7 @@ import { Permission } from "@opencode/core/permission"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { Tool } from "@opencode/core/tool"
 import { tmpdirScoped } from "./fixture/tmpdir"
+import { initRepo } from "./fixture/git"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
@@ -146,6 +151,7 @@ const nodes = LayerNode.group([
   Bus.node,
   Job.node,
   Session.node,
+  SessionInbox.node,
   SessionExecution.node,
   LocationServiceMap.node,
   SessionStore.node,
@@ -555,6 +561,168 @@ describe("SubagentTool", () => {
         }),
       ),
     ),
+  )
+
+  it.live("binds a new subagent before admission without inheriting cwd or redirecting a continuation", () =>
+    Effect.gen(function* () {
+      const root = AbsolutePath.make((yield* tmpdirScoped()).path)
+      const other = AbsolutePath.make((yield* tmpdirScoped()).path)
+      const target = AbsolutePath.make(path.join(other, "linked"))
+      yield* Effect.promise(() => initRepo(root))
+      yield* Effect.promise(() => $`git worktree add --detach ${target}`.cwd(root).quiet())
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: root }),
+        model: parentModel,
+        cwd: { absolute: other, environment: { id: Environment.localID } },
+      })
+      yield* sessions.create({ location: Location.Ref.make({ directory: target }) })
+      yield* withSubagent(parent.location)
+      const locations = yield* LocationServiceMap.Service
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const dispatch = (worktree: AbsolutePath, sessionID?: Session.ID) =>
+        executeTool(registry, {
+          sessionID: parent.id,
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: sessionID ? "followup" : "new",
+            name: SubagentTool.name,
+            input: {
+              agent: "reviewer",
+              description: "review",
+              prompt: "inspect",
+              worktree,
+              ...(sessionID && { sessionID }),
+            },
+          },
+        })
+      const result = yield* dispatch(target)
+      expect(result).toMatchObject({ status: "completed" })
+      const child = yield* sessions.get(outputSessionID(result.metadata))
+      expect(child.location.directory).toBe(target)
+      expect(child.parentID).toBe(parent.id)
+      expect(yield* sessions.cwd(child.id)).toBeUndefined()
+      expect((yield* sessions.inbox(child.id)).length).toBe(1)
+      expect((yield* dispatch(root, child.id)).status).toBe("error")
+      expect((yield* sessions.inbox(child.id)).length).toBe(1)
+      const retry = yield* sessions.create({ id: child.id, parentID: parent.id, worktree: other })
+      expect(retry.location.directory).toBe(target)
+      const inherited = yield* sessions.create({ parentID: parent.id })
+      expect((yield* sessions.cwd(inherited.id))?.absolute).toBe(other)
+      yield* sessions.create({ location: Location.Ref.make({ directory: other }) })
+      expect(yield* sessions.create({ parentID: parent.id, worktree: other }).pipe(Effect.flip)).toBeInstanceOf(
+        Session.InvalidWorktreeError,
+      )
+    }),
+  )
+
+  it.live("keeps tool and snapshot evidence for same-named files separate across moves", () =>
+    Effect.gen(function* () {
+      const first = AbsolutePath.make((yield* tmpdirScoped()).path)
+      const second = AbsolutePath.make((yield* tmpdirScoped()).path)
+      const sessions = yield* Session.Service
+      const sessionID = (yield* sessions.create({ location: Location.Ref.make({ directory: first }) })).id
+      expect(yield* sessions.files({ sessionID })).toEqual([])
+      const bus = yield* Bus.Service
+      const step = (write: boolean) =>
+        Effect.gen(function* () {
+          const assistantMessageID = SessionMessage.ID.create()
+          const ref = { sessionID, assistantMessageID }
+          yield* bus.publish(SessionEvent.Step.Started, {
+            ...ref,
+            agent: Agent.ID.make("reviewer"),
+            model: childModel,
+            started: 0,
+          })
+          if (write) {
+            const tool = { ...ref, id: "edit" }
+            yield* bus.publish(SessionEvent.Tool.Input.Started, { ...tool, name: "edit" })
+            yield* bus.publish(SessionEvent.Tool.Called, { ...tool, input: {}, executed: false })
+            yield* bus.publish(SessionEvent.Tool.Success, {
+              ...tool,
+              content: [{ type: "text", text: "done" }],
+              executed: false,
+              metadata: {
+                files: [
+                  { file: "src/a.ts", patch: "private" },
+                  { file: "../outside" },
+                  { file: path.join(second, "external") },
+                ],
+              },
+            })
+          }
+          yield* bus.publish(SessionEvent.Step.Ended, {
+            ...ref,
+            finish: "stop",
+            tokens,
+            cost: Money.USD.zero,
+            snapshot: Snapshot.ID.make("snap_done"),
+            files: [RelativePath.make("src/a.ts")],
+          })
+        })
+      yield* step(true)
+      const database = yield* Database.Service
+      const boundary = yield* sessions.prompt({ sessionID, text: "before moving", resume: false })
+      yield* SessionInbox.promote(database.db, bus, sessionID, "steer")
+      yield* sessions.move({ sessionID, directory: second })
+      yield* step(false)
+      const files = yield* sessions.files({ sessionID })
+      expect(files).toHaveLength(2)
+      expect(files).toContainEqual({ directory: first, file: RelativePath.make("src/a.ts"), evidence: "tool" })
+      expect(files).toContainEqual({ directory: second, file: RelativePath.make("src/a.ts"), evidence: "snapshot" })
+      const fork = yield* sessions.fork({ sessionID, before: boundary.id })
+      yield* sessions.revert.stage({ sessionID, messageID: boundary.id, files: false })
+      yield* sessions.revert.commit(sessionID)
+      const retained = { directory: first, file: RelativePath.make("src/a.ts"), evidence: "tool" } as const
+      expect(yield* sessions.files({ sessionID })).toEqual([retained])
+      expect(yield* sessions.files({ sessionID: fork.id })).toEqual([retained])
+      yield* step(false)
+      expect(yield* sessions.files({ sessionID })).toEqual(files)
+    }),
+  )
+
+  it.live("resolves tool resources against the cwd active at the write", () =>
+    Effect.gen(function* () {
+      const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+      const sessions = yield* Session.Service
+      const location = Location.Ref.make({ directory })
+      const sessionID = (yield* sessions.create({ location })).id
+      const locations = yield* LocationServiceMap.Service
+      const machine = yield* Environment.Service.pipe(Effect.provide(locations.get(location)))
+      const bus = yield* Bus.Service
+      const publisher = createStreamEventPublisher(bus, {
+        sessionID,
+        assistantMessageID: SessionMessage.ID.create(),
+        agent: Agent.ID.make("reviewer"),
+        model: childModel,
+        metadataKey: "test",
+        started: 0,
+      })
+      for (const [name, file] of [
+        ["write", "a.ts"],
+        ["execute", "b.ts"],
+        ["read", "secret.ts"],
+      ] as const) {
+        yield* publisher.publish(StreamEvent.toolCall({ id: name, name, input: {} }))
+        yield* publisher
+          .toolExecution(name, name, {
+            output: "done",
+            content: [{ type: "text", text: "done" }],
+            metadata: { files: [{ file, status: "modified" }] },
+          })
+          .pipe(
+            Effect.provideService(Environment.CurrentWorkingDirectory, {
+              absolute: AbsolutePath.make(path.join(directory, "src")),
+              environment: machine,
+            }),
+          )
+      }
+      const files = yield* sessions.files({ sessionID })
+      expect(files).toHaveLength(2)
+      expect(files).toContainEqual({ directory, file: RelativePath.make("src/a.ts"), evidence: "tool" })
+      expect(files).toContainEqual({ directory, file: RelativePath.make("src/b.ts"), evidence: "tool" })
+    }),
   )
 
   it.live("continues an existing child session", () =>

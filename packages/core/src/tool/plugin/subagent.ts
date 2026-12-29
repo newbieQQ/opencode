@@ -11,6 +11,7 @@ import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
+import { AbsolutePath } from "../../schema.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
@@ -41,6 +42,10 @@ export const Input = Schema.Struct({
   }),
   sessionID: Schema.optionalKey(SessionSchema.ID).annotate({
     description: "Send a follow-up to an existing subagent, running or finished. Omit to start a new one.",
+  }),
+  worktree: Schema.optionalKey(AbsolutePath).annotate({
+    description:
+      "Absolute path of a registered local worktree in the parent project. Only for new children. Omit to inherit the parent location.",
   }),
 })
 
@@ -109,6 +114,8 @@ export const Plugin = {
                 })
                 .pipe(Effect.mapError((error) => new ToolFailure({ message: `Subagent denied: ${agent.id}`, error })))
 
+              if (input.sessionID !== undefined && input.worktree !== undefined)
+                return yield* new ToolFailure({ message: "A worktree can only be specified for a new subagent" })
               const existing =
                 input.sessionID === undefined
                   ? undefined
@@ -161,6 +168,7 @@ export const Plugin = {
                 (yield* sessions
                   .create({
                     parentID: context.sessionID,
+                    worktree: input.worktree,
                     title: input.description,
                     agent: agent.id,
                     model,
@@ -170,7 +178,8 @@ export const Plugin = {
                       (error) =>
                         new ToolFailure({
                           message:
-                            error._tag === "Session.FolderNotFoundError"
+                            error._tag === "Session.FolderNotFoundError" ||
+                            error._tag === "Session.InvalidWorktreeError"
                               ? error.message
                               : `Parent session not found: ${context.sessionID}`,
                           error,

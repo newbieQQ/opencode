@@ -14,6 +14,12 @@ export const WorktreeHandler = HttpApiBuilder.group(Api, "server.worktree", (han
       .handle("worktree.list", (ctx) =>
         worktrees.list(ctx.query).pipe(Effect.catchTag("Project.NotFoundError", missingProject)),
       )
+      .handle("worktree.graph", (ctx) =>
+        worktrees.graph(ctx.query).pipe(Effect.catchTag("Project.NotFoundError", missingProject)),
+      )
+      .handle("worktree.recordMerge", (ctx) =>
+        worktrees.recordMerge(ctx.payload).pipe(badRequest, Effect.as(HttpApiSchema.NoContent.make())),
+      )
       .handle("worktree.create", (ctx) => worktrees.create(ctx.payload).pipe(badRequest))
       .handle("worktree.remove", (ctx) =>
         worktrees.remove(ctx.payload).pipe(badRequest, Effect.as(HttpApiSchema.NoContent.make())),

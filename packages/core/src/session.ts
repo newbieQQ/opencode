@@ -20,7 +20,10 @@ import { SessionProjector } from "./session/projector.js"
 import { SessionMessageTable } from "./session/sql.js"
 import { SessionBlob } from "./session/blob.js"
 import { SessionSchema } from "./session/schema.js"
-import { RelativePath } from "./schema.js"
+import { AbsolutePath, RelativePath } from "./schema.js"
+import { WorktreeDirectory } from "./worktree/directory.js"
+import { WorktreeTable } from "./worktree/sql.js"
+import { SessionFiles } from "./session/files.js"
 import { Agent } from "@opencode/schema/agent"
 import type { Permission } from "@opencode/schema/permission"
 import { App } from "./app.js"
@@ -38,6 +41,7 @@ import {
   ForkEmptyError,
   InboxConflictError,
   InvalidListCursorError,
+  InvalidWorktreeError,
   MessageDecodeError,
   MessageNotFoundError,
   NotFoundError,
@@ -103,6 +107,7 @@ type CreateBaseInput = {
   permissions?: Permission.Ruleset
   /** Experimental: a working directory for bare paths and commands; a child inherits its parent's when omitted. */
   cwd?: Environment.Place
+  worktree?: AbsolutePath
 }
 type CreateInput = CreateBaseInput &
   ({ location: Location.Ref; parentID?: never } | { parentID: SessionSchema.ID; location?: never })
@@ -123,6 +128,7 @@ export {
   ForkEmptyError,
   InboxConflictError,
   InvalidListCursorError,
+  InvalidWorktreeError,
   MessageDecodeError,
   MessageNotFoundError,
   NotFoundError,
@@ -145,7 +151,10 @@ export interface Interface {
     },
     InvalidListCursorError
   >
-  readonly create: (input: CreateInput) => Effect.Effect<SessionSchema.Info, NotFoundError | FolderNotFoundError>
+  readonly create: (
+    input: CreateInput,
+  ) => Effect.Effect<SessionSchema.Info, NotFoundError | FolderNotFoundError | InvalidWorktreeError>
+  readonly files: (input: { sessionID: SessionSchema.ID }) => Effect.Effect<SessionSchema.Files, NotFoundError>
   readonly fork: (
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError>
@@ -324,6 +333,42 @@ const layer = Layer.effect(
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
 
+    const placement = Effect.fnUntraced(function* (parent: SessionSchema.Info | undefined, input: CreateInput) {
+      if (input.worktree === undefined) {
+        const location = parent?.location ?? (input.location && LocationServiceMap.canonical(input.location))
+        if (location === undefined)
+          return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
+        const project = yield* projects.resolve(location.directory, {
+          local: location.workspaceID === undefined,
+          workspaceID: location.workspaceID,
+        })
+        return { location, project }
+      }
+      if (!parent || parent.location.workspaceID !== undefined || input.cwd !== undefined)
+        return yield* new InvalidWorktreeError({
+          message: "A worktree requires a local parent session and no cwd override",
+        })
+      const invalid = new InvalidWorktreeError({
+        message: "Expected an existing registered worktree of the parent project",
+      })
+      if (!path.isAbsolute(input.worktree) || !(yield* fs.isDir(input.worktree))) return yield* invalid
+      const directory = AbsolutePath.make(yield* fs.resolve(input.worktree))
+      // Resolving a project normally registers new directories. Check saved membership first.
+      const registered = yield* db
+        .select()
+        .from(WorktreeTable)
+        .where(and(eq(WorktreeTable.project_id, parent.projectID), eq(WorktreeTable.directory, directory)))
+        .get()
+        .pipe(Effect.orDie)
+      if (!registered) return yield* invalid
+      const project = yield* projects.resolve(directory, { persist: false })
+      if (project.id !== parent.projectID || project.directory !== directory)
+        return yield* new InvalidWorktreeError({ message: "The worktree no longer belongs to the parent project" })
+      const marker = yield* WorktreeDirectory.identity(fs, directory)
+      if (!(yield* WorktreeDirectory.checkOrSetIdentity(db, registered, marker))) return yield* invalid
+      return { location: Location.Ref.make({ directory }), project }
+    })
+
     const result = Service.of({
       create: Effect.fn("Session.create")(function* (input) {
         const sessionID = input.id ?? SessionSchema.ID.create()
@@ -333,13 +378,7 @@ const layer = Layer.effect(
         if (input.parentID && parent === undefined) return yield* new NotFoundError({ sessionID: input.parentID })
         if (parent && (yield* folderMissing(parent.location)))
           return yield* new FolderNotFoundError({ directory: parent.location.directory })
-        const location = parent?.location ?? (input.location && LocationServiceMap.canonical(input.location))
-        if (location === undefined)
-          return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
-        const project = yield* projects.resolve(location.directory, {
-          local: location.workspaceID === undefined,
-          workspaceID: location.workspaceID,
-        })
+        const { location, project } = yield* placement(parent, input)
         const projected = yield* bus
           .publish(
             SessionEvent.Created,
@@ -379,7 +418,9 @@ const layer = Layer.effect(
           )
         if (projected.type === "existing") return projected.session
         const inherited =
-          input.cwd === undefined && input.parentID ? yield* SessionCwd.read(db, input.parentID) : undefined
+          input.worktree === undefined && input.cwd === undefined && input.parentID
+            ? yield* SessionCwd.read(db, input.parentID)
+            : undefined
         const cwd = input.cwd ?? inherited
         if (cwd) yield* SessionCwd.write(db, sessionID, cwd)
         // TODO: Restore recorded sessions onto replacement synchronized workspaces in a future API slice.
@@ -508,6 +549,9 @@ const layer = Layer.effect(
       context: Effect.fn("Session.context")(function* (sessionID) {
         yield* result.get(sessionID)
         return yield* store.context(sessionID)
+      }),
+      files: Effect.fn("Session.files")(function* (input) {
+        return yield* SessionFiles.read(db, yield* result.get(input.sessionID))
       }),
       diff: Effect.fn("Session.diff")(function* (input) {
         const session = yield* result.get(input.sessionID)

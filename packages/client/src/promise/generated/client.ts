@@ -93,6 +93,8 @@ import type {
   ExperimentalSessionExportOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
+  ExperimentalSessionFilesInput,
+  ExperimentalSessionFilesOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
   ExperimentalSessionTakeBackInput,
@@ -371,6 +373,10 @@ import type {
   WorktreeRemoveOutput,
   WorktreeRefreshInput,
   WorktreeRefreshOutput,
+  ExperimentalWorktreeGraphInput,
+  ExperimentalWorktreeGraphOutput,
+  ExperimentalWorktreeRecordMergeInput,
+  ExperimentalWorktreeRecordMergeOutput,
   VcsInitInput,
   VcsInitOutput,
   VcsGetInput,
@@ -721,6 +727,7 @@ export function make(options: ClientOptions) {
               agent: input?.["agent"],
               model: input?.["model"],
               location: input?.["location"],
+              experimental: input?.["experimental"],
               metadata: input?.["metadata"],
               permissions: input?.["permissions"],
             },
@@ -1192,6 +1199,17 @@ export function make(options: ClientOptions) {
               successStatus: 204,
               declaredStatuses: [400, 401, 404, 409, 502],
               empty: true,
+            },
+            requestOptions,
+          ),
+        files: (input: ExperimentalSessionFilesInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionFilesOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/files`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
             },
             requestOptions,
           ),
@@ -2364,6 +2382,32 @@ export function make(options: ClientOptions) {
               path: `/api/experimental/space/reset`,
               successStatus: 204,
               declaredStatuses: [400, 401],
+              empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      worktree: {
+        graph: (input: ExperimentalWorktreeGraphInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalWorktreeGraphOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/worktree/graph`,
+              query: { projectID: input["projectID"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        recordMerge: (input: ExperimentalWorktreeRecordMergeInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalWorktreeRecordMergeOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/worktree/record-merge`,
+              body: { projectID: input["projectID"], source: input["source"], target: input["target"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404],
               empty: true,
             },
             requestOptions,

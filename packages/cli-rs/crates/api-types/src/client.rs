@@ -159,6 +159,9 @@ pub fn session_create(input: &SessionCreateInput) -> Call<SessionCreateOutput> {
     if let Some(value) = &input.location {
         call.field("location", value);
     }
+    if let Some(value) = &input.experimental {
+        call.field("experimental", value);
+    }
     if let Some(value) = &input.metadata {
         call.field("metadata", value);
     }
@@ -581,6 +584,13 @@ pub fn experimental_session_skill(input: &ExperimentalSessionSkillInput) -> Call
     if let Some(value) = &input.resume {
         call.field("resume", value);
     }
+    call
+}
+
+/// `GET /api/experimental/session/:sessionID/files` (`files`)
+pub fn experimental_session_files(input: &ExperimentalSessionFilesInput) -> Call<ExperimentalSessionFilesOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Json, 200, &[400, 401, 404]);
+    call.path = format!("/api/experimental/session/{}/files", call.param(&input.session_id));
     call
 }
 
@@ -2398,6 +2408,24 @@ pub fn worktree_refresh(input: &WorktreeRefreshInput) -> Call<()> {
     call
 }
 
+/// `GET /api/experimental/worktree/graph` (`graph`)
+pub fn experimental_worktree_graph(input: &ExperimentalWorktreeGraphInput) -> Call<ExperimentalWorktreeGraphOutput> {
+    let mut call = Call::new("GET", "/api/experimental/worktree/graph".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    call.query("projectID", &input.project_id);
+    call
+}
+
+/// `POST /api/experimental/worktree/record-merge` (`recordMerge`)
+pub fn experimental_worktree_record_merge(input: &ExperimentalWorktreeRecordMergeInput) -> Call<()> {
+    let mut call =
+        Call::new("POST", "/api/experimental/worktree/record-merge".to_owned(), Reply::Empty, 204, &[400, 401, 404]);
+    call.object();
+    call.field("projectID", &input.project_id);
+    call.field("source", &input.source);
+    call.field("target", &input.target);
+    call
+}
+
 /// `POST /api/vcs/init` (`init`)
 pub fn vcs_init(input: &VcsInitInput) -> Call<()> {
     let mut call = Call::new("POST", "/api/vcs/init".to_owned(), Reply::Empty, 204, &[400, 401, 404, 409, 501, 503]);
@@ -2633,6 +2661,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 agent: field(input, "agent")?,
                 model: field(input, "model")?,
                 location: field(input, "location")?,
+                experimental: field(input, "experimental")?,
                 metadata: field(input, "metadata")?,
                 permissions: field(input, "permissions")?,
             })
@@ -2890,6 +2919,10 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 resume: field(input, "resume")?,
             })
             .cast())
+        })()),
+        "experimental.session.files" => Some((|| {
+            Ok(experimental_session_files(&ExperimentalSessionFilesInput { session_id: field(input, "sessionID")? })
+                .cast())
         })()),
         "experimental.session.wait" => Some((|| {
             Ok(experimental_session_wait(&ExperimentalSessionWaitInput { session_id: field(input, "sessionID")? })
@@ -3798,6 +3831,18 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "worktree.refresh" => {
             Some((|| Ok(worktree_refresh(&WorktreeRefreshInput { project_id: field(input, "projectID")? }).cast()))())
         }
+        "experimental.worktree.graph" => Some((|| {
+            Ok(experimental_worktree_graph(&ExperimentalWorktreeGraphInput { project_id: field(input, "projectID")? })
+                .cast())
+        })()),
+        "experimental.worktree.recordMerge" => Some((|| {
+            Ok(experimental_worktree_record_merge(&ExperimentalWorktreeRecordMergeInput {
+                project_id: field(input, "projectID")?,
+                source: field(input, "source")?,
+                target: field(input, "target")?,
+            })
+            .cast())
+        })()),
         "vcs.init" => Some((|| {
             Ok(vcs_init(&VcsInitInput { location: field(input, "location")?, provider: field(input, "provider")? })
                 .cast())

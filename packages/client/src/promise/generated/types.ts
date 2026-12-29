@@ -544,6 +544,14 @@ export type WorktreeDirectory = { directory: AbsolutePath; strategy?: string }
 
 export type WorktreeInfo = { directory: AbsolutePath }
 
+export type WorktreeGraphEntry = {
+  directory: AbsolutePath
+  strategy?: string
+  created: number | "Infinity" | "-Infinity" | "NaN"
+  source?: AbsolutePath
+  merges: Array<{ target: AbsolutePath; created: number | "Infinity" | "-Infinity" | "NaN" }>
+}
+
 export type LocationPublicInfo = {
   directory: AbsolutePath
   project: { id: ProjectID; directory: AbsolutePath; canonical: AbsolutePath }
@@ -622,6 +630,8 @@ export type SessionMessageCompactionRunning = {
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
 export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsageInfo; cost: MoneyUSD } }
+
+export type SessionFiles = Array<{ directory: AbsolutePath; file: RelativePath; evidence: "tool" | "snapshot" }>
 
 export type FileSystemEntry = { path: RelativePath; type: "file" | "directory" }
 
@@ -1394,6 +1404,8 @@ export type V2EventServerConnected = {
 export type ReferenceSource = ReferenceLocalSource | ReferenceGitSource
 
 export type WorktreeList = Array<WorktreeDirectory>
+
+export type WorktreeGraph = Array<WorktreeGraphEntry>
 
 export type SessionMessageModelSelected = {
   id: SessionMessageID
@@ -4073,6 +4085,7 @@ export type SessionCreateInput = {
   readonly agent?: string | null | undefined
   readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined
   readonly location?: { readonly directory: string } | null | undefined
+  readonly experimental?: { readonly worktree?: string } | undefined
   readonly metadata?: { readonly [x: string]: JsonValue } | null | undefined
   readonly permissions?:
     | ReadonlyArray<{ readonly action: string; readonly resource: string; readonly effect: "allow" | "deny" | "ask" }>
@@ -4625,6 +4638,10 @@ export type ExperimentalSessionSkillInput = {
 }
 
 export type ExperimentalSessionSkillOutput = void
+
+export type ExperimentalSessionFilesInput = { readonly sessionID: string }
+
+export type ExperimentalSessionFilesOutput = SessionFiles
 
 export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 
@@ -5807,6 +5824,18 @@ export type WorktreeRemoveOutput = void
 export type WorktreeRefreshInput = { readonly projectID: string }
 
 export type WorktreeRefreshOutput = void
+
+export type ExperimentalWorktreeGraphInput = { readonly projectID: string }
+
+export type ExperimentalWorktreeGraphOutput = WorktreeGraph
+
+export type ExperimentalWorktreeRecordMergeInput = {
+  readonly projectID: string
+  readonly source: string
+  readonly target: string
+}
+
+export type ExperimentalWorktreeRecordMergeOutput = void
 
 export type VcsInitInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined

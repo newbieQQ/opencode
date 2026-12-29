@@ -51,6 +51,7 @@ export const allowed = [
   "POST /api/experimental/session/{sessionID}/wait",
   "GET /api/session/{sessionID}/context",
   "GET /api/session/{sessionID}/diff",
+  "GET /api/experimental/session/{sessionID}/files",
   "* /api/session/{sessionID}/inbox*",
   "GET /api/session/{sessionID}/message*",
   "GET /api/session/{sessionID}/form*",
@@ -66,6 +67,8 @@ export const allowed = [
   "* /api/location*",
   "* /api/project*",
   "* /api/worktree*",
+  "GET /api/experimental/worktree/graph",
+  "POST /api/experimental/worktree/record-merge",
   "* /api/vcs*",
   // What's available.
   "GET /api/info",

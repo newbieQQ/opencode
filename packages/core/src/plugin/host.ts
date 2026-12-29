@@ -287,6 +287,8 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       activate: (input) => integration.connection.activate(input.credentialID),
     },
     experimental: {
+      worktree: { graph: worktrees.graph, recordMerge: worktrees.recordMerge },
+      session: { files: sessions.files },
       terminal: {
         read: (input) => persistentPty.read(input.sessionID, input.lines),
       },
@@ -623,6 +625,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
           model: input?.model,
           metadata: input?.metadata,
           permissions: input?.permissions,
+          worktree: input?.experimental?.worktree,
           ...(input?.parentID === undefined
             ? {
                 location:

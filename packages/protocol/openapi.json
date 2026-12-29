@@ -1105,7 +1105,7 @@
             }
           }
         },
-        "description": "Create a session at the requested location. A parentID creates a linked child session at its parent's location.",
+        "description": "Create a session at the requested location. A linked child inherits its parent's location unless experimental.worktree is set.",
         "summary": "Create session",
         "requestBody": {
           "content": {
@@ -1133,7 +1133,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "Creates a child session at the parent's location. Each time the child finishes running, it sends its last reply to the parent as a `<background-result kind=\"subagent\">` message and wakes the parent, unless the parent has a staged revert."
+                    "description": "Creates a linked child session. Each time the child finishes running, it sends its last reply to the parent as a `<background-result kind=\"subagent\">` message and wakes the parent, unless the parent has a staged revert."
                   },
                   "title": {
                     "anyOf": [
@@ -1175,6 +1175,15 @@
                       }
                     ],
                     "description": "Defaults to the server's working directory. Ignored when parentID is set."
+                  },
+                  "experimental": {
+                    "type": "object",
+                    "properties": {
+                      "worktree": {
+                        "$ref": "#/components/schemas/AbsolutePath"
+                      }
+                    },
+                    "additionalProperties": false
                   },
                   "metadata": {
                     "anyOf": [
@@ -2857,6 +2866,67 @@
           },
           "required": true
         }
+      }
+    },
+    "/api/experimental/session/{sessionID}/files": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.files",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Session.Files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session.Files"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Return successful write paths and snapshot observations by historical local directory, without patches. Experimental: may change without compatibility guarantees.",
+        "summary": "List session file evidence"
       }
     },
     "/api/experimental/session/{sessionID}/wait": {
@@ -18164,6 +18234,129 @@
         }
       }
     },
+    "/api/experimental/worktree/graph": {
+      "get": {
+        "tags": ["worktree"],
+        "operationId": "experimental.worktree.graph",
+        "parameters": [
+          {
+            "name": "projectID",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Project.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Worktree.Graph",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Worktree.Graph"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "ProjectNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Read the registered directories, known creation sources and all reported merge targets. Experimental: may change without compatibility guarantees.",
+        "summary": "Read worktree relationships"
+      }
+    },
+    "/api/experimental/worktree/record-merge": {
+      "post": {
+        "tags": ["worktree"],
+        "operationId": "experimental.worktree.recordMerge",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "WorktreeError | InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/WorktreeErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "ProjectNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Record the first report for this pair of checkouts without running Git. Experimental: may change without compatibility guarantees.",
+        "summary": "Record a completed merge",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Worktree.RecordMergeInput"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/worktree/refresh": {
       "post": {
         "tags": ["worktree"],
@@ -28974,6 +29167,26 @@
           }
         ]
       },
+      "Session.Files": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "directory": {
+              "$ref": "#/components/schemas/AbsolutePath"
+            },
+            "file": {
+              "$ref": "#/components/schemas/RelativePath"
+            },
+            "evidence": {
+              "type": "string",
+              "enum": ["tool", "snapshot"]
+            }
+          },
+          "required": ["directory", "file", "evidence"],
+          "additionalProperties": false
+        }
+      },
       "Session.ForkBoundary": {
         "anyOf": [
           {
@@ -32979,6 +33192,63 @@
         "required": ["directory"],
         "additionalProperties": false
       },
+      "Worktree.Graph": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Worktree.GraphEntry"
+        }
+      },
+      "Worktree.GraphEntry": {
+        "type": "object",
+        "properties": {
+          "directory": {
+            "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "created": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "merges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "$ref": "#/components/schemas/AbsolutePath"
+                },
+                "created": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string",
+                      "enum": ["Infinity", "-Infinity", "NaN"]
+                    }
+                  ]
+                }
+              },
+              "required": ["target", "created"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["directory", "created", "merges"],
+        "additionalProperties": false
+      },
       "Worktree.Info": {
         "type": "object",
         "properties": {
@@ -32994,6 +33264,22 @@
         "items": {
           "$ref": "#/components/schemas/Worktree.Directory"
         }
+      },
+      "Worktree.RecordMergeInput": {
+        "type": "object",
+        "properties": {
+          "projectID": {
+            "$ref": "#/components/schemas/Project.ID"
+          },
+          "source": {
+            "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "target": {
+            "$ref": "#/components/schemas/AbsolutePath"
+          }
+        },
+        "required": ["projectID", "source", "target"],
+        "additionalProperties": false
       },
       "Worktree.RemoveInput": {
         "type": "object",

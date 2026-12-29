@@ -9,7 +9,7 @@ import { TokenUsage } from "@opencode/schema/token-usage"
 import { Money } from "@opencode/schema/money"
 import { InstructionEntry } from "@opencode/schema/instruction-entry"
 import { Project } from "@opencode/schema/project"
-import { DateTimeUtcFromMillis, NonNegativeInt, optional, PositiveInt } from "@opencode/schema/schema"
+import { AbsolutePath, DateTimeUtcFromMillis, NonNegativeInt, optional, PositiveInt } from "@opencode/schema/schema"
 import { Event } from "@opencode/schema/event"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { Context, Schema, SchemaGetter, Struct } from "effect"
@@ -200,7 +200,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           }),
           parentID: Session.ID.pipe(Schema.optional).annotate({
             description:
-              'Creates a child session at the parent\'s location. Each time the child finishes running, it sends its last reply to the parent as a `<background-result kind="subagent">` message and wakes the parent, unless the parent has a staged revert.',
+              'Creates a linked child session. Each time the child finishes running, it sends its last reply to the parent as a `<background-result kind="subagent">` message and wakes the parent, unless the parent has a staged revert.',
           }),
           title: Schema.String.pipe(Schema.optional),
           agent: Agent.ID.pipe(Schema.optional),
@@ -208,6 +208,14 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           location: Location.PublicRef.pipe(Schema.optional).annotate({
             description: "Defaults to the server's working directory. Ignored when parentID is set.",
           }),
+          experimental: optional(
+            Schema.Struct({
+              worktree: optional(AbsolutePath).annotate({
+                description:
+                  "Bind a new child to a registered local checkout of the parent project before its first prompt. Experimental: may change without compatibility guarantees.",
+              }),
+            }),
+          ),
           metadata: Session.Metadata.pipe(Schema.optional).annotate({
             description: "Opaque to OpenCode. Child sessions inherit the parent's metadata unless you pass your own.",
           }),
@@ -217,13 +225,13 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           }),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
-        error: SessionNotFoundError,
+        error: [SessionNotFoundError, InvalidRequestError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "session.create",
           summary: "Create session",
           description:
-            "Create a session at the requested location. A parentID creates a linked child session at its parent's location.",
+            "Create a session at the requested location. A linked child inherits its parent's location unless experimental.worktree is set.",
         }),
       ),
     )
@@ -525,6 +533,20 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           summary: "Compact session",
           description:
             "Queue a summary of the session's history. Steers by default: it runs before the next model call, ahead of queued messages.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.files", "/api/experimental/session/:sessionID/files", {
+        params: { sessionID: Session.ID },
+        success: Session.Files,
+        error: SessionNotFoundError,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.files",
+          summary: "List session file evidence",
+          description:
+            "Return successful write paths and snapshot observations by historical local directory, without patches. Experimental: may change without compatibility guarantees.",
         }),
       ),
     )

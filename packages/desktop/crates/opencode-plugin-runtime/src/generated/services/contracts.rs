@@ -39,7 +39,7 @@ pub const KEY_REGISTRY_CHANGED: Key = Key::new("RegistryChanged");
 pub trait Service: 'static {
     /// Provides `value` under `id` (`<plugin>` or `<plugin>.<name>`). From the app half, for the whole process; from a window half, for that window.
     fn provide(&self, ctx: &mut HostCtx<'_>, id: String, value: Val) -> JsResult<HostHandle<spec::Contribution>>;
-    /// Follows a contract another plugin provides. Keep working while it is not active.
+    /// Follows a contract another plugin provides. Keep working while it is not active. Since 1.25, `worktree-panels` allows window plugins to use `git-graph.tools` and `orchestrator.tools` (open, close, shown, reveal, and family on the orchestrator), `git-graph.worktrees` (lanes) and `orchestrator.worktrees` (plan).
     fn r#use(&self, ctx: &mut HostCtx<'_>, id: String) -> JsResult<HostHandle<spec::Live>>;
     /// Every contract id this half sees, with its state.
     fn summary(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<BTreeMap<String, spec::LiveState>>>;

@@ -1,4 +1,11 @@
-import type { CredentialApi, ExperimentalApi, ExperimentalGenerateApi, PluginApi } from "@opencode/client/effect/api"
+import type {
+  CredentialApi,
+  ExperimentalApi,
+  ExperimentalGenerateApi,
+  ExperimentalSessionApi,
+  ExperimentalWorktreeApi,
+  PluginApi,
+} from "@opencode/client/effect/api"
 import type { Location } from "@opencode/schema/location"
 import type { Effect, Scope } from "effect"
 import type { PluginOptions } from "../options.js"
@@ -35,6 +42,8 @@ export interface Context {
   readonly credential: Pick<CredentialApi<unknown>, "activate">
   readonly event: EventDomain
   readonly experimental: {
+    readonly worktree: Pick<ExperimentalWorktreeApi<unknown>, "graph" | "recordMerge">
+    readonly session: Pick<ExperimentalSessionApi<unknown>, "files">
     readonly terminal: Pick<ExperimentalApi<unknown>["persistentPty"], "read">
     /**
      * Stateless generation with a model and a prompt: no session, history or tools. Video jobs and streamed speech are

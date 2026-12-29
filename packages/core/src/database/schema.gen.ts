@@ -328,6 +328,15 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`session_file_boundary\` (
+          \`session_id\` text NOT NULL,
+          \`seq\` integer NOT NULL,
+          \`previous\` text,
+          CONSTRAINT \`session_file_boundary_pk\` PRIMARY KEY(\`session_id\`, \`seq\`),
+          CONSTRAINT \`fk_session_file_boundary_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`session_inbox\` (
           \`id\` text PRIMARY KEY,
           \`session_id\` text NOT NULL,
@@ -429,10 +438,23 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`worktree_relation\` (
+          \`project_id\` text NOT NULL,
+          \`source\` text NOT NULL,
+          \`target\` text NOT NULL,
+          \`kind\` text NOT NULL,
+          \`time_created\` integer NOT NULL,
+          CONSTRAINT \`worktree_relation_pk\` PRIMARY KEY(\`project_id\`, \`source\`, \`target\`, \`kind\`),
+          CONSTRAINT \`fk_worktree_relation_project_id_source_worktree_project_id_directory_fk\` FOREIGN KEY (\`project_id\`,\`source\`) REFERENCES \`worktree\`(\`project_id\`,\`directory\`) ON DELETE CASCADE,
+          CONSTRAINT \`fk_worktree_relation_project_id_target_worktree_project_id_directory_fk\` FOREIGN KEY (\`project_id\`,\`target\`) REFERENCES \`worktree\`(\`project_id\`,\`directory\`) ON DELETE CASCADE
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`worktree\` (
           \`project_id\` text NOT NULL,
           \`directory\` text NOT NULL,
           \`strategy\` text,
+          \`identity\` text,
           \`time_created\` integer NOT NULL,
           CONSTRAINT \`worktree_pk\` PRIMARY KEY(\`project_id\`, \`directory\`),
           CONSTRAINT \`fk_worktree_project_id_project_id_fk\` FOREIGN KEY (\`project_id\`) REFERENCES \`project\`(\`id\`) ON DELETE CASCADE

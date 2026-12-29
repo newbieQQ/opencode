@@ -2,6 +2,7 @@ import { expect } from "bun:test"
 import { Session } from "@opencode/schema/session"
 import { Effect, Schema } from "effect"
 import { it } from "../../core/test/lib/effect"
+import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { ServerFetch } from "../src/fetch"
 
 const SessionResponse = Schema.Struct({ data: Schema.toEncoded(Session.Info) })
@@ -36,6 +37,38 @@ it.live("creates a child at its parent's location and lists it under the parent"
 
     expect(child).toMatchObject({ parentID: parent.id, location: parent.location })
     expect(children.data.map((session) => session.id)).toEqual([child.id])
+  }).pipe(Effect.scoped),
+)
+
+it.live("rejects an unregistered worktree and missing parent without silently inheriting", () =>
+  Effect.gen(function* () {
+    const handler = yield* ServerFetch.make({
+      app: { version: "test" },
+      database: { path: ":memory:" },
+      fs: { filewatcher: false },
+    })
+    const directory = (yield* tmpdirScoped()).path
+    const worktree = (yield* tmpdirScoped()).path
+    yield* Effect.promise(async () => {
+      const create = (body: unknown) =>
+        handler(
+          new Request("http://opencode.local/api/session", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          }),
+        )
+      const parent = Schema.decodeUnknownSync(SessionResponse)(
+        await (await create({ location: { directory } })).json(),
+      ).data
+      expect((await create({ parentID: parent.id, experimental: { worktree } })).status).toBe(400)
+      expect((await create({ location: { directory }, experimental: { worktree: directory } })).status).toBe(400)
+      const missing = await handler(
+        new Request(`http://opencode.local/api/experimental/session/${Session.ID.create()}/files`),
+      )
+      expect(missing.status).toBe(404)
+      expect(await missing.json()).toMatchObject({ _tag: "SessionNotFoundError" })
+    })
   }).pipe(Effect.scoped),
 )
 

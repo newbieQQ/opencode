@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "84cdee43-fdf1-4e5d-a919-5e126244029f",
-  "prevIds": ["6814a1c8-6a05-4747-aee2-8518bfc79597"],
+  "id": "5a8d8d77-7be6-4710-8165-7bdeedd8f47d",
+  "prevIds": ["efc475f6-9a67-4cb0-bc8c-043402039ee6"],
   "ddl": [
     {
       "name": "account_state",
@@ -109,6 +109,10 @@
       "entityType": "tables"
     },
     {
+      "name": "session_file_boundary",
+      "entityType": "tables"
+    },
+    {
       "name": "session_inbox",
       "entityType": "tables"
     },
@@ -130,6 +134,10 @@
     },
     {
       "name": "workspace",
+      "entityType": "tables"
+    },
+    {
+      "name": "worktree_relation",
       "entityType": "tables"
     },
     {
@@ -2118,6 +2126,36 @@
     },
     {
       "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "session_id",
+      "entityType": "columns",
+      "table": "session_file_boundary"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "seq",
+      "entityType": "columns",
+      "table": "session_file_boundary"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "previous",
+      "entityType": "columns",
+      "table": "session_file_boundary"
+    },
+    {
+      "type": "text",
       "notNull": false,
       "autoincrement": false,
       "default": null,
@@ -2824,6 +2862,56 @@
       "generated": null,
       "name": "project_id",
       "entityType": "columns",
+      "table": "worktree_relation"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "source",
+      "entityType": "columns",
+      "table": "worktree_relation"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "target",
+      "entityType": "columns",
+      "table": "worktree_relation"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "kind",
+      "entityType": "columns",
+      "table": "worktree_relation"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "time_created",
+      "entityType": "columns",
+      "table": "worktree_relation"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "project_id",
+      "entityType": "columns",
       "table": "worktree"
     },
     {
@@ -2843,6 +2931,16 @@
       "default": null,
       "generated": null,
       "name": "strategy",
+      "entityType": "columns",
+      "table": "worktree"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "identity",
       "entityType": "columns",
       "table": "worktree"
     },
@@ -3028,6 +3126,17 @@
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
       "nameExplicit": false,
+      "name": "fk_session_file_boundary_session_id_session_v2_id_fk",
+      "entityType": "fks",
+      "table": "session_file_boundary"
+    },
+    {
+      "columns": ["session_id"],
+      "tableTo": "session_v2",
+      "columnsTo": ["id"],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
       "name": "fk_session_inbox_session_id_session_v2_id_fk",
       "entityType": "fks",
       "table": "session_inbox"
@@ -3075,6 +3184,28 @@
       "name": "fk_session_v2_project_id_project_id_fk",
       "entityType": "fks",
       "table": "session_v2"
+    },
+    {
+      "columns": ["project_id", "source"],
+      "tableTo": "worktree",
+      "columnsTo": ["project_id", "directory"],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_worktree_relation_project_id_source_worktree_project_id_directory_fk",
+      "entityType": "fks",
+      "table": "worktree_relation"
+    },
+    {
+      "columns": ["project_id", "target"],
+      "tableTo": "worktree",
+      "columnsTo": ["project_id", "directory"],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_worktree_relation_project_id_target_worktree_project_id_directory_fk",
+      "entityType": "fks",
+      "table": "worktree_relation"
     },
     {
       "columns": ["project_id"],
@@ -3130,6 +3261,13 @@
       "table": "blob_ref"
     },
     {
+      "columns": ["session_id", "seq"],
+      "nameExplicit": false,
+      "name": "session_file_boundary_pk",
+      "entityType": "pks",
+      "table": "session_file_boundary"
+    },
+    {
       "columns": ["message_id", "ordinal"],
       "nameExplicit": false,
       "name": "session_part_pk",
@@ -3142,6 +3280,13 @@
       "name": "space_pk",
       "entityType": "pks",
       "table": "space"
+    },
+    {
+      "columns": ["project_id", "source", "target", "kind"],
+      "nameExplicit": false,
+      "name": "worktree_relation_pk",
+      "entityType": "pks",
+      "table": "worktree_relation"
     },
     {
       "columns": ["project_id", "directory"],

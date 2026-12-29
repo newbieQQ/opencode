@@ -147,6 +147,10 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 
 - GET /api/session/{sessionID}/diff: Diff session turns
 
+## api/session/files.md
+
+- GET /api/experimental/session/{sessionID}/files (experimental): List session file evidence
+
 ## api/session/fork.md
 
 - POST /api/session/{sessionID}/fork: Fork session
@@ -219,4 +223,6 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 - GET /api/worktree: List worktrees
 - POST /api/worktree: Create worktree
 - DELETE /api/worktree: Remove worktree
+- GET /api/experimental/worktree/graph (experimental): Read worktree relationships
+- POST /api/experimental/worktree/record-merge (experimental): Record a completed merge
 - POST /api/worktree/refresh: Refresh worktrees

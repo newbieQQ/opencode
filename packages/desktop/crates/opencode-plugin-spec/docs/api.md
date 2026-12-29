@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.24)
+# OpenCode plugin API reference (contract 1.25)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.24`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.25`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -233,7 +233,7 @@ Typed values plugins share. A plugin may provide only ids under its own id. Halv
 | Member | Type | Description |
 |---|---|---|
 | `.Provide` | `(id: string, value: any) => Contribution` | Provides `value` under `id` (`<plugin>` or `<plugin>.<name>`). From the app half, for the whole process; from a window half, for that window. |
-| `.Use` | `(id: string) => Live<any>` | Follows a contract another plugin provides. Keep working while it is not active. |
+| `.Use` | `(id: string) => Live<any>` | Follows a contract another plugin provides. Keep working while it is not active. Since 1.25, `worktree-panels` allows window plugins to use `git-graph.tools` and `orchestrator.tools` (open, close, shown, reveal, and family on the orchestrator), `git-graph.worktrees` (lanes) and `orchestrator.worktrees` (plan). |
 | `.Summary` | `() => Record<string, LiveState>` | Every contract id this half sees, with its state. |
 | `.Register` | `(registryId: string, item: any) => Contribution` | Appends a copy-isolated data snapshot into open N-to-1 registry `registryId` (callers receive fresh clones, not JS-frozen objects). Window-half entries are scoped to the calling window; app-half entries are visible to all windows. Capped at 256 active registries, 1,024 total entries, and 128 entries per plugin. Automatically withdrawn on `Withdraw()`, hot-reload, or VM reap. Since 1.22. |
 | `.List` | `(registryId: string) => any[]` | Returns all active items in registry `registryId` in registration order, recording a reactive dependency during surface renders. Since 1.22. |
@@ -1919,6 +1919,7 @@ A privileged host capability a plugin requests in `plugin.toml` (`capabilities =
 | `"power"` | Prevent the display or system from sleeping (`Power`). Since 1.20. |
 | `"server-rpc"` | Call server plugin RPC methods (`Server.RpcAsync`). Automatically implied by `server-write` for backwards compatibility. Since 1.22. |
 | `"shaders"` | Compile and run custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader` with `shader`) and attach whole-window `ColorMatrix` filters (`Shaders.SetWindowFilter("window", ...)`). High-impact: an adversarial infinite loop can stall or reset the GPU driver, and a whole-window filter can obscure all window chrome. Since 1.22. |
+| `"worktree-panels"` | Use the optional `git-graph.tools`, `git-graph.worktrees`, `orchestrator.tools` and `orchestrator.worktrees` contracts in the current window. Only the bundled providers can publish them. Server mutations still require `server-write`. Since 1.25. |
 
 ### ShaderTarget
 

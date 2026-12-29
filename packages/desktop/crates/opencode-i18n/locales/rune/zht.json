@@ -297,6 +297,7 @@
   "rune.outbox.retryNow": "立即重試",
   "rune.outbox.editInComposer": "在輸入框中編輯",
   "rune.plugins.trust.title": "要啟用外掛「{{name}}」嗎？",
+  "rune.plugins.trust.capabilities.worktreePanels": "控制工作樹圖和編排器，查看目前工作階段的相關任務",
   "rune.plugins.trust.description": "{{name}} {{version}} 可以讀取與變更您的檔案、執行程式並存取網路。請僅啟用您信任的外掛。",
   "rune.plugins.trust.later": "稍後再說",
   "rune.plugins.trust.enable": "啟用",

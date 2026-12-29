@@ -19,6 +19,10 @@ export class FolderNotFoundError extends Schema.TaggedError<FolderNotFoundError>
   }
 }
 
+export class InvalidWorktreeError extends Schema.TaggedError<InvalidWorktreeError>()("Session.InvalidWorktreeError", {
+  message: Schema.String,
+}) {}
+
 export class InvalidListCursorError extends Schema.TaggedError<InvalidListCursorError>()(
   "Session.InvalidListCursorError",
   {},

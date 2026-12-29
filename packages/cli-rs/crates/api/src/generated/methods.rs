@@ -69,6 +69,7 @@ impl Client {
     endpoint!(" `POST /api/experimental/session/import` (`import`)", experimental_session_import, experimental_session_import_call, data, ExperimentalSessionImportOutput, input: ExperimentalSessionImportInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/export` (`export`)", experimental_session_export, experimental_session_export_call, data, ExperimentalSessionExportOutput, input: ExperimentalSessionExportInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/skill` (`skill`)", experimental_session_skill, experimental_session_skill_call, empty, (), input: ExperimentalSessionSkillInput);
+    endpoint!(" `GET /api/experimental/session/:sessionID/files` (`files`)", experimental_session_files, experimental_session_files_call, json, ExperimentalSessionFilesOutput, input: ExperimentalSessionFilesInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/wait` (`wait`)", experimental_session_wait, experimental_session_wait_call, empty, (), input: ExperimentalSessionWaitInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/take-back` (`takeBack`)", experimental_session_take_back, experimental_session_take_back_call, json, ExperimentalSessionTakeBackOutput, input: ExperimentalSessionTakeBackInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/context/usage` (`contextUsage`)", experimental_session_context_usage, experimental_session_context_usage_call, data, ExperimentalSessionContextUsageOutput, input: ExperimentalSessionContextUsageInput);
@@ -254,6 +255,8 @@ impl Client {
     endpoint!(" `POST /api/worktree` (`create`)", worktree_create, worktree_create_call, json, WorktreeCreateOutput, input: WorktreeCreateInput);
     endpoint!(" `DELETE /api/worktree` (`remove`)", worktree_remove, worktree_remove_call, empty, (), input: WorktreeRemoveInput);
     endpoint!(" `POST /api/worktree/refresh` (`refresh`)", worktree_refresh, worktree_refresh_call, empty, (), input: WorktreeRefreshInput);
+    endpoint!(" `GET /api/experimental/worktree/graph` (`graph`)", experimental_worktree_graph, experimental_worktree_graph_call, json, ExperimentalWorktreeGraphOutput, input: ExperimentalWorktreeGraphInput);
+    endpoint!(" `POST /api/experimental/worktree/record-merge` (`recordMerge`)", experimental_worktree_record_merge, experimental_worktree_record_merge_call, empty, (), input: ExperimentalWorktreeRecordMergeInput);
     endpoint!(" `POST /api/vcs/init` (`init`)", vcs_init, vcs_init_call, empty, (), input: VcsInitInput);
     endpoint!(" `GET /api/vcs` (`get`)", vcs_get, vcs_get_call, json, VcsGetOutput, input: VcsGetInput);
     endpoint!(" `GET /api/vcs/base` (`base`)", vcs_base, vcs_base_call, json, VcsBaseOutput, input: VcsBaseInput);

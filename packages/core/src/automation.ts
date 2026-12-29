@@ -617,7 +617,12 @@ const layer = Layer.effect(
           model: target.model ?? target.agent.model ?? owner.model,
           title: record.name,
         })
-        .pipe(Effect.catchTag("Session.FolderNotFoundError", (error) => new InvalidError({ reason: error.message })))
+        .pipe(
+          Effect.catchTag(
+            ["Session.FolderNotFoundError", "Session.InvalidWorktreeError"],
+            (error) => new InvalidError({ reason: error.message }),
+          ),
+        )
       // Session.create adopts an existing ID, even if its caller requested a different parent, agent or model.
       if (
         child.parentID !== owner.id ||

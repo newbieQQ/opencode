@@ -16,7 +16,7 @@ impl CapabilitySet {
     pub const EMPTY: Self = Self(0);
 
     /// Every capability defined by the host contract.
-    pub const ALL: Self = Self((1u16 << 14) - 1);
+    pub const ALL: Self = Self((1u16 << 15) - 1);
 
     const fn bit(cap: Capability) -> u16 {
         match cap {
@@ -34,6 +34,7 @@ impl CapabilitySet {
             Capability::Power => 1 << 11,
             Capability::ServerRpc => 1 << 12,
             Capability::Shaders => 1 << 13,
+            Capability::WorktreePanels => 1 << 14,
         }
     }
 
@@ -144,6 +145,7 @@ pub const fn i18n_key(cap: Capability) -> &'static str {
         Capability::Power => "rune.plugins.trust.capabilities.power",
         Capability::ServerRpc => "rune.plugins.trust.capabilities.serverRpc",
         Capability::Shaders => "rune.plugins.trust.capabilities.shaders",
+        Capability::WorktreePanels => "rune.plugins.trust.capabilities.worktreePanels",
     }
 }
 
@@ -164,6 +166,7 @@ pub const fn label(cap: Capability) -> &'static str {
         Capability::Power => "Keep the display or system awake",
         Capability::ServerRpc => "Call server plugin RPC methods",
         Capability::Shaders => "Run custom GPU fragment shaders (WGSL)",
+        Capability::WorktreePanels => "Control worktree panels and read the current task family",
     }
 }
 

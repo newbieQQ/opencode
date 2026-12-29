@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.24: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.25: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -319,7 +319,7 @@ type ResolvedPanelPane = "side" | "split" | "bottom";
 type PerfChartKind = "histogram" | "alloc" | "tapeH" | "tapeV" | "stageRing" | "memorySpark" | "memorySparkMini";
 
 /** A privileged host capability a plugin requests in `plugin.toml` (`capabilities = [...]`). Third-party and package plugins are default-deny and must declare every privileged capability they use. */
-type Capability = "process" | "network" | "workspace-write" | "terminal" | "server-write" | "servers" | "secrets" | "embeds" | "windows" | "microphone" | "clipboard-read" | "power" | "server-rpc" | "shaders";
+type Capability = "process" | "network" | "workspace-write" | "terminal" | "server-write" | "servers" | "secrets" | "embeds" | "windows" | "microphone" | "clipboard-read" | "power" | "server-rpc" | "shaders" | "worktree-panels";
 
 /** Shell region a plugin window shader or color filter attaches to. */
 type ShaderTarget = "window" | "content" | "sidebar" | "timeline";
@@ -12420,7 +12420,7 @@ interface StoreService {
 interface ContractsService {
     /** Provides `value` under `id` (`<plugin>` or `<plugin>.<name>`). From the app half, for the whole process; from a window half, for that window. */
     Provide<T = any>(id: string, value: T): Contribution;
-    /** Follows a contract another plugin provides. Keep working while it is not active. */
+    /** Follows a contract another plugin provides. Keep working while it is not active. Since 1.25, `worktree-panels` allows window plugins to use `git-graph.tools` and `orchestrator.tools` (open, close, shown, reveal, and family on the orchestrator), `git-graph.worktrees` (lanes) and `orchestrator.worktrees` (plan). */
     Use(id: "browser"): Live<BrowserContract>;
     Use<T = any>(id: string): Live<T>;
     /** Every contract id this half sees, with its state. */

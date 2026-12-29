@@ -831,6 +831,7 @@
   "rune.plugins.trust.capabilities.power": "Keep the display or system awake",
   "rune.plugins.trust.capabilities.serverRpc": "Call server plugin RPC methods",
   "rune.plugins.trust.capabilities.shaders": "Run custom GPU fragment shaders (WGSL) and whole-window color filters",
+  "rune.plugins.trust.capabilities.worktreePanels": "Control worktree panels and read the current task family",
   "rune.plugins.capabilities.readOnly": "Capabilities: Read-only",
   "rune.plugins.capabilities.list": "Capabilities: {{list}}",
   "rune.plugins.refused.remoteUnsupported": "MYOC Desktop supports GUI plugins from the local sidecar only.",

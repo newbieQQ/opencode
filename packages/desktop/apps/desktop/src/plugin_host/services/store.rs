@@ -624,7 +624,17 @@ fn is_contract_vm_live(vm_id: u64) -> bool {
         .unwrap_or_else(|| is_contract_vm_live_in(None, vm_id))
 }
 
-fn invoke_contract_in_vm(vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, String> {
+fn invoke_contract_in_vm(ctx: &HostCtx<'_>, id: &str, vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, String> {
+    // A window can switch servers after Use or Get. Give a server-supplied plugin the
+    // same scope as Sessions.Routed even when the call runs in a local provider VM.
+    if matches!(id, "git-graph.tools" | "orchestrator.tools") {
+        let caller = crate::plugin_host::vm::vmx_of(ctx).ok_or("Missing worktree panel caller")?;
+        if let Some(origin) = caller.half.server.as_deref()
+            && cx::with_app(|app| super::session_peer::origin_matches_key(origin, crate::servers::runtime::active(app))) != Some(true)
+        {
+            return Err("Worktree panels belong to another server.".to_owned());
+        }
+    }
     let in_window = cx::with_app(|app| {
         app.plugins.list.iter().find_map(|p| {
             let script = p.script().and_then(crate::plugin_host::runtime::engine::as_script)?;
@@ -646,6 +656,12 @@ fn invoke_contract_in_vm(vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, St
 /// Pins built-in `Contracts` method `key` so its override can call through to it.
 fn pin_base(ctx: &mut HostCtx<'_>, obj: Val, key: Key, missing: &'static str) -> JsResult<JsFn> {
     ctx.obj_get(obj, key).and_then(|v| JsFn::pin(ctx, v)).ok_or_else(|| JsError::runtime(missing))
+}
+
+// Reserve the panel namespaces even on channels where the providers are absent.
+fn panel_contract(id: &str) -> Option<(&str, &str)> {
+    let (owner, name) = id.split_once('.')?;
+    matches!(owner, "git-graph" | "orchestrator").then_some((owner, name))
 }
 
 fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
@@ -691,6 +707,11 @@ fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                 "The built-in 'browser' contract is provided by the host and cannot be overridden.",
             ));
         }
+        if let Some((owner, _)) = panel_contract(&id)
+            && (v_prov.half.kind != Kind::Window || !v_prov.half.is_builtin(owner))
+        {
+            return Err(JsError::runtime("Only the bundled window plugin can provide this worktree contract."));
+        }
         if is_privileged_contract(&id) {
             v_prov.half.require_builtin_tier("Contracts.Provide")?;
         }
@@ -708,7 +729,16 @@ fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                 make_signal(ctx, &v_s, name)
             });
         }
-        if is_privileged_contract(&id) {
+        if let Some((_, name)) = panel_contract(&id) {
+            if v_use.half.kind != Kind::Window {
+                return Err(JsError::runtime("Worktree contracts require a window plugin."));
+            }
+            match name {
+                "tools" | "worktrees" => v_use.half.require(spec::Capability::WorktreePanels, "Contracts.Use")?,
+                "dock" if v_use.half.is_builtin("git-graph") || v_use.half.is_builtin("orchestrator") => {}
+                _ => return Err(JsError::runtime("This worktree contract is private to the bundled panels.")),
+            }
+        } else if is_privileged_contract(&id) {
             v_use.half.require_builtin_tier("Contracts.Use")?;
         }
         let target = base_use.val(ctx);

@@ -35,6 +35,8 @@ export interface Context {
   readonly credential: Pick<CredentialApi, "activate">
   readonly event: EventDomain
   readonly experimental: {
+    readonly worktree: Pick<OpenCodeClient["experimental"]["worktree"], "graph" | "recordMerge">
+    readonly session: Pick<OpenCodeClient["experimental"]["session"], "files">
     readonly terminal: Pick<OpenCodeClient["experimental"]["persistentPty"], "read">
     /**
      * Stateless generation with a model and a prompt: no session, history or tools. Video jobs and streamed speech are

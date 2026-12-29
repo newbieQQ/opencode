@@ -31,9 +31,9 @@ pub struct Hooks {
     pub on_change: fn(),
     pub trace_on: fn() -> bool,
     pub trace_call: fn(&str, &str, &str, u64),
-    /// Invokes a pinned [`JsFn`] belonging to another VM `vm_id` with `args`. Same-VM calls run
-    /// re-entrantly on the caller's [`HostCtx`] without calling this hook.
-    pub invoke_in_vm: fn(vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, String>,
+    /// Pass the caller and contract id so the host can enforce route scope at invocation time.
+    /// Same-VM calls run re-entrantly on the caller's [`HostCtx`] without calling this hook.
+    pub invoke_in_vm: fn(&HostCtx<'_>, &str, u64, &JsFn, &[Data]) -> Result<Data, String>,
     /// Whether `vm_id` is currently reachable to execute contract calls (never called while
     /// `CONTRACTS` is borrowed).
     pub is_vm_live: fn(vm_id: u64) -> bool,
@@ -522,7 +522,7 @@ fn live(
                         .map_err(|e| e.to_val(ctx))?;
                     Data::from_val(ctx, res)
                 } else {
-                    (hooks.invoke_in_vm)(provider_vm, &f, &data_args)
+                    (hooks.invoke_in_vm)(ctx, &gen_id, provider_vm, &f, &data_args)
                         .map_err(|msg| ctx.error(&msg))?
                 };
                 if let (Some(t0), Some(a)) = (t0, trace_args) {

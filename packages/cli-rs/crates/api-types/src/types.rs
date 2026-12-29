@@ -823,6 +823,12 @@ pub struct SessionsResponse {
 /// Output of `Client::session_list`.
 pub type SessionListOutput = SessionsResponse;
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionCreateInputExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<AbsolutePath>,
+}
+
 /// Input of `Client::session_create`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionCreateInput {
@@ -832,6 +838,7 @@ pub struct SessionCreateInput {
     pub agent: Option<Option<AgentID>>,
     pub model: Option<Option<ModelRef>>,
     pub location: Option<Option<LocationPublicRef>>,
+    pub experimental: Option<SessionCreateInputExperimental>,
     pub metadata: Option<Option<SessionMetadata>>,
     pub permissions: Option<Option<PermissionRuleset>>,
 }
@@ -3141,6 +3148,32 @@ pub struct ExperimentalSessionSkillInput {
     pub id: SkillID,
     pub resume: Option<bool>,
 }
+
+/// Input of `Client::experimental_session_files`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionFilesInput {
+    pub session_id: SessionID,
+}
+
+literal_enum! {
+SessionFilesItemEvidence {
+    Tool => "tool",
+    Snapshot => "snapshot",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionFilesItem {
+    pub directory: AbsolutePath,
+    pub file: RelativePath,
+    pub evidence: SessionFilesItemEvidence,
+}
+
+/// `Session.Files`
+pub type SessionFiles = Vec<SessionFilesItem>;
+
+/// Output of `Client::experimental_session_files`.
+pub type ExperimentalSessionFilesOutput = SessionFiles;
 
 /// Input of `Client::experimental_session_wait`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -13490,6 +13523,43 @@ pub struct WorktreeRemoveInput {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WorktreeRefreshInput {
     pub project_id: ProjectID,
+}
+
+/// Input of `Client::experimental_worktree_graph`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalWorktreeGraphInput {
+    pub project_id: ProjectID,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorktreeGraphEntryMergesItem {
+    pub target: AbsolutePath,
+    pub created: SessionMessageShellExit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorktreeGraphEntry {
+    pub directory: AbsolutePath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<String>,
+    pub created: SessionMessageShellExit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<AbsolutePath>,
+    pub merges: Vec<WorktreeGraphEntryMergesItem>,
+}
+
+/// `Worktree.Graph`
+pub type WorktreeGraph = Vec<WorktreeGraphEntry>;
+
+/// Output of `Client::experimental_worktree_graph`.
+pub type ExperimentalWorktreeGraphOutput = WorktreeGraph;
+
+/// Input of `Client::experimental_worktree_record_merge`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalWorktreeRecordMergeInput {
+    pub project_id: ProjectID,
+    pub source: AbsolutePath,
+    pub target: AbsolutePath,
 }
 
 /// Input of `Client::vcs_init`.

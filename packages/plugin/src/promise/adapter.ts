@@ -399,6 +399,14 @@ export function fromPromise(plugin: Plugin) {
               ),
           },
           experimental: {
+            worktree: {
+              graph: adaptApiMethod(WorktreeEndpoints["worktree.graph"], host.experimental.worktree.graph),
+              recordMerge: adaptApiMethod(
+                WorktreeEndpoints["worktree.recordMerge"],
+                host.experimental.worktree.recordMerge,
+              ),
+            },
+            session: { files: adaptApiMethod(SessionEndpoints["session.files"], host.experimental.session.files) },
             terminal: {
               read: adaptApiMethod(ExperimentalEndpoints["persistentPty.read"], host.experimental.terminal.read),
             },

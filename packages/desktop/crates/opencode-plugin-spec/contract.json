@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.24",
+  "contract": "1.25",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -604,7 +604,8 @@
       { "value": "clipboard-read", "since": "1.20", "doc": "Read content from the system clipboard (`System.ClipboardImageAsync`)." },
       { "value": "power", "since": "1.20", "doc": "Prevent the display or system from sleeping (`Power`)." },
       { "value": "server-rpc", "since": "1.22", "doc": "Call server plugin RPC methods (`Server.RpcAsync`). Automatically implied by `server-write` for backwards compatibility." },
-      { "value": "shaders", "since": "1.22", "doc": "Compile and run custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader` with `shader`) and attach whole-window `ColorMatrix` filters (`Shaders.SetWindowFilter(\"window\", ...)`). High-impact: an adversarial infinite loop can stall or reset the GPU driver, and a whole-window filter can obscure all window chrome." }
+      { "value": "shaders", "since": "1.22", "doc": "Compile and run custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader` with `shader`) and attach whole-window `ColorMatrix` filters (`Shaders.SetWindowFilter(\"window\", ...)`). High-impact: an adversarial infinite loop can stall or reset the GPU driver, and a whole-window filter can obscure all window chrome." },
+      { "value": "worktree-panels", "since": "1.25", "doc": "Use the optional `git-graph.tools`, `git-graph.worktrees`, `orchestrator.tools` and `orchestrator.worktrees` contracts in the current window. Only the bundled providers can publish them. Server mutations still require `server-write`." }
     ] },
     { "name": "ShaderTarget", "rust": true, "doc": "Shell region a plugin window shader or color filter attaches to.", "values": [
       { "value": "window", "since": "1.22", "doc": "The entire window root." },
@@ -3076,7 +3077,7 @@
     ] },
     { "name": "Contracts", "halves": ["window", "app"], "rust": true, "doc": "Typed values plugins share. A plugin may provide only ids under its own id.", "members": [
       { "name": "Provide", "kind": "method", "sig": "(id: string, value: any) -> Contribution", "doc": "Provides `value` under `id` (`<plugin>` or `<plugin>.<name>`). From the app half, for the whole process; from a window half, for that window." },
-      { "name": "Use", "kind": "method", "sig": "(id: string) -> Live<any>", "doc": "Follows a contract another plugin provides. Keep working while it is not active." },
+      { "name": "Use", "kind": "method", "sig": "(id: string) -> Live<any>", "doc": "Follows a contract another plugin provides. Keep working while it is not active. Since 1.25, `worktree-panels` allows window plugins to use `git-graph.tools` and `orchestrator.tools` (open, close, shown, reveal, and family on the orchestrator), `git-graph.worktrees` (lanes) and `orchestrator.worktrees` (plan)." },
       { "name": "Summary", "kind": "method", "sig": "() -> { [string]: LiveState }", "doc": "Every contract id this half sees, with its state." },
       { "name": "Register", "kind": "method", "since": "1.22", "sig": "(registryId: string, item: any) -> Contribution", "doc": "Appends a copy-isolated data snapshot into open N-to-1 registry `registryId` (callers receive fresh clones, not JS-frozen objects). Window-half entries are scoped to the calling window; app-half entries are visible to all windows. Capped at 256 active registries, 1,024 total entries, and 128 entries per plugin. Automatically withdrawn on `Withdraw()`, hot-reload, or VM reap." },
       { "name": "List", "kind": "method", "rust": false, "since": "1.22", "sig": "(registryId: string) -> { any }", "doc": "Returns all active items in registry `registryId` in registration order, recording a reactive dependency during surface renders." },

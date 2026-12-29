@@ -139,7 +139,9 @@ const layer = Layer.effect(
               provider: provider.id,
             }
           : { branch: {} }
-        const changed = current.info.branch.current !== next.branch.current
+        // A detached worktree has no current branch even after Git becomes available.
+        // Refresh clients that cached the initial provider-less location as well.
+        const changed = current.info.branch.current !== next.branch.current || current.info.provider !== next.provider
         current.info = next
         return changed
       }).pipe(Semaphore.withPermit(refreshLock))

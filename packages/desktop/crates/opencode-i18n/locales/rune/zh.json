@@ -545,6 +545,7 @@
   "rune.outbox.retryNow": "立即重试",
   "rune.outbox.editInComposer": "在输入框中编辑",
   "rune.plugins.trust.title": "启用插件“{{name}}”？",
+  "rune.plugins.trust.capabilities.worktreePanels": "控制工作树图和编排器，查看当前会话的关联任务",
   "rune.plugins.trust.description": "{{name}} {{version}} 可以读取和修改您的文件、运行程序并访问网络。请仅启用您信任的插件。",
   "rune.plugins.trust.later": "暂不",
   "rune.plugins.trust.enable": "启用",

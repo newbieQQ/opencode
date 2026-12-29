@@ -229,6 +229,84 @@ describe.concurrent("Worktree", () => {
     }),
   )
 
+  it.live("keeps distinct merge targets through refresh and clears links on directory reuse", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const worktree = yield* fixtureWorktree()
+      const service = yield* Worktree.Service
+      const graph = () => service.graph({ projectID: input.projectID })
+      expect((yield* graph())[0]?.source).toBeUndefined()
+      const directory = abs((yield* tmpdirScoped()).path)
+      const first = yield* worktree.create({ directory, name: "first" })
+      const second = yield* worktree.create({ directory, name: "second", from: first.directory })
+      const merge = (target: AbsolutePath) =>
+        service.recordMerge({ projectID: input.projectID, source: second.directory, target })
+      expect(yield* merge(second.directory).pipe(Effect.flip)).toBeInstanceOf(Worktree.InvalidDirectoryError)
+      expect(yield* merge(directory).pipe(Effect.flip)).toBeInstanceOf(Worktree.SourceDirectoryNotFoundError)
+      yield* merge(input.sourceDirectory)
+      const initial = (yield* graph()).find((row) => row.directory === second.directory)!
+      expect(initial.source).toBe(first.directory)
+      expect(initial.created).toBeGreaterThan(0)
+      expect(initial.merges[0]?.created).toBeGreaterThan(0)
+      yield* merge(first.directory)
+      yield* merge(input.sourceDirectory)
+      yield* worktree.refresh()
+      const row = (yield* graph()).find((entry) => entry.directory === second.directory)!
+      expect(row.merges).toContainEqual(initial.merges[0])
+      expect(row.merges.map((entry) => entry.target).sort()).toEqual([first.directory, input.sourceDirectory].sort())
+      yield* worktree.remove({ directory: first.directory, force: false })
+      const remaining = (yield* graph()).find((entry) => entry.directory === second.directory)!
+      expect(remaining.source).toBeUndefined()
+      expect(remaining.merges).toEqual(initial.merges)
+      yield* worktree.remove({ directory: second.directory, force: false })
+      yield* worktree.create({ directory, name: "second" })
+      const recreated = (yield* graph()).find((entry) => entry.directory === second.directory)!
+      expect(recreated.source).toBe(input.sourceDirectory)
+      expect(recreated.merges).toEqual([])
+    }),
+  )
+
+  it.live("forgets both directions of a link when Git recreates a checkout between refreshes", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const worktree = yield* fixtureWorktree()
+      const service = yield* Worktree.Service
+      const tree = yield* worktree.create({ directory: abs((yield* tmpdirScoped()).path), name: "reused" })
+      const projectID = input.projectID
+      yield* service.recordMerge({ projectID, source: input.sourceDirectory, target: tree.directory })
+      yield* Effect.promise(async () => {
+        await $`git worktree remove ${tree.directory}`.cwd(input.sourceDirectory).quiet()
+        await $`git worktree add --detach ${tree.directory} HEAD`.cwd(input.sourceDirectory).quiet()
+      })
+      yield* worktree.refresh()
+      const graph = yield* service.graph({ projectID })
+      expect(graph.map((item) => item.directory)).toEqual([tree.directory, input.sourceDirectory])
+      expect(graph[0]?.source).toBeUndefined()
+      expect(graph[1]?.merges).toEqual([])
+      yield* service.recordMerge({ projectID, source: tree.directory, target: input.sourceDirectory })
+    }),
+  )
+
+  it.live("rejects either endpoint replaced by a different repository before refresh", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const worktree = yield* fixtureWorktree()
+      const service = yield* Worktree.Service
+      const tree = yield* worktree.create({ directory: abs((yield* tmpdirScoped()).path), name: "replaced" })
+      yield* Effect.promise(async () => {
+        await $`git worktree remove ${tree.directory}`.cwd(input.sourceDirectory).quiet()
+        await initRepo(tree.directory)
+        await $`git remote add origin https://example.org/different.git`.cwd(tree.directory).quiet()
+      })
+      const record = (source: AbsolutePath, target: AbsolutePath) =>
+        service.recordMerge({ projectID: input.projectID, source, target }).pipe(Effect.flip)
+      expect(yield* record(tree.directory, input.sourceDirectory)).toBeInstanceOf(Worktree.InvalidDirectoryError)
+      expect(yield* record(input.sourceDirectory, tree.directory)).toBeInstanceOf(Worktree.InvalidDirectoryError)
+      yield* worktree.refresh()
+      expect((yield* worktree.list()).map((item) => item.directory)).toEqual([input.sourceDirectory])
+    }),
+  )
+
   it.live("rolls back a worktree when the start command fails", () =>
     Effect.gen(function* () {
       const input = yield* setup()
