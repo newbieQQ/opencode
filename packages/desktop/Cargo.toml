@@ -166,6 +166,10 @@ url = "2"
 # to what `mimalloc` asks for.
 libmimalloc-sys = { path = "vendor/libmimalloc-sys" }
 
+[patch."https://github.com/anomalyco/rune"]
+# Use one set of counters for MYOC and Rune until the pinned Windows dump reads alloc::heap().
+procwatch = { path = "vendor/procwatch" }
+
 # Keep workspace dev debuginfo to line tables: preserves file:line backtraces while cutting
 # DWARF/CodeView size and linker RAM across all workspace crates.
 [profile.dev]

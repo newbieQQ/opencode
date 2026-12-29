@@ -1,0 +1,35 @@
+[package]
+name = "procwatch"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "A native app's own memory and CPU, watched from inside: footprint, per-thread CPU (exited threads too), open files, a counting allocator, byte gauges for native buffers, warnings in the log, and a loopback JSON endpoint."
+autotests = false
+
+[features]
+# Count `Gauge` bytes in builds without debug assertions too. Off by default, so a release
+# build's gauges compile to nothing.
+release-gauges = []
+# Live heap by allocation site, sampled, written out on request (`alloc::sites`): for measuring
+# builds only. Windows.
+alloc-sites = []
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rune_wasm_split)'] }
+
+[lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+let_underscore_must_use = "deny"
+todo = "warn"
+undocumented_unsafe_blocks = "deny"
