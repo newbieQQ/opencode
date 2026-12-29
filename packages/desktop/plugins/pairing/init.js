@@ -113,7 +113,7 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddTitlebarItem({
         id: "remote",
         alwaysInTitlebar: true,
-        show: () => ({ label: I18n.T("title"), title: I18n.T("title"), icon: "pair" }),
+        show: () => ({ label: I18n.T("title"), title: I18n.T("title"), icon: "qr" }),
         run: quick,
     });
     ctx.AddCommand({ id: "quick", title: I18n.T("pair.title"), hidden: true, run: quick });

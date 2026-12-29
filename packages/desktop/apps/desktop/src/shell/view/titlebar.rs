@@ -10,6 +10,7 @@ pub(super) mod band;
 
 use super::*;
 use crate::layout_state::TabLayout;
+use crate::plugin_host::ui::slots::pills;
 use opencode_i18n::t;
 use opencode_plugin_spec::RailAction;
 
@@ -216,7 +217,7 @@ fn leading_pad(top: bool, caption_row: bool, lights: f32, zoom: f32) -> f32 {
 
 /// A titlebar icon button (`IconButton` ghost-muted large, `!w-9`): 36 × 28, the hover wash,
 /// a press brightening the icon to base ink, and the pressed wash with base ink while `pressed`.
-fn nav_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, pressed: bool) -> El {
+fn nav_button(p: &Pal, key: &str, label: &str, glyph: impl Into<rune::IconSource>, pressed: bool) -> El {
     let b = row()
         .key(key.to_owned())
         .role("button")
@@ -244,17 +245,24 @@ pub(super) fn rail(s: &App, p: &Pal) -> El {
     let settings = s.settings_open();
     let auto = *s.route == Route::Automations && !settings;
     let button = |item: El| item.h(36.0).radius(9.0);
-    col().key("navigation-rail").role("navigation").label_static(t!("rune.a11y.sidebar"))
+    let mut rail = col().key("navigation-rail").role("navigation").label_static(t!("rune.a11y.sidebar"))
         .w(RAIL_W).mt(chrome().top()).ml(5.0).mb(5.0).pt(5.0).pb(8.0).gap(5.0)
-        .items_center().radius(14.0).fill(p.bg_base).border(1.0, p.border_muted)
-        .children(s.settings.new_navigation.rail().iter().map(|action| match action {
+        .items_center().radius(14.0).fill(p.bg_base).border(1.0, p.border_muted);
+    for action in s.settings.new_navigation.rail() {
+        if *action == RailAction::Settings && let Some((label, glyph)) = pills::rail_pairing(s) {
+            rail = rail.child(button(nav_button(p, "rail-pairing", &label, glyph, false))
+                .help(label).on_press(pills::open_pairing));
+        }
+        rail = rail.child(match action {
             RailAction::Home => button(home_button(p, s.home_shown())),
             RailAction::Search => button(search_button(p, s.search_label())),
             RailAction::Automations => button(automations_button(p, auto)),
             RailAction::Spacer => spacer(),
             RailAction::Settings => button(nav_button(p, "rail-settings", t!("sidebar.settings"), &ic::SETTINGS_GEAR, settings))
                 .help(t!("sidebar.settings")).on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)),
-        }))
+        });
+    }
+    rail
 }
 
 fn automations_button(p: &Pal, open: bool) -> El {

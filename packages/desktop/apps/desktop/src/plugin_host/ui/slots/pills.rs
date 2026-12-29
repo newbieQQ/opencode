@@ -89,21 +89,41 @@ pub(crate) fn composer_pill_fresh(
         && entry.version == view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), dir_h, &entry.deps)
 }
 
-// The remote connection shortcut needs no VM until it is pressed.
+// Keep the shortcut above Settings whenever the navigation rail is visible.
+fn on_rail(app: &App, pl: &Plugin, key: &str) -> bool {
+    key == "pairing.remote" && pl.tier == Tier::Bundled && !app.narrow()
+        && app.settings.new_navigation.rail().contains(&opencode_plugin_spec::RailAction::Settings)
+}
+
+// Read the same contribution while asleep and running. Only a press needs the VM.
+pub(crate) fn rail_pairing(app: &App) -> Option<(String, rune::IconSource)> {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let (_, pl) = plugins.listed().find(|(_, pl)| pl.manifest.id == "pairing")?;
+    pl.half.contribs.borrow().titlebar_items.iter().find(|item| on_rail(app, pl, item.key))?;
+    Some(pairing_shortcut(pl))
+}
+
+fn pairing_shortcut(pl: &Plugin) -> (String, rune::IconSource) {
+    let c = pl.half.contribs.borrow();
+    let label = c.settings_pages.first().map_or(&pl.manifest.name, |page| &page.spec.title);
+    (label.clone(), crate::plugin_host::icons::resolve("pairing", "qr"))
+}
+
+pub(crate) fn open_pairing(s: &mut App, tx: &mut Tx) {
+    commands::run_command(s, "pairing.quick", tx);
+}
+
 fn dormant_titlebar(app: &App, p: &Pal, pl: &Plugin, vertical: bool, out: &mut Vec<El>) {
     let c = pl.half.contribs.borrow();
     let Some(item) = c.titlebar_items.first() else { return };
     if pl.tier == Tier::Bundled && pl.manifest.id == "pairing" {
-        if vertical { return; }
-        let title = c.settings_pages.first().map(|page| page.spec.title.clone());
+        if vertical || on_rail(app, pl, item.key) { return; }
+        let (label, icon) = pairing_shortcut(pl);
         let pill = titlebar_pill::Pill {
-            key: item.key, label: title.clone().unwrap_or_else(|| pl.manifest.name.clone()), title,
-            icon: crate::plugin_host::icons::resolve("pairing", "pair"),
+            key: item.key, title: Some(label.clone()), label, icon,
             busy: false, working: false, pressed: false, popover_backed: false, popover_open: false,
         };
-        out.push(titlebar_pill::view(app, p, false, pill, Some(|s: &mut App, tx: &mut Tx| {
-            commands::run_command(s, "pairing.quick", tx);
-        })));
+        out.push(titlebar_pill::view(app, p, false, pill, Some(open_pairing)));
         return;
     }
     if pl.manifest.id != "updater" || crate::updater::pending_version_untracked(app).is_some() {
@@ -174,6 +194,7 @@ pub(in crate::plugin_host) fn live_titlebar_pills_impl(app: &App, p: &Pal, verti
             let Some((key, always)) = pl.half.contribs.borrow().titlebar_items.get(idx).map(|t| (t.key, t.spec.always_in_titlebar == Some(true))) else { continue };
             if always_only && !always { continue; }
             if vertical && always { continue; }
+            if on_rail(app, pl, key) { continue; }
             // One updater pill at a time: the progress pill stands in for Update while a ready
             // update's refresh stages a newer one.
             if key == "updater.update" && !out.is_empty() && crate::updater::progress_pill(app).is_some() {
@@ -223,14 +244,14 @@ pub(in crate::plugin_host) fn live_titlebar_pills_impl(app: &App, p: &Pal, verti
     }
 }
 
-/// The pairing shortcut reserves the same space while asleep and while running.
+/// Reserve space only for items that stay in the titlebar, including dormant pairing.
 pub fn has_persistent_titlebar_items(app: &App) -> bool {
     let plugins = rune::Tracked::untracked(&app.plugins);
     plugins.listed().any(|(_, p)| {
         if !(p.running() || (p.tier == Tier::Bundled && p.manifest.id == "pairing")) { return false; }
         let c = p.half.contribs.borrow();
         c.slots.iter().any(|s| s.spec.at == opencode_plugin_spec::SlotName::TitlebarEnd)
-            || c.titlebar_items.iter().any(|t| t.spec.always_in_titlebar == Some(true))
+            || c.titlebar_items.iter().any(|t| t.spec.always_in_titlebar == Some(true) && !on_rail(app, p, t.key))
     })
 }
 
