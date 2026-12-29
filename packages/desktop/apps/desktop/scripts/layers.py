@@ -145,7 +145,8 @@ def main():
         p = packages[i]
         source = p["source"] or ""
         out = ['package = "%s"' % p["name"]]
-        if not source and not under(i, "vendor"):
+        # Vendored procwatch patches Rune's Git source. A version alone would query crates.io.
+        if not source and (not under(i, "vendor") or p["name"] == "procwatch"):
             out.append('path = "%s"' % os.path.relpath(os.path.dirname(p["manifest_path"]), os.path.join(GEN, "x")).replace(os.sep, "/"))
         elif source.startswith("git+"):
             url, _, rest = source[4:].partition("#")
