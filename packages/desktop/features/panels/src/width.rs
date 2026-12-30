@@ -20,8 +20,9 @@ use crate::tabs::{session_pane_tab, session_tab_pane};
 
 /// `DEFAULT_SESSION_WIDTH` (`shell/state/layout.tsx`).
 pub const SESSION_DEFAULT_W: f32 = 600.0;
-/// `SESSION_PANEL_WIDTH_MIN`: room for the session header's title beside its controls.
-pub const SESSION_MIN_W: f32 = 400.0;
+/// `SESSION_PANEL_WIDTH_MIN`: room for the session header's title beside its controls. Islands
+/// responsive keeps the conversation at least 440 pt before any side column yields.
+pub const SESSION_MIN_W: f32 = 440.0;
 /// `SIDE_PANE_WIDTH_MIN`: how narrow a drag takes the side region.
 pub const SIDE_PANE_MIN_W: f32 = 320.0;
 /// Transient compact (tape) bar height for Bottom pane when sibling tabs keep the strip shown.

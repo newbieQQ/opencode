@@ -760,6 +760,7 @@ impl App {
     /// or the open session's, draft's or Home page's project. Without one it's the home folder
     /// (`App::home_folder`), else on Home and in Settings the last used or first listed project.
     pub fn new_session(&mut self, tx: &mut Tx) {
+        self.set_compact_tree(false, tx);
         let home = self.settings_open() || self.route == Route::Home;
         if home && crate::projects::home::is_verifying(self) {
             return;

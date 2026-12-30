@@ -353,6 +353,7 @@ impl App {
 
 /// Home: every server's projects and their sessions by day.
     pub(crate) fn open_home(&mut self, tx: &mut Tx) {
+        self.set_compact_tree(false, tx);
         self.go_home(tx);
         *self.gestures.home_open = true;
     }
@@ -385,6 +386,11 @@ impl App {
         if !self.shows_sidebar() {
             return false;
         }
+        if self.compact_nav() && self.settings.new_navigation.project_sidebar() {
+            let open = !self.layout.narrow.compact_tree_open;
+            self.set_compact_tree(open, tx);
+            return true;
+        }
         crate::view::sidebar::toggle_dock(self, tx);
         *self.sidebar_open = !*self.sidebar_open;
         let event = if *self.sidebar_open { crate::layout_state::PeekEvent::DockOpened } else { crate::layout_state::PeekEvent::DockClosed };
@@ -395,9 +401,14 @@ impl App {
         true
     }
 
-    /// How wide the docked sidebar is: none for top tabs, or while it's closed.
+    /// How wide the docked sidebar is: none for top tabs, or while it's closed. The compact rail
+    /// (<1200 pt) stays visible without a docked tree.
     pub(crate) fn sidebar_shown_w(&self) -> f32 {
-        if *self.sidebar_open && self.shows_sidebar() { crate::view::sidebar::effective_w(self) } else { 0.0 }
+        if self.shows_sidebar() && (*self.sidebar_open || (self.compact_nav() && self.settings.new_navigation.project_sidebar())) {
+            crate::view::sidebar::effective_w(self)
+        } else {
+            0.0
+        }
     }
 
     /// The open draft's folder, where its session will start; off a draft, the folder last picked.
@@ -521,6 +532,7 @@ impl App {
     fn select_tab_mode_with_focus(&mut self, key: &str, mode: crate::session::meta::open::OpenMode, keep_tablist_focus: bool, tx: &mut Tx) {
         #[cfg(feature = "frame-profile")]
         let _profile = crate::tab_profile::scope("select_tab");
+        self.set_compact_tree(false, tx);
         crate::start_location::cancel_pending_new_session(self);
         let Some(tab) = self.tab(key).cloned() else { return self.open_mode_with_focus(key, mode, keep_tablist_focus, tx) };
         crate::tabs::strip_motion::cancel_user_close(self, &tab.uid());

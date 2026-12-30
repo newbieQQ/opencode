@@ -618,7 +618,10 @@ impl SwitcherHost for App {
 impl App {
     pub fn open_switcher(&mut self) { split::open_now(self, Target::Switcher); }
 
-    pub fn open_session_search(&mut self, tx: &mut Tx) { split::open_mode(self, SwitcherMode::Sessions, tx); }
+    pub fn open_session_search(&mut self, tx: &mut Tx) {
+        self.set_compact_tree(false, tx);
+        split::open_mode(self, SwitcherMode::Sessions, tx);
+    }
 
     /// What the sidebar's and titlebar's search entry says: "Search" when it opens the unified
     /// Search dialog (Experimental › Unified search), "Search sessions" otherwise.

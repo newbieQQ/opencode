@@ -42,7 +42,7 @@ pub fn resolve_side_region(host: &dyn PanelsHost) -> Option<Rc<ResolvedRegion>> 
     (
         host.plugin_surfaces_version(),
         opencode_i18n::locale().id(),
-        host.narrow(),
+        host.panels_folded(),
         host.project_sidebar(),
         rune_theme_opencode::file_icons::has_registered_pack(),
         rune_theme_opencode::provider_icons::has_registered_pack(),

@@ -39,7 +39,8 @@ pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
         return col().key("session").grow(1.0).w_full().child(panel);
     }
     // A narrow window hides the header under its view switcher (`screen.tsx`'s `hideHeader`).
-    if s.narrow() {
+    // The 768–959 pt tabbed tier reuses that view switcher for the folded side region.
+    if s.narrow() || s.tabbed_panels() {
         let mut showed_conversation = false;
         let page = crate::narrow::session::page(s, p, id, || {
             showed_conversation = true;
@@ -353,7 +354,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         .child(transcript_wrap.child(content));
     // In the narrow layout the wide sticky header (which hosts `find-bar`) is hidden, so mount
     // the Find bar as a full-width strip directly above the timeline (#2792).
-    let narrow_find = (s.narrow() && !with_header)
+    let narrow_find = ((s.narrow() || s.tabbed_panels()) && !with_header)
         .then(|| narrow_find_bar(s, p, chrome_now.hairline))
         .flatten()
         .map(|bar| if opening_inert { bar.inert() } else { bar });

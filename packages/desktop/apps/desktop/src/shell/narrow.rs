@@ -124,6 +124,10 @@ impl NarrowHost for App {
         self.tab_layout().has_sidebar() || self.settings.new_navigation.project_sidebar()
     }
 
+    fn tabbed_panels(&self) -> bool {
+        tabbed_panels(self)
+    }
+
     fn settings_open(&self) -> bool {
         App::settings_open(self)
     }
@@ -481,6 +485,24 @@ pub fn shows_sidebar(s: &App) -> bool {
     (s.tab_layout().has_sidebar() || s.settings.new_navigation.project_sidebar()) && !narrow(s)
 }
 
+/// The wide Islands window is below 1200 CSS px: the project tree folds into a 64 pt compact rail.
+#[inline]
+pub fn compact_nav(s: &App) -> bool {
+    s.fixture_run.stage.is_none() && s.layout.narrow.is_compact()
+}
+
+/// The wide Islands window is below 960 CSS px: the side region folds into the session's tabs.
+#[inline]
+pub fn tabbed_panels(s: &App) -> bool {
+    s.fixture_run.stage.is_none() && s.layout.narrow.is_tabbed()
+}
+
+/// Top actions keep text labels from 1320 CSS px up.
+#[inline]
+pub fn top_actions_labeled(s: &App) -> bool {
+    s.layout.narrow.top_actions_labeled()
+}
+
 /// The timeline's column in a narrow window: edge to edge, 1 px in from each side, less `px-4`.
 #[inline]
 pub fn content_width(s: &App) -> Option<f32> {
@@ -535,19 +557,28 @@ pub fn follow_route(s: &mut App, tx: &mut Tx) -> bool {
 
 /// Runs the narrow machines' clocks and catches routes set outside session navigation.
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { poll_impl(s, now, tx) }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    {
-        if let Some(m) = split::ready_module(s) {
-            return (m.poll)(s, now, tx);
-        }
-        if is_narrow_untracked(s) {
-            return split::drive(s, tx);
-        }
-        split::on_wide(s, tx);
+    let cleared = if s.layout.narrow.compact_tree_open && !compact_nav(s) {
+        s.layout.narrow.compact_tree_open = false;
+        true
+    } else {
         false
-    }
+    };
+    let changed = {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { poll_impl(s, now, tx) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            if let Some(m) = split::ready_module(s) {
+                (m.poll)(s, now, tx)
+            } else if is_narrow_untracked(s) {
+                split::drive(s, tx)
+            } else {
+                split::on_wide(s, tx);
+                false
+            }
+        }
+    };
+    changed || cleared
 }
 
 /// Escape closes an open narrow drawer.
@@ -633,6 +664,39 @@ impl App {
         narrow(self)
     }
 
+    pub fn compact_nav(&self) -> bool {
+        compact_nav(self)
+    }
+
+    pub fn tabbed_panels(&self) -> bool {
+        tabbed_panels(self)
+    }
+
+    pub fn top_actions_labeled(&self) -> bool {
+        top_actions_labeled(self)
+    }
+
+    /// Whether the compact rail's floating project tree is open.
+    pub fn compact_tree_open(&self) -> bool {
+        compact_nav(self)
+            && self.settings.new_navigation.project_sidebar()
+            && self.layout.narrow.compact_tree_open
+    }
+
+    /// Opens or closes the compact rail's floating project tree.
+    pub fn set_compact_tree(&mut self, open: bool, tx: &mut Tx) {
+        if !compact_nav(self) || !self.settings.new_navigation.project_sidebar() {
+            if self.layout.narrow.compact_tree_open {
+                self.layout.narrow.compact_tree_open = false;
+            }
+            return;
+        }
+        if self.layout.narrow.compact_tree_open != open {
+            self.layout.narrow.compact_tree_open = open;
+            tx.instant();
+        }
+    }
+
     pub fn shows_sidebar(&self) -> bool {
         shows_sidebar(self)
     }
@@ -657,7 +721,7 @@ impl App {
     }
 
     pub fn place_narrow(&mut self, session: &str, key: &str, was: (crate::panels::state::Visibility, bool)) -> bool {
-        if !narrow(self) {
+        if !narrow(self) && !tabbed_panels(self) {
             return false;
         }
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -721,7 +785,7 @@ impl Feature<App> for NarrowFeature {
         }
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("narrow.sheet")
-                .with_is_open(crate::narrow::narrow)
+                .with_is_open(|s| crate::narrow::narrow(s) || crate::narrow::tabbed_panels(s))
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     sheet::layer(s, p, cx)

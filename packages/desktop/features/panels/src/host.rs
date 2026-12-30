@@ -65,6 +65,11 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn narrow(&self) -> bool {
         false
     }
+    /// Whether the side and bottom panes fold into the session's tabs: narrow windows and the
+    /// 768–959 pt tabbed tier. Stored visibility is preserved until the window widens again.
+    fn panels_folded(&self) -> bool {
+        self.narrow()
+    }
     /// Whether a Storybook stage is currently mounted over the window.
     fn stage_active(&self) -> bool {
         false

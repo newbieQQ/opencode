@@ -58,6 +58,11 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn layout_has_sidebar(&self) -> bool {
         false
     }
+    /// Whether this is a wide window below the 960 pt tabbed-panel tier: the side region folds
+    /// into the session's tabs, reusing the narrow view switcher without mobile chrome.
+    fn tabbed_panels(&self) -> bool {
+        false
+    }
     /// Whether the Settings screen currently covers the active route.
     fn settings_open(&self) -> bool {
         false

@@ -41,6 +41,7 @@ pub(crate) struct Group {
 /// A new session in `project` on `server`, as the project's own New session does.
 pub(crate) fn new_session(s: &mut App, server: &ServerKey, project: &Project, tx: &mut Tx) {
     tx.instant();
+    s.set_compact_tree(false, tx);
     crate::projects::ProjectsHost::open_draft_in(s, server, &project.directory, tx);
 }
 
@@ -110,6 +111,7 @@ pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
             "fold" => (g.fold)(s, tx),
             "edit" => {
                 if let Some(pr) = project {
+                    s.set_compact_tree(false, tx);
                     s.open_project_settings(&g.server, &pr.id, tx);
                 }
             }

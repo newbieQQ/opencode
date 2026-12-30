@@ -104,7 +104,7 @@ pub fn seed_narrow(s: &mut App, css_width: f32) {
         let width = if crate::narrow::machine::is_narrow_viewport(raw_width, height, touch) {
             raw_width
         } else {
-            raw_width.min(crate::narrow::machine::BREAKPOINT)
+            crate::narrow::machine::layout_width(raw_width)
         };
         let narrow = s.layout.narrow.measure_viewport(width, height, touch);
         session_view::style::set_narrow(narrow);

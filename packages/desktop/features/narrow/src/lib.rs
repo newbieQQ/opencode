@@ -22,9 +22,9 @@ use rune::{Key, KeyEvent, Tx, WakeKey};
 
 pub use host::{NarrowChrome, NarrowHost, NarrowTab, NarrowTabStatus, TabStatus};
 pub use machine::{
-    BREAKPOINT, CONVERSATION, LANDSCAPE_HEIGHT_BREAKPOINT, Mode, ModeEffect, ModeEvent, MoreDrawer, MoreEvent, Nested,
-    PENDING_TTL, Presence, PresenceEffect, PresenceEvent, SLIDE_OUT, TABS_CLOSE_TIMEOUT, TabsDrawer, TabsEffect,
-    TabsEvent, View, ViewEffect, ViewEvent, is_narrow_viewport,
+    BREAKPOINT, COMPACT_BREAKPOINT, CONVERSATION, LANDSCAPE_HEIGHT_BREAKPOINT, Mode, ModeEffect, ModeEvent, MoreDrawer, MoreEvent, Nested,
+    PENDING_TTL, Presence, PresenceEffect, PresenceEvent, SLIDE_OUT, TABBED_BREAKPOINT, TABS_CLOSE_TIMEOUT, TOP_ACTIONS_BREAKPOINT, TabsDrawer, TabsEffect,
+    TabsEvent, View, ViewEffect, ViewEvent, is_narrow_viewport, layout_width,
 };
 pub use session::{Kind, MORE_SHEET, NarrowView};
 pub use tabs::SHEET as TABS_SHEET;
@@ -84,6 +84,8 @@ pub struct Narrow {
     pub tabs_presence: Presence,
     pub more: MoreDrawer,
     pub more_presence: Presence,
+    /// Islands compact rail: the floating project tree is open while `compact_nav` holds.
+    pub compact_tree_open: bool,
     pub(crate) pull: sheet::Pull,
     wakes: WakeKeys,
 }
@@ -110,6 +112,30 @@ impl Narrow {
 
     pub fn is_narrow(&self) -> bool {
         self.mode.get() == Mode::Narrow
+    }
+
+    /// Islands compact navigation: below 1200 CSS px the project tree becomes a compact rail.
+    pub fn is_compact(&self) -> bool {
+        if self.is_narrow() {
+            return false;
+        }
+        let width = self.width.get();
+        width > 0.0 && width < COMPACT_BREAKPOINT
+    }
+
+    /// Islands tabbed panels: below 960 CSS px the side region folds into the session's tabs.
+    pub fn is_tabbed(&self) -> bool {
+        if self.is_narrow() {
+            return false;
+        }
+        let width = self.width.get();
+        width > 0.0 && width < TABBED_BREAKPOINT
+    }
+
+    /// Top actions keep their text labels from 1320 CSS px up (before measurement, keep them).
+    pub fn top_actions_labeled(&self) -> bool {
+        let width = self.width.get();
+        width <= 0.0 || width >= TOP_ACTIONS_BREAKPOINT
     }
 
     /// The shell's width at the last layout.
@@ -191,7 +217,7 @@ pub fn select_narrow_view(host: &mut dyn NarrowHost, session: &str, view: &str, 
 /// Returns `true` when the window is narrow (so the caller restores the side/bottom pane
 /// visibility from before opening `key`).
 pub fn place_narrow(host: &mut dyn NarrowHost, session: &str, key: &str) -> bool {
-    if !narrow(host) {
+    if !narrow(host) && !host.tabbed_panels() {
         return false;
     }
     if let Some(view) = session::view_for_tab(host, key) {
@@ -364,7 +390,7 @@ pub fn follow_route(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
     if more {
         more_drawer(host, MoreEvent::Close, tx);
     }
-    narrow(host) && (view || tabs || more)
+    (narrow(host) || host.tabbed_panels()) && (view || tabs || more)
 }
 
 /// Runs the machines' clocks and catches routes set outside session navigation.
@@ -422,7 +448,7 @@ pub fn poll(host: &mut dyn NarrowHost, now: f64, tx: &mut Tx) -> bool {
 
 /// Escape closes an open drawer, as corvu's does.
 pub fn key(host: &mut dyn NarrowHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key != Key::Escape || !narrow(host) {
+    if ev.key != Key::Escape || (!narrow(host) && !host.tabbed_panels()) {
         return false;
     }
     if host.narrow_state().tabs.is_open() {

@@ -509,7 +509,7 @@ fn wordmark_rect(s: &App, cx: &Cx<App>, safe: [f32; 4]) -> ([f32; 2], [f32; 4]) 
     let c = super::chrome();
     let inset = if s.narrow() { 1.0 } else if s.settings.new_navigation.project_sidebar() { 5.0 } else { 8.0 };
     let sidebar_open = *s.sidebar_open && s.shows_sidebar();
-    let rail = if s.narrow() || s.settings.new_navigation.rail().is_empty() { 0.0 } else { super::titlebar::rail_width(sidebar_open) };
+    let rail = if s.narrow() || s.compact_nav() || s.settings.new_navigation.rail().is_empty() { 0.0 } else { super::titlebar::rail_width(sidebar_open) };
     let main_x = match *s.gestures.sidebar_drag {
         super::sidebar::Resize::Dragging(from) if sidebar_open => from,
         _ => s.sidebar_shown_w(),

@@ -155,7 +155,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         let (uw, uh) = cx.unoccluded_viewport_size();
         if uw.is_finite() && uw > 0.0 { s.layout.narrow.measure_viewport(uw, uh, true) } else { was_narrow }
     } else {
-        let width = cx.layout_with("zoom", move |r| r[2].min(crate::narrow::machine::BREAKPOINT));
+        let width = cx.layout_with("zoom", move |r| crate::narrow::machine::layout_width(r[2]));
         #[cfg(target_arch = "wasm32")]
         let desktop_narrow = width.map_or(was_narrow, |w| s.layout.narrow.measure_viewport(w, 0.0, false));
         #[cfg(not(target_arch = "wasm32"))]
@@ -406,7 +406,7 @@ pub(crate) fn session_timeline_visible(s: &App) -> bool {
     let Route::Session { id, .. } = &*s.route else {
         return false;
     };
-    if s.narrow() && s.fixture_run.stage.is_none() && crate::narrow::narrow_view(s) != crate::narrow::machine::CONVERSATION {
+    if (s.narrow() || s.tabbed_panels()) && s.fixture_run.stage.is_none() && crate::narrow::narrow_view(s) != crate::narrow::machine::CONVERSATION {
         return false;
     }
     !s.loading_session(id) && s.displayed_session(id) == Some(id.as_str())
@@ -424,10 +424,13 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     let side_tabs = s.shows_sidebar();
     // A narrow window's panel runs edge to edge, 1 pt clear for its outline (`--shell-inline-inset`).
     let tree = s.settings.new_navigation.project_sidebar() && !s.narrow();
-    let rail = !s.settings.new_navigation.rail().is_empty() && !s.narrow();
+    // Islands compact navigation (<1200 pt): the project tree becomes one 64 pt rail, replacing the
+    // separate 48 pt rail and keeping its tree behind a floating overlay.
+    let compact = s.compact_nav() && tree;
+    let rail = !s.settings.new_navigation.rail().is_empty() && !s.narrow() && !compact;
     let inset = if s.narrow() { 1.0 } else if tree { 5.0 } else { 8.0 };
     let radius = if tree { 14.0 } else { 10.0 };
-    let open = *s.sidebar_open && side_tabs;
+    let open = *s.sidebar_open && side_tabs && !compact;
     // The side region's width comes from the row's while it's open or sliding shut (it keeps the
     // last as the far end of a close's travel); shut, nothing reads it, so a resize runs no view.
     // Opening reads it fresh, in the frame it opens.
@@ -658,9 +661,10 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         root = root.child(handle);
     }
     // Without a titlebar row, the toggle rides the sidebar header's line (`sidebar-toggle.tsx`).
-    if side_tabs && chrome().sidebar_header() {
+    if side_tabs && chrome().sidebar_header() && !compact {
         root = root.child(sidebar_toggle(s, p, *s.sidebar_open, w));
     }
+    root = root.children(sidebar::compact_tree_overlay(s, p));
     let foot_clear = safe_area::shell_foot_clear(sb.foot_clear, kb, chrome(), cx);
     // Full-width row hosting `window-main` + optional `window.right` below the pinned titlebar band.
     // `window-main` MUST omit `.w_full()`: in Taffy an explicit `width: 100%` inside a flex row

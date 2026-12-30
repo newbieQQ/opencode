@@ -34,6 +34,8 @@ pub(super) use peek_chrome::{collapsed_width, sidebar_toggle, toggle_button};
 pub const SIDEBAR_W: f32 = 240.0;
 pub const SIDEBAR_MIN: f32 = 136.0;
 pub const SIDEBAR_MAX: f32 = 640.0;
+/// Islands compact navigation: the merged project rail width below 1200 pt.
+pub const COMPACT_RAIL_W: f32 = 64.0;
 /// The sidebar's start and end padding (`--sidebar-inset-start`, `--sidebar-inset-end`).
 pub(crate) const INSET_START: f32 = 11.0;
 pub(crate) const INSET_END: f32 = 3.0;
@@ -115,6 +117,10 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     if !s.shows_sidebar() {
         lv.dock.cancel();
         return aside.w(GAP_ROOM).clip_soft(0.0).a11y_hidden();
+    }
+    if s.compact_nav() && s.settings.new_navigation.project_sidebar() {
+        lv.dock.cancel();
+        return compact_rail(s, p, aside);
     }
     let dragging = matches!(*s.gestures.sidebar_drag, Resize::Dragging(_));
     let (w, open, peek) = (effective_w(s), *s.sidebar_open, s.peek_state());
@@ -224,6 +230,114 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     }
 }
 
+/// Islands compact navigation (<1200 pt): one 64 pt rail replacing the separate 48 pt rail and
+/// the 240 pt project tree. The tree opens as a floating overlay from the expand button or any
+/// project shortcut.
+fn compact_rail(s: &App, p: &Pal, aside: El) -> El {
+    let open = s.compact_tree_open();
+    let settings = s.settings_open();
+    let btn = |key: &str, label: String, child: El, pressed: bool| -> El {
+        let mut b = row()
+            .key(key.to_owned())
+            .role("button")
+            .label(label)
+            .size(40.0, 40.0)
+            .radius(11.0)
+            .focus_inset(p)
+            .center()
+            .hover(if pressed { Color::TRANSPARENT } else { p.hover })
+            .press_color(p.icon)
+            .child(child);
+        if pressed { b = b.fill(p.pressed); }
+        b
+    };
+    let mut items = vec![
+        btn(
+            "compact-expand",
+            t!("rune.a11y.sidebar").to_owned(),
+            icon(&ic::SIDEBAR, 18.0).color(if open { p.icon } else { p.icon_muted }),
+            open,
+        )
+        .help(t!("rune.a11y.sidebar"))
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            let next = !s.compact_tree_open();
+            s.set_compact_tree(next, tx);
+        }),
+        btn("compact-new", t!("command.session.new").to_owned(), icon(&ic::PLUS, 18.0).color(p.icon_muted), false)
+            .help(t!("command.session.new"))
+            .on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)),
+        btn("compact-search", s.search_label().to_owned(), icon(&ic::MAGNIFYING_GLASS, 18.0).color(p.icon_muted), false)
+            .help(s.search_label())
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                s.close_settings();
+                s.open_session_search(tx);
+            }),
+        el().key("compact-sep").w(24.0).h(1.0).fill(p.border),
+    ];
+    let active_project = s.active_session_id().and_then(|id| s.session_untracked(id)).map(|info| info.project.clone()).unwrap_or_default();
+    for project in s.projects.iter().filter(|p| !p.id.is_empty() && p.id != "global").take(4) {
+        let label = project.name.clone();
+        let badge = crate::icons::badge_at(s, p, Some(project), &label, 24.0);
+        let pressed = active_project.as_str() == project.id.as_str();
+        items.push(
+            btn(&format!("compact-project-{}", project.id), label.clone(), badge, pressed)
+                .help(label)
+                .on_press(|s: &mut App, tx: &mut Tx| s.set_compact_tree(true, tx)),
+        );
+    }
+    items.push(spacer());
+    items.push(
+        btn(
+            "compact-settings",
+            t!("sidebar.settings").to_owned(),
+            icon(&ic::SETTINGS_GEAR, 18.0).color(if settings { p.icon } else { p.icon_muted }),
+            settings,
+        )
+        .help(t!("sidebar.settings"))
+        .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)),
+    );
+    let inner = col()
+        .key("compact-rail")
+        .w(COMPACT_RAIL_W - 5.0)
+        .ml(5.0)
+        .mt(chrome().top())
+        .mb(5.0)
+        .pt(5.0)
+        .pb(8.0)
+        .gap(5.0)
+        .items_center()
+        .radius(14.0)
+        .fill(p.bg_base)
+        .border(1.0, p.border_muted)
+        .children(items);
+    aside.w(COMPACT_RAIL_W + GAP_ROOM).child(inner)
+}
+
+/// The compact rail's floating project tree: a click-catching scrim and a 268 pt panel reusing
+/// the regular project-tree contents.
+pub(super) fn compact_tree_overlay(s: &App, p: &Pal) -> Vec<El> {
+    if !s.compact_tree_open() {
+        return Vec::new();
+    }
+    let top = chrome().top();
+    let shade = el()
+        .key("compact-tree-backdrop")
+        .pin(Some(0.0), Some(top), Some(0.0), Some(0.0))
+        .fill(p.shadow.alpha(0.25))
+        .on_press(|s: &mut App, tx: &mut Tx| s.set_compact_tree(false, tx));
+    let tree = col()
+        .key("compact-tree")
+        .pin(Some(COMPACT_RAIL_W + 5.0), Some(top), None, Some(5.0))
+        .w(268.0)
+        .fill(p.bg_base)
+        .radius(14.0)
+        .clip_rounded(14.0)
+        .border(1.0, p.border_muted)
+        .box_shadow(Shadow { blur: 24.0, color: p.shadow.alpha(0.35), ..Shadow::default() })
+        .child(contents_region(s, p, 6.0, false));
+    vec![shade, tree]
+}
+
 /// How far the aside reaches past the sidebar into the gap before the panel (`--shell-inline-inset`).
 pub(crate) const GAP_ROOM: f32 = 8.0;
 
@@ -273,6 +387,9 @@ fn width_limit(s: &App) -> f32 {
 
 /// Effective sidebar width without subscribing to `s.sidebar_w`.
 fn effective_w_untracked(s: &App) -> f32 {
+    if s.compact_nav() && s.settings.new_navigation.project_sidebar() {
+        return COMPACT_RAIL_W;
+    }
     let base = *rune::Tracked::untracked(&s.sidebar_w);
     if matches!(rune::Tracked::untracked(&s.gestures.sidebar_drag), Resize::Dragging(_))
         && let Some(w) = s.kernel.slots.untracked(&SIDEBAR_LIVE).drag.get().current_value()
