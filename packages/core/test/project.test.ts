@@ -3,14 +3,17 @@ import { $ } from "bun"
 import { eq } from "drizzle-orm"
 import fs from "fs/promises"
 import path from "path"
-import { Duration, Effect, Fiber, Layer, PlatformError, Sink, Stream } from "effect"
+import { DateTime, Duration, Effect, Fiber, Layer, PlatformError, Sink, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpawner"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Automation } from "@opencode/schema/automation"
+import { AutomationTable } from "@opencode/core/automation/sql"
 import { Bus } from "@opencode/core/bus"
 import { Worktree } from "@opencode/schema/worktree"
+import { WorktreeTable } from "@opencode/core/worktree/sql"
 import { Database } from "@opencode/core/database/database"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Location } from "@opencode/core/location"
@@ -926,6 +929,301 @@ describe("Project.resolve", () => {
           expect(yield* Effect.promise(() => Bun.file(path.join(oldSnapshot, "HEAD")).exists())).toBe(false)
         }).pipe(Effect.provide(layer))
       }),
+  )
+
+  it.live("keeps ordinary legacy clones unmanaged when migrating without sessions", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      const main = yield* tmpdirScoped()
+      const clone = yield* tmpdirScoped()
+      const legacyID = remoteID("github.com/Acme/App")
+      yield* Effect.promise(async () => {
+        await initRepo(main.path, { commit: true, remote: "git@github.com:Acme/App.git" })
+        await $`git clone --no-hardlinks ${main.path} ${clone.path}`.quiet()
+      })
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: legacyID, worktree: abs(main.path), vcs: "git", sandboxes: [] })
+        .run()
+      yield* db
+        .insert(WorktreeTable)
+        .values({ project_id: legacyID, directory: abs(clone.path) })
+        .run()
+
+      const resolved = yield* project.resolve(abs(main.path))
+
+      const rows = yield* db.select().from(WorktreeTable).where(eq(WorktreeTable.project_id, resolved.id)).all()
+      expect(rows.find((row) => row.directory === clone.path)?.strategy).toBeNull()
+    }),
+  )
+
+  const migration = AppNodeBuilder.build(
+    LayerNode.group([Project.node, Session.node, SessionProjector.node, Database.node, Bus.node, Global.node]),
+  )
+  const recordedSession = (projectID: Project.ID, directory: AbsolutePath) => ({
+    id: Session.ID.create(),
+    project_id: projectID,
+    directory,
+    slug: path.basename(directory),
+    version: "1",
+    time_updated: 30,
+  })
+  const resolvedDirectories = Effect.fnUntraced(function* () {
+    const bus = yield* Bus.Service
+    const events: AbsolutePath[] = []
+    yield* bus.subscribe(Worktree.Event.Resolved).pipe(
+      Stream.runForEach((event) => Effect.sync(() => events.push(event.data.directory))),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    return events
+  })
+  const legacyWorktree = Effect.fnUntraced(function* (nested = false) {
+    const tmp = yield* tmpdirScoped()
+    const parent = nested ? tmp : yield* tmpdirScoped()
+    const linked = abs(path.join(parent.path, nested ? ".worktrees" : "", "linked"))
+    yield* Effect.promise(async () => {
+      await initRepo(tmp.path, { commit: true, remote: "git@github.com:Acme/App.git" })
+      await $`git worktree add ${linked} -b wt-legacy`.cwd(tmp.path).quiet()
+    })
+    return {
+      root: abs(tmp.path),
+      linked,
+      legacyID: remoteID("github.com/Acme/App"),
+      normalizedID: remoteID("github.com/acme/app"),
+    }
+  })
+
+  testEffect(Layer.empty).live(
+    "adopts linked worktree sessions, child sessions, and snapshots during legacy remote migration",
+    () =>
+      Effect.gen(function* () {
+        const db = (yield* Database.Service).db
+        const global = yield* Global.Service
+        const project = yield* Project.Service
+        const session = yield* Session.Service
+        const { root, linked, legacyID, normalizedID } = yield* legacyWorktree()
+        const sub = abs(path.join(linked, "packages", "sub"))
+        yield* Effect.promise(() => fs.mkdir(sub, { recursive: true }))
+        const parent = yield* session.create({ location: Location.Ref.make({ directory: linked }) })
+        const nested = yield* session.create({ location: Location.Ref.make({ directory: sub }) })
+        const child = yield* session.create({ parentID: parent.id })
+
+        // Restore the legacy database and snapshot only after session.create has resolved the checkout.
+        yield* db.insert(ProjectTable).values({ id: legacyID, worktree: root, vcs: "git", sandboxes: [] }).run()
+        yield* db
+          .insert(WorktreeTable)
+          .values({ project_id: legacyID, directory: linked, strategy: Worktree.StrategyID.make("git") })
+          .run()
+        yield* db
+          .update(SessionTable)
+          .set({ project_id: legacyID, time_updated: 20 })
+          .where(eq(SessionTable.project_id, normalizedID))
+          .run()
+        yield* db.delete(ProjectTable).where(eq(ProjectTable.id, normalizedID)).run()
+        const snapshot = (id: Project.ID) => path.join(global.data, "snapshot", id, Hash.fast(linked), "HEAD")
+        yield* Effect.promise(() => Bun.write(snapshot(legacyID), "ref: refs/heads/wt-legacy\n"))
+
+        yield* project.resolve(root)
+
+        const adopted = { projectID: normalizedID, time: { updated: DateTime.makeUnsafe(20) } }
+        expect(yield* session.get(parent.id)).toMatchObject(adopted)
+        expect(yield* session.get(nested.id)).toMatchObject({ ...adopted, subpath: "packages/sub" })
+        expect(yield* session.get(child.id)).toMatchObject({ ...adopted, parentID: parent.id })
+        expect(
+          yield* db.select().from(WorktreeTable).where(eq(WorktreeTable.project_id, normalizedID)).all(),
+        ).toContainEqual(expect.objectContaining({ directory: linked, strategy: "git" }))
+        expect(yield* Effect.promise(() => Bun.file(snapshot(normalizedID)).text())).toBe("ref: refs/heads/wt-legacy\n")
+        expect(yield* Effect.promise(() => Bun.file(snapshot(legacyID)).exists())).toBe(false)
+      }).pipe(Effect.provide(migration)),
+  )
+
+  testEffect(Layer.empty).live("uses the nested worktree root for a legacy session's subpath", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      const session = yield* Session.Service
+      const { root, linked, legacyID, normalizedID } = yield* legacyWorktree(true)
+      const directory = abs(path.join(linked, "packages", "sub"))
+      yield* Effect.promise(() => fs.mkdir(directory, { recursive: true }))
+      const created = yield* session.create({ location: Location.Ref.make({ directory }) })
+      yield* db.insert(ProjectTable).values({ id: legacyID, worktree: root, vcs: "git", sandboxes: [] }).run()
+      yield* db.update(SessionTable).set({ project_id: legacyID }).where(eq(SessionTable.id, created.id)).run()
+
+      yield* project.resolve(root)
+
+      expect(yield* session.get(created.id)).toMatchObject({ projectID: normalizedID, subpath: "packages/sub" })
+    }).pipe(Effect.provide(migration)),
+  )
+
+  testEffect(Layer.empty).live("does not adopt other projects from a historical worktree path", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      const { root, linked, legacyID, normalizedID } = yield* legacyWorktree()
+      const sub = abs(path.join(linked, "notes"))
+      const cached = Project.ID.make("cached-project")
+      const dirID = Project.ID.make(Hash.fast(`directory:${linked}`))
+      const markerless = Project.ID.make(Hash.fast(`directory:${sub}`))
+      yield* Effect.promise(() => fs.mkdir(sub))
+      yield* Effect.promise(() => Bun.write(path.join(root, ".git", "opencode"), cached))
+      yield* db
+        .insert(ProjectTable)
+        .values([
+          { id: legacyID, worktree: root, vcs: "git", sandboxes: [] },
+          { id: cached, worktree: linked, vcs: "git", sandboxes: [] },
+          { id: dirID, worktree: linked, vcs: "git", sandboxes: [] },
+          { id: markerless, worktree: sub, sandboxes: [] },
+        ])
+        .run()
+      yield* db
+        .insert(WorktreeTable)
+        .values({ project_id: legacyID, directory: linked, strategy: Worktree.StrategyID.make("git") })
+        .run()
+      yield* db
+        .insert(SessionTable)
+        .values([
+          recordedSession(legacyID, linked),
+          recordedSession(cached, linked),
+          recordedSession(dirID, linked),
+          recordedSession(markerless, sub),
+        ])
+        .run()
+
+      yield* project.resolve(root)
+
+      const rows = yield* db.select({ id: SessionTable.project_id }).from(SessionTable).all()
+      expect(rows.map((row) => row.id).toSorted()).toEqual([normalizedID, cached, dirID, markerless].toSorted())
+    }).pipe(Effect.provide(migration)),
+  )
+
+  testEffect(Layer.empty).live("does not reannounce worktrees for remote or unrelated legacy sessions", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      const { root, linked, legacyID } = yield* legacyWorktree()
+      yield* project.resolve(linked)
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: legacyID, worktree: root, vcs: "git", sandboxes: [], time_archived: 100 })
+        .run()
+      yield* db
+        .insert(SessionTable)
+        .values([
+          { ...recordedSession(legacyID, linked), workspace_id: Workspace.ID.make("wrk_remote") },
+          recordedSession(legacyID, abs(`${linked}-other`)),
+        ])
+        .run()
+      const events = yield* resolvedDirectories()
+
+      yield* project.resolve(root)
+      yield* project.resolve(root)
+      yield* Effect.yieldNow
+
+      expect(events).toEqual([])
+      expect(yield* db.select().from(SessionTable).where(eq(SessionTable.project_id, legacyID)).all()).toHaveLength(2)
+    }).pipe(Effect.provide(migration)),
+  )
+
+  testEffect(Layer.empty).live(
+    "self-heals stranded legacy worktree sessions and automations when archived and worktree already registered",
+    () =>
+      Effect.gen(function* () {
+        const db = (yield* Database.Service).db
+        const project = yield* Project.Service
+        const { root, linked, legacyID, normalizedID } = yield* legacyWorktree()
+        const deleted = abs(path.join(path.dirname(linked), "deleted"))
+        const git = Worktree.StrategyID.make("git")
+        yield* project.resolve(root)
+        yield* db
+          .insert(ProjectTable)
+          .values({ id: legacyID, worktree: root, vcs: "git", sandboxes: [], time_archived: 100 })
+          .run()
+        yield* db
+          .insert(WorktreeTable)
+          .values([
+            { project_id: normalizedID, directory: linked, strategy: git },
+            { project_id: legacyID, directory: deleted, strategy: git },
+          ])
+          .run()
+        yield* db
+          .insert(SessionTable)
+          .values([recordedSession(legacyID, linked), recordedSession(legacyID, deleted)])
+          .run()
+        yield* db
+          .insert(AutomationTable)
+          .values({
+            id: Automation.ID.create(),
+            project_id: legacyID,
+            directory: linked,
+            name: "Linked checkout",
+            trigger: { type: "every", every: "1 hour" },
+            tz: "UTC",
+            action: { type: "shell", command: "git status" },
+            time_updated: 40,
+          })
+          .run()
+        const events = yield* resolvedDirectories()
+
+        yield* project.resolve(root)
+
+        const rows = yield* db.select().from(SessionTable).all()
+        expect(rows).toHaveLength(2)
+        for (const row of rows) expect(row).toMatchObject({ project_id: normalizedID, time_updated: 30 })
+        expect(yield* db.select().from(AutomationTable).get()).toMatchObject({
+          project_id: normalizedID,
+          time_updated: 40,
+        })
+        yield* Effect.yieldNow
+        expect(events.toSorted()).toEqual([linked, deleted].toSorted())
+        events.length = 0
+        yield* project.resolve(root)
+        yield* Effect.yieldNow
+        expect(events).toEqual([])
+
+        // An automation in a subdirectory can outlive its session and be healed by resolving the worktree directly.
+        const sub = abs(path.join(linked, "packages", "sub"))
+        yield* db
+          .update(AutomationTable)
+          .set({ project_id: legacyID, directory: sub, time_updated: 50 })
+          .run()
+        yield* project.resolve(linked)
+        expect(yield* db.select().from(AutomationTable).get()).toMatchObject({
+          project_id: normalizedID,
+          time_updated: 50,
+        })
+        yield* Effect.yieldNow
+        expect(events).toEqual([linked])
+      }).pipe(Effect.provide(migration)),
+  )
+
+  testEffect(Layer.empty).live(
+    "preserves nested worktree subpath when concurrent resolves race during legacy migration",
+    () =>
+      Effect.gen(function* () {
+        const db = (yield* Database.Service).db
+        const project = yield* Project.Service
+        const { root, linked, legacyID, normalizedID } = yield* legacyWorktree(true)
+        const sub = abs(path.join(linked, "packages", "sub"))
+        yield* Effect.promise(() => fs.mkdir(sub, { recursive: true }))
+        yield* db
+          .insert(ProjectTable)
+          .values({ id: legacyID, worktree: root, vcs: "git", sandboxes: [] })
+          .run()
+        yield* db
+          .insert(WorktreeTable)
+          .values([
+            { project_id: legacyID, directory: root, strategy: Worktree.StrategyID.make("git") },
+            { project_id: legacyID, directory: linked, strategy: Worktree.StrategyID.make("git") },
+          ])
+          .run()
+        yield* db.insert(SessionTable).values(recordedSession(legacyID, sub)).run()
+
+        yield* Effect.all([project.resolve(root), project.resolve(linked)], { concurrency: "unbounded" })
+
+        const row = yield* db.select().from(SessionTable).get()
+        expect(row).toMatchObject({ project_id: normalizedID, path: "packages/sub" })
+      }).pipe(Effect.provide(migration)),
   )
 
   it.live("adopts both legacy mixed-case and .git/opencode ids without breaking unborn or v1-only adoption", () =>

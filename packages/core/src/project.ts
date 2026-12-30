@@ -2,12 +2,14 @@ export * as Project from "./project.js"
 
 import { Cache, Context, Duration, Effect, Exit, Layer, Option, Schedule, Schema, Scope } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, notLike, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, notLike, or, sql } from "drizzle-orm"
 import path, { type PlatformPath } from "path"
 import { AbsolutePath, RelativePath } from "./schema.js"
+import { AutomationTable } from "./automation/sql.js"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
 import { EnvironmentHost } from "./environment/host.js"
+import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { WorkspaceConnector } from "./environment/workspace-connector.js"
 import { Workspace } from "@opencode/schema/workspace"
 import { Worktree } from "@opencode/schema/worktree"
@@ -216,7 +218,7 @@ const layer = Layer.effect(
     const scratchRoot = path.join(yield* fs.resolve(global.data), "scratch")
 
     const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
-    const announcing = new Set<string>()
+    const announceLocks = KeyedMutex.makeUnsafe<ID>()
     const refreshingIcons = new Set<ID>()
     const migrateSnapshot = Effect.fnUntraced(function* (fromID: ID, toID: ID, directory: AbsolutePath) {
       const worktree = yield* fs.realPath(directory).pipe(Effect.catch(() => fs.resolve(directory)))
@@ -228,6 +230,34 @@ const layer = Layer.effect(
       yield* fs.ensureDir(path.dirname(target))
       yield* fs.rename(source, target)
     })
+
+    const pendingLegacy = (projectID: ID, directory?: AbsolutePath) => {
+      const within = (column: typeof SessionTable.directory | typeof AutomationTable.directory) => {
+        if (!directory) return
+        // Session paths use storage separators, while automation paths use native ones.
+        const prefix = sql.param(path.join(directory, path.sep), column)
+        return or(eq(column, directory), sql`instr(${column}, ${prefix}) = 1`)
+      }
+      return db
+        .select({ projectID: SessionTable.project_id })
+        .from(SessionTable)
+        .where(
+          and(
+            eq(SessionTable.project_id, projectID),
+            isNull(SessionTable.workspace_id),
+            within(SessionTable.directory),
+          ),
+        )
+        .unionAll(
+          db
+            .select({ projectID: AutomationTable.project_id })
+            .from(AutomationTable)
+            .where(and(eq(AutomationTable.project_id, projectID), within(AutomationTable.directory))),
+        )
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie)
+    }
 
     const persist = Effect.fnUntraced(function* (
       project: Resolved,
@@ -375,93 +405,118 @@ const layer = Layer.effect(
           directory: project.directory,
           strategy: project.vcs.type === "git" ? Worktree.StrategyID.make("git") : undefined,
         })
-      // A missing directory row means this directory's resolution is a new durable
-      // fact. The row insert commits atomically with the event, so a crash between
-      // checks retries on the next resolve instead of stranding the announcement.
-      // The in-flight set keeps concurrent resolves from publishing the same fact
-      // twice.
-      for (const item of directories) {
-        const key = item.projectID + "\u0000" + item.directory
-        if (announcing.has(key)) continue
-        announcing.add(key)
-        yield* Effect.gen(function* () {
-          const stored = yield* db
-            .select({ directory: WorktreeTable.directory })
-            .from(WorktreeTable)
-            .where(and(eq(WorktreeTable.project_id, item.projectID), eq(WorktreeTable.directory, item.directory)))
-            .get()
-            .pipe(Effect.orDie)
-          if (stored) return
-          if (legacy && legacy !== item.projectID) {
-            yield* migrateSnapshot(legacy, item.projectID, item.directory).pipe(Effect.ignore)
+
+      // Worktree.refresh may already have registered the new ID without announcing
+      // the ownership change. An archived project can still have records to adopt.
+      // Serialize announcements per project so concurrent resolves keep child-before-ancestor order.
+      yield* announceLocks.withLock(project.id)(
+        Effect.gen(function* () {
+          const pending = legacyRow && (yield* pendingLegacy(legacyRow.id))
+          if (legacyRow && (!existing || pending)) {
+            const rows = yield* db
+              .select({ directory: WorktreeTable.directory, strategy: WorktreeTable.strategy })
+              .from(WorktreeTable)
+              .where(inArray(WorktreeTable.project_id, [legacyRow.id, project.id]))
+              .all()
+              .pipe(Effect.orDie)
+            const known = new Set(directories.map((item) => item.directory))
+            for (const row of rows) {
+              if (known.has(row.directory)) continue
+              known.add(row.directory)
+              // A null strategy identifies an unmanaged checkout, including another clone.
+              directories.push({ projectID: project.id, directory: row.directory, strategy: row.strategy ?? undefined })
+            }
+            // The first matching resolution owns the session's subpath. Visit children before their ancestors.
+            directories.sort((a, b) => b.directory.length - a.directory.length)
           }
-          const directory = AbsolutePath.make(yield* fs.resolve(item.directory))
-          const dirID = directoryID(directory)
-          const markerless = yield* db
-            .select({ id: ProjectTable.id, directory: ProjectTable.worktree })
-            .from(ProjectTable)
-            .where(
-              and(
-                isNull(ProjectTable.vcs),
-                gte(ProjectTable.worktree, directory),
-                lte(ProjectTable.worktree, AbsolutePath.make(directory + "\uffff")),
-              ),
+          // The row insert commits atomically with the event.
+          for (const item of directories) {
+            const stored = yield* db
+              .select({ directory: WorktreeTable.directory })
+              .from(WorktreeTable)
+              .where(and(eq(WorktreeTable.project_id, item.projectID), eq(WorktreeTable.directory, item.directory)))
+              .get()
+              .pipe(Effect.orDie)
+            // A remaining legacy record can be outside every known checkout.
+            if (stored && (!pending || !(yield* pendingLegacy(pending.projectID, item.directory)))) continue
+            if (legacy && legacy !== item.projectID) {
+              yield* migrateSnapshot(legacy, item.projectID, item.directory).pipe(Effect.ignore)
+            }
+            const identity = yield* WorktreeDirectory.identity(fs, item.directory)
+            const announce = (previous: ID, adopted?: ID[]) =>
+              bus.publish(
+                Worktree.Event.Resolved,
+                {
+                  projectID: item.projectID,
+                  directory: item.directory,
+                  previous,
+                  ...(adopted?.length ? { adopted } : {}),
+                },
+                {
+                  commit: () =>
+                    db
+                      .insert(WorktreeTable)
+                      .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy, identity })
+                      .onConflictDoNothing()
+                      .run()
+                      .pipe(Effect.orDie, Effect.asVoid),
+                },
+              )
+            // A historical path may now belong to another checkout. Only discovery can establish additional owners.
+            if (legacyRow && item.directory !== project.canonical && item.directory !== project.directory) {
+              yield* announce(legacyRow.id)
+              continue
+            }
+            const directory = AbsolutePath.make(yield* fs.resolve(item.directory))
+            const dirID = directoryID(directory)
+            const markerless = yield* db
+              .select({ id: ProjectTable.id, directory: ProjectTable.worktree })
+              .from(ProjectTable)
+              .where(
+                and(
+                  isNull(ProjectTable.vcs),
+                  gte(ProjectTable.worktree, directory),
+                  lte(ProjectTable.worktree, AbsolutePath.make(directory + "\uffff")),
+                ),
+              )
+              .all()
+              .pipe(Effect.orDie)
+            const adopted = yield* Effect.filter(markerless, (candidate) =>
+              Effect.gen(function* () {
+                if (candidate.id === item.projectID) return false
+                if (!FSUtil.contains(directory, candidate.directory)) return false
+                const found = yield* fs
+                  .up({ targets: [".git", ".hg"], start: candidate.directory, stop: directory, mode: "first" })
+                  .pipe(Effect.orElseSucceed(() => []))
+                if (!found[0]) return false
+                return (yield* fs.resolve(path.dirname(found[0]))) === directory
+              }),
             )
-            .all()
-            .pipe(Effect.orDie)
-          const adopted = yield* Effect.filter(markerless, (candidate) =>
-            Effect.gen(function* () {
-              if (candidate.id === item.projectID) return false
-              if (!FSUtil.contains(directory, candidate.directory)) return false
-              const found = yield* fs
-                .up({ targets: [".git", ".hg"], start: candidate.directory, stop: directory, mode: "first" })
-                .pipe(Effect.orElseSucceed(() => []))
-              if (!found[0]) return false
-              return (yield* fs.resolve(path.dirname(found[0]))) === directory
-            }),
-          )
-          const dirRow =
-            legacy && dirID !== item.projectID
-              ? yield* db
-                  .select({ id: ProjectTable.id })
-                  .from(ProjectTable)
-                  .where(eq(ProjectTable.id, dirID))
-                  .get()
-                  .pipe(Effect.orDie)
-              : undefined
-          const fallbackPrevious = item.projectID === dirID ? ID.global : dirID
-          const cachedPrevious = project.previous && project.previous !== legacy ? project.previous : undefined
-          const resolvedPrevious = legacyRow
-            ? legacyRow.id
-            : (cachedPrevious ?? (dirRow ? dirID : (project.previous ?? fallbackPrevious)))
-          const adoptedIDs = [
-            ...new Set([
-              ...adopted.map((candidate) => candidate.id),
-              ...(legacyRow && cachedPrevious && cachedPrevious !== item.projectID ? [cachedPrevious] : []),
-              ...(legacyRow && dirRow && dirID !== item.projectID ? [dirID] : []),
-            ]),
-          ]
-          const identity = yield* WorktreeDirectory.identity(fs, item.directory)
-          yield* bus.publish(
-            Worktree.Event.Resolved,
-            {
-              projectID: item.projectID,
-              directory: item.directory,
-              previous: resolvedPrevious,
-              ...(adoptedIDs.length ? { adopted: adoptedIDs } : {}),
-            },
-            {
-              commit: () =>
-                db
-                  .insert(WorktreeTable)
-                  .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy, identity })
-                  .onConflictDoNothing()
-                  .run()
-                  .pipe(Effect.orDie, Effect.asVoid),
-            },
-          )
-        }).pipe(Effect.ensuring(Effect.sync(() => announcing.delete(key))))
-      }
+            const dirRow =
+              legacy && dirID !== item.projectID
+                ? yield* db
+                    .select({ id: ProjectTable.id })
+                    .from(ProjectTable)
+                    .where(eq(ProjectTable.id, dirID))
+                    .get()
+                    .pipe(Effect.orDie)
+                : undefined
+            const fallbackPrevious = item.projectID === dirID ? ID.global : dirID
+            const cachedPrevious = project.previous && project.previous !== legacy ? project.previous : undefined
+            const resolvedPrevious = legacyRow
+              ? legacyRow.id
+              : (cachedPrevious ?? (dirRow ? dirID : (project.previous ?? fallbackPrevious)))
+            const adoptedIDs = [
+              ...new Set([
+                ...adopted.map((candidate) => candidate.id),
+                ...(legacyRow && cachedPrevious && cachedPrevious !== item.projectID ? [cachedPrevious] : []),
+                ...(legacyRow && dirRow && dirID !== item.projectID ? [dirID] : []),
+              ]),
+            ]
+            yield* announce(resolvedPrevious, adoptedIDs)
+          }
+        }),
+      )
       if (legacyRow && legacyRow.time_archived === null) {
         const archived = yield* db
           .update(ProjectTable)
