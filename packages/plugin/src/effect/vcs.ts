@@ -24,6 +24,17 @@ export interface VcsDiffInput extends VcsScope {
   readonly untracked?: Vcs.Untracked
 }
 
+export interface VcsLogInput extends VcsScope {
+  readonly limit?: number
+  readonly cursor?: string
+  readonly search?: string
+  readonly branches?: Vcs.LogBranches
+}
+
+export interface VcsCommitInput extends VcsScope {
+  readonly hash: string
+}
+
 export interface VcsDefinition {
   readonly id: string
   readonly name: string
@@ -33,6 +44,8 @@ export interface VcsDefinition {
   readonly branches: (input: VcsBranchesInput) => Effect.Effect<Vcs.BranchList, unknown>
   readonly status: (input: VcsScope) => Effect.Effect<readonly Vcs.FileStatus[], unknown>
   readonly diff: (input: VcsDiffInput) => Effect.Effect<readonly FileDiff.Info[], unknown>
+  readonly log?: (input: VcsLogInput) => Effect.Effect<Vcs.CommitLog, unknown>
+  readonly commit?: (input: VcsCommitInput) => Effect.Effect<Vcs.CommitDetail, unknown>
 }
 
 export interface VcsDomain extends Omit<VcsApi<unknown>, "init"> {

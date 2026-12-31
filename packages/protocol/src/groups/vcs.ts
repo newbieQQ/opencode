@@ -32,6 +32,19 @@ const DiffQuery = Schema.Struct({
   untracked: optional(Vcs.Untracked),
 })
 
+const LogQuery = Schema.Struct({
+  ...LocationQuery.fields,
+  limit: Schema.NumberFromString.pipe(Schema.decodeTo(PositiveInt), Schema.optional),
+  cursor: optional(Schema.String),
+  search: optional(Schema.String),
+  branches: optional(Vcs.LogBranches),
+})
+
+const CommitQuery = Schema.Struct({
+  ...LocationQuery.fields,
+  hash: Schema.String,
+})
+
 export const VcsGroup = HttpApiGroup.make("server.vcs")
   .add(
     HttpApiEndpoint.post("vcs.init", "/api/vcs/init", {
@@ -120,6 +133,38 @@ export const VcsGroup = HttpApiGroup.make("server.vcs")
           summary: "VCS diff",
           description:
             "Diff HEAD to the working copy (working), the base merge-base to the working copy (branch), or the base merge-base to HEAD (committed). Omitting base preserves repository-default comparison; supplying it overrides the comparison without saving it.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.get("vcs.log", "/api/experimental/vcs/log", {
+      query: LogQuery,
+      success: Location.response(Vcs.CommitLog),
+      error: ServiceUnavailableError,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.vcs.log",
+          summary: "VCS commit log",
+          description:
+            "Read a page of commits and worktree summaries for the requested location, optionally filtered by search text or branch scope. Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.get("vcs.commit", "/api/experimental/vcs/commit", {
+      query: CommitQuery,
+      success: Location.response(Vcs.CommitDetail),
+      error: [InvalidRequestError, ServiceUnavailableError],
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.vcs.commit",
+          summary: "VCS commit detail",
+          description:
+            "Read one commit's metadata and changed files for the requested location. Experimental: may change without compatibility guarantees.",
         }),
       ),
   )

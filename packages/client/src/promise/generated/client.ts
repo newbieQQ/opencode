@@ -389,6 +389,10 @@ import type {
   VcsBranchListOutput,
   VcsDiffInput,
   VcsDiffOutput,
+  ExperimentalVcsLogInput,
+  ExperimentalVcsLogOutput,
+  ExperimentalVcsCommitInput,
+  ExperimentalVcsCommitOutput,
   DebugHeapDumpInput,
   DebugHeapDumpOutput,
   DebugLocationListOutput,
@@ -2409,6 +2413,38 @@ export function make(options: ClientOptions) {
               successStatus: 204,
               declaredStatuses: [400, 401, 404],
               empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      vcs: {
+        log: (input?: ExperimentalVcsLogInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalVcsLogOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/vcs/log`,
+              query: {
+                location: input?.["location"],
+                limit: input?.["limit"],
+                cursor: input?.["cursor"],
+                search: input?.["search"],
+                branches: input?.["branches"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        commit: (input: ExperimentalVcsCommitInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalVcsCommitOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/vcs/commit`,
+              query: { location: input["location"], hash: input["hash"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
             },
             requestOptions,
           ),

@@ -510,6 +510,20 @@ export type VcsFileStatus = {
 
 export type VcsBranchList = Array<string>
 
+export type VcsCommitRefKind = "head" | "local" | "remote" | "tag"
+
+export type VcsWorktreeHead = {
+  directory: string
+  branch?: string
+  head?: string
+  isMain: boolean
+  dirtyCount: number
+  additions: number
+  deletions: number
+}
+
+export type VcsCommitFileStatus = "A" | "M" | "D" | "R"
+
 export type WebSearchID = string
 
 export type WebSearchResult = { url: string; title?: string; content?: string; time: { published?: number } }
@@ -1357,6 +1371,16 @@ export type PushDeviceSettings = { default: PushLevel }
 export type PushBell = { level: PushLevel; until?: number }
 
 export type VcsInfo = { provider?: string; branch: VcsBranch }
+
+export type VcsCommitRef = { name: string; kind: VcsCommitRefKind }
+
+export type VcsCommitFile = {
+  path: string
+  status: VcsCommitFileStatus
+  additions: number
+  deletions: number
+  patch?: string
+}
 
 export type WebSearchProvider = { id: WebSearchID; name: string }
 
@@ -2817,6 +2841,27 @@ export type PushDevice = {
   time: { created: number; updated: number }
 }
 
+export type VcsCommitSummary = {
+  hash: string
+  shortHash: string
+  parents: Array<string>
+  subject: string
+  authorName: string
+  authorEmail: string
+  timestamp: number | "Infinity" | "-Infinity" | "NaN"
+  refs: Array<VcsCommitRef>
+}
+
+export type VcsCommitDetail = {
+  hash: string
+  parents: Array<string>
+  subject: string
+  body?: string
+  authorName: string
+  timestamp: number | "Infinity" | "-Infinity" | "NaN"
+  files: Array<VcsCommitFile>
+}
+
 export type SessionInboxMove = {
   id: SessionMessageID
   sessionID: SessionID
@@ -3323,6 +3368,8 @@ export type FormFields1 = [FormField1, ...Array<FormField1>]
 export type SpacePage = SpaceSnapshot | SpaceDelta
 
 export type PushInfo = { settings: PushSettings; devices: Array<PushDevice>; sessions: { [x: string]: PushBell } }
+
+export type VcsCommitLog = { commits: Array<VcsCommitSummary>; worktrees: Array<VcsWorktreeHead>; nextCursor?: string }
 
 export type AgentInfo = {
   id: AgentID
@@ -5873,6 +5920,23 @@ export type VcsDiffInput = {
 }
 
 export type VcsDiffOutput = { location: LocationPublicRef; data: Array<FileDiffInfo> }
+
+export type ExperimentalVcsLogInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly limit?: number | undefined
+  readonly cursor?: string | undefined
+  readonly search?: string | undefined
+  readonly branches?: ("all" | "current" | "local") | undefined
+}
+
+export type ExperimentalVcsLogOutput = { location: LocationPublicRef; data: VcsCommitLog }
+
+export type ExperimentalVcsCommitInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly hash: string
+}
+
+export type ExperimentalVcsCommitOutput = { location: LocationPublicRef; data: VcsCommitDetail }
 
 export type DebugHeapDumpInput = { readonly directory?: string | undefined }
 

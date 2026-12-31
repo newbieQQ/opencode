@@ -3254,6 +3254,32 @@ export interface VcsApi<E = never> {
   readonly diff: VcsDiffOperation<E>
 }
 
+export type ExperimentalVcsLogInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly limit?: number | undefined
+  readonly cursor?: string | undefined
+  readonly search?: string | undefined
+  readonly branches?: Vcs.LogBranches | undefined
+}
+export type ExperimentalVcsLogOutput = { readonly location: Location.PublicRef; readonly data: Vcs.CommitLog }
+export type ExperimentalVcsLogOperation<E = never> = (
+  input?: ExperimentalVcsLogInput,
+) => Effect.Effect<ExperimentalVcsLogOutput, E>
+
+export type ExperimentalVcsCommitInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly hash: string
+}
+export type ExperimentalVcsCommitOutput = { readonly location: Location.PublicRef; readonly data: Vcs.CommitDetail }
+export type ExperimentalVcsCommitOperation<E = never> = (
+  input: ExperimentalVcsCommitInput,
+) => Effect.Effect<ExperimentalVcsCommitOutput, E>
+
+export interface ExperimentalVcsApi<E = never> {
+  readonly log: ExperimentalVcsLogOperation<E>
+  readonly commit: ExperimentalVcsCommitOperation<E>
+}
+
 export type DebugHeapDumpInput = { readonly directory?: string | undefined }
 export type DebugHeapDumpOutput = {
   readonly path: string
@@ -3630,6 +3656,7 @@ export interface AppApi<E = never> {
     readonly mcp: ExperimentalMcpApi<E>
     readonly file: ExperimentalFileApi<E>
     readonly worktree: ExperimentalWorktreeApi<E>
+    readonly vcs: ExperimentalVcsApi<E>
     readonly migration: ExperimentalMigrationApi<E>
     readonly usage: ExperimentalUsageApi<E>
     readonly flag: ExperimentalFlagApi<E>

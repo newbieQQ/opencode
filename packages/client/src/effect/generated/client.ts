@@ -385,6 +385,10 @@ import type {
   VcsBranchListOutput,
   VcsDiffInput,
   VcsDiffOutput,
+  ExperimentalVcsLogInput,
+  ExperimentalVcsLogOutput,
+  ExperimentalVcsCommitInput,
+  ExperimentalVcsCommitOutput,
   DebugHeapDumpInput,
   DebugHeapDumpOutput,
   DebugLocationListOutput,
@@ -2467,6 +2471,31 @@ const adaptGroupVcs = (raw: RawClient["server.vcs"]) => ({
   diff: EndpointVcsDiff(raw),
 })
 
+const EndpointExperimentalVcsLog = (raw: RawClient["server.vcs"]) => (input?: ExperimentalVcsLogInput) =>
+  preserveEffect<ExperimentalVcsLogOutput>()(
+    raw["vcs.log"]({
+      query: {
+        location: input?.["location"],
+        limit: input?.["limit"],
+        cursor: input?.["cursor"],
+        search: input?.["search"],
+        branches: input?.["branches"],
+      },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalVcsCommit = (raw: RawClient["server.vcs"]) => (input: ExperimentalVcsCommitInput) =>
+  preserveEffect<ExperimentalVcsCommitOutput>()(
+    raw["vcs.commit"]({ query: { location: input["location"], hash: input["hash"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const adaptGroupExperimentalVcs = (raw: RawClient["server.vcs"]) => ({
+  log: EndpointExperimentalVcsLog(raw),
+  commit: EndpointExperimentalVcsCommit(raw),
+})
+
 const EndpointDebugHeapDump = (raw: RawClient["server.debug"]) => (input?: DebugHeapDumpInput) =>
   preserveEffect<DebugHeapDumpOutput>()(
     raw["debug.heapDump"]({ query: { directory: input?.["directory"] } }).pipe(Effect.mapError(mapClientError)),
@@ -2568,6 +2597,7 @@ const adaptClient = (raw: RawClient) => {
       mcp: adaptGroupExperimentalMcp(raw["server.mcp"]),
       file: adaptGroupExperimentalFile(raw["server.fs"]),
       worktree: adaptGroupExperimentalWorktree(raw["server.worktree"]),
+      vcs: adaptGroupExperimentalVcs(raw["server.vcs"]),
       migration: adaptGroupExperimentalMigration(raw["server.migration"]),
       usage: adaptGroupExperimentalUsage(raw["server.usage"]),
       flag: adaptGroupExperimentalFlag(raw["server.flag"]),
