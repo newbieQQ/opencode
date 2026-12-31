@@ -26,9 +26,8 @@
 - 主仓库添加子模块时执行的是完整克隆（未加 `--depth` / `--single-branch`），
   因此 `mobile/` 内包含 `opencode-mobile` 的全部远程分支（如 `origin/islands-ui`、
   `origin/dev`、`origin/main`、`origin/official`）与完整提交历史。
-- 主仓库的 gitlink 锁定移动仓 `main` 上的提交 `17ccdf84e1348c3c2dc6a0254b6c590fbf6673d3`。
-  Android [v0.0.8](https://github.com/newbieQQ/opencode-mobile/releases/tag/v0.0.8) 和 v0.0.7 使用同一份源码。
-  发布工作流在构建时写入版本名和版本码，v0.0.8 的版本码为 20，可从版本码 18 的 v0.0.7 升级。
+- 主仓库的 gitlink 锁定移动仓 `main` 上的提交 `548e6a7be75221a99e9a1c346e3bb02574e092ab`（已合入官方 `android/v0.9.19`），
+  对应 Android [v0.0.9](https://github.com/newbieQQ/opencode-mobile/releases/tag/v0.0.9)（由发布工作流在构建时写入递增的版本码以支持覆盖升级）。
   普通 `git submodule update` 只会检出这个锁定的提交，不会自动漂移到远端分支的最新提交。
 - 需要更新主仓库记录的移动端版本时，在 `mobile/` 内检出目标提交（或拉取并切换分支），
   回到主仓库 `git add mobile` 并提交新的 gitlink。
