@@ -1,0 +1,14 @@
+#:schema ../plugin.schema.json
+id = "git-graph"
+name = "Git Graph"
+version = "1.0.0"
+contract = "1.24"
+description = "Read-only Git commit graph with worktree summaries and navigation in a session's side panel."
+os = ["windows", "macos", "linux"]
+
+[[settings_search]]
+id = "plugin-git-graph"
+page = "plugins"
+title = "Git Graph"
+description = "Read-only Git commit graph and worktree overview"
+keywords = "git commit graph history worktree branch log 提交 图谱 分支 工作树"

@@ -10,7 +10,7 @@ os = ["windows", "macos", "linux"]
 project_sidebar = true
 rail = ["home", "search", "automations", "spacer", "settings"]
 tab_min_width = 144
-panel_tools = ["file.open", "review.open", "terminal.new", "browser.open", "context.main", "details.toggle", "sources.turn"]
+panel_tools = ["file.open", "review.open", "git-graph.open", "terminal.new", "browser.open", "context.main", "details.toggle", "sources.turn"]
 composer_usage = true
 
 [[stores]]
