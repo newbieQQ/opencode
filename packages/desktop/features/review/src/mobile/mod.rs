@@ -6,9 +6,12 @@
 mod flat;
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use opencode_code_view::diff::state::DiffSnapshot;
+use opencode_code_view::diff::view::MAX_WHOLE_ROWS;
 use opencode_code_view::notes::LineNotes;
 use opencode_code_view::prepared::drop_off_ui;
 use opencode_code_view::{DiffDocState, ExpandMode, PreparedDiffDoc, scroll_bar, scroll_gutter};
@@ -31,7 +34,7 @@ const NARROW_OPEN_MAX_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(target_arch = "wasm32")]
 const NARROW_OPEN_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// Baseline structural allocation estimate per open inline `DiffDocState` (rows, keys, maps).
-const NARROW_DOC_BASE_BYTES: usize = 2048;
+const NARROW_DOC_BASE_BYTES: usize = 2048 + std::mem::size_of::<Range<usize>>();
 
 fn doc_bytes(d: &DiffDocState) -> usize {
     crate::diff_bytes(d.files())
@@ -39,43 +42,36 @@ fn doc_bytes(d: &DiffDocState) -> usize {
         .saturating_add(NARROW_DOC_BASE_BYTES)
 }
 
-/// Snapshots attached full-file texts from `diffs`, keeping only unchanged entries when `next` is given.
-pub(crate) fn attached_diff_texts(diffs: &DiffDocState, next: Option<&[FileDiff]>) -> Vec<(String, Arc<str>)> {
-    if diffs.full_text_bytes() == 0 {
-        return Vec::new();
-    }
-    diffs
-        .files()
-        .iter()
-        .enumerate()
-        .filter_map(|(i, old)| {
-            let text = diffs.state.attached_text(i)?;
-            if next.is_some_and(|files| !files.iter().any(|f| f == old)) {
-                return None;
-            }
-            Some((old.path().to_owned(), Arc::clone(text)))
-        })
-        .collect()
-}
-
-fn build_inline(diffs: &DiffDocState, idx: usize, file: &FileDiff, expand_mode: ExpandMode) -> DiffDocState {
-    let mut doc = DiffDocState::inline(file.clone());
-    if doc.state.attached_text(0).is_none()
-        && let Some(text) = diffs.state.attached_text(idx)
-    {
-        doc.attach_file_text(file.path(), text);
-    }
+fn build_inline(file: &FileDiff, source: Option<Arc<str>>, expand_mode: ExpandMode) -> DiffDocState {
+    let mut doc = DiffDocState::inline_with_source(file.clone(), source);
     doc.set_expand_mode(expand_mode);
     doc
 }
 
 type CachedPlan = ((u64, u64, bool, u64), Rc<flat::NarrowPlan>);
 
-/// The open files of a session's narrow review, in the order they opened, each with its own
+struct OpenFile {
+    path: String,
+    doc: DiffDocState,
+    // The visible page is reader state. Idle cache eviction must not unmount its editor.
+    window: Range<usize>,
+}
+
+impl OpenFile {
+    fn new(path: String, doc: DiffDocState) -> Self {
+        Self { path, doc, window: 0..MAX_WHOLE_ROWS }
+    }
+
+    fn rows(&self, total: usize) -> Range<usize> {
+        self.window.start.min(total.saturating_sub(MAX_WHOLE_ROWS))..self.window.end.min(total)
+    }
+}
+
+/// The open files of a session's narrow review, in eviction order, each with its own
 /// unified diff (`Accordion multiple`).
 #[derive(Default)]
 pub struct NarrowReview {
-    open: VecDeque<(String, DiffDocState)>,
+    open: VecDeque<OpenFile>,
     /// Cached flattened virtual-list plan keyed by `(sr.stamp, sr.meta_rev, touch, open_diffs_rev_stamp)`
     /// so every frame reuses the sorted `FileSlot` table and encoded file keys without sorting
     /// `sr.meta` or allocating `2N` heap strings.
@@ -83,17 +79,28 @@ pub struct NarrowReview {
 }
 
 impl NarrowReview {
-    /// The open files' paths, in the order they opened.
+    /// The open files' paths, oldest open or explicit navigation first.
     pub fn open_paths(&self) -> Vec<String> {
-        self.open.iter().map(|(p, _)| p.clone()).collect()
+        self.open.iter().map(|file| file.path.clone()).collect()
     }
 
-    pub fn open_diffs(&self) -> &VecDeque<(String, DiffDocState)> {
-        &self.open
+    pub fn open_diffs(&self) -> impl ExactSizeIterator<Item = (&String, &DiffDocState)> {
+        self.open.iter().map(|file| (&file.path, &file.doc))
     }
 
     pub fn is_open(&self, path: &str) -> bool {
-        self.open.iter().any(|(p, _)| p == path)
+        self.file(path).is_some()
+    }
+
+    /// Keep an explicitly visited file through late source reads. Display order comes from `listed`.
+    pub(crate) fn prioritize(&mut self, path: &str) {
+        if self.open.back().is_some_and(|f| f.path != path)
+            && let Some(pos) = self.open.iter().position(|f| f.path == path)
+            && let Some(file) = self.open.remove(pos)
+        {
+            self.open.push_back(file);
+            *self.plan_cache.get_mut() = None;
+        }
     }
 
     fn plan(&self, sr: &SessionReview, touch: bool) -> Rc<flat::NarrowPlan> {
@@ -119,7 +126,7 @@ impl NarrowReview {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
         self.open.len().hash(&mut h);
-        for (path, doc) in &self.open {
+        for (path, doc) in self.open_diffs() {
             (
                 path.as_str(),
                 opencode_code_view::diff::view::row_count(doc),
@@ -131,8 +138,7 @@ impl NarrowReview {
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
-        self.open
-            .iter()
+        self.open_diffs()
             .fold(0usize, |acc, (p, d)| acc.saturating_add(p.len()).saturating_add(doc_bytes(d)))
             .saturating_add(self.plan_cache_bytes())
     }
@@ -145,21 +151,20 @@ impl NarrowReview {
                 0
             }
         });
-        self.open
-            .iter()
+        self.open_diffs()
             .fold(
-                self.open.capacity().saturating_mul(std::mem::size_of::<(String, DiffDocState)>()),
+                self.open.capacity().saturating_mul(std::mem::size_of::<OpenFile>()),
                 |acc, (p, d)| acc.saturating_add(p.capacity()).saturating_add(d.estimated_bytes_dedup(seen)),
             )
             .saturating_add(plan_bytes)
     }
 
     pub(crate) fn has_full_texts(&self) -> bool {
-        self.open.iter().any(|(_, d)| d.full_text_bytes() > 0)
+        self.open.iter().any(|f| f.doc.full_text_bytes() > 0)
     }
 
     pub(crate) fn clear_full_texts(&mut self) -> bool {
-        let cleared = self.open.iter_mut().fold(false, |cleared, (_, d)| cleared | d.clear_full_texts());
+        let cleared = self.open.iter_mut().fold(false, |cleared, f| cleared | f.doc.clear_full_texts());
         if cleared {
             *self.plan_cache.get_mut() = None;
         }
@@ -168,7 +173,7 @@ impl NarrowReview {
 
     pub(crate) fn has_heavy_diffs(&self) -> bool {
         self.plan_cache.borrow().is_some()
-            || self.open.iter().any(|(_, d)| !d.files().is_empty() || d.full_text_bytes() > 0)
+            || self.open.iter().any(|f| !f.doc.files().is_empty() || f.doc.full_text_bytes() > 0)
     }
 
     /// Drops heavy diff state inside each open narrow accordion off-UI and clears any cached flat
@@ -177,7 +182,7 @@ impl NarrowReview {
     pub(crate) fn release_heavy_diffs(&mut self) -> bool {
         let cleared_plan = self.plan_cache.get_mut().take().is_some();
         let mut dropped = Vec::new();
-        for (_, doc) in &mut self.open {
+        for OpenFile { doc, .. } in &mut self.open {
             if !doc.files().is_empty() || doc.full_text_bytes() > 0 {
                 dropped.push(std::mem::take(doc).into_send_drop());
             }
@@ -190,11 +195,11 @@ impl NarrowReview {
     }
 
     pub(crate) fn has_pending_highlights(&self) -> bool {
-        self.open.iter().any(|(_, d)| d.has_pending_highlights())
+        self.open.iter().any(|f| f.doc.has_pending_highlights())
     }
 
     pub(crate) fn poll_highlights(&mut self) -> bool {
-        self.open.iter_mut().fold(false, |any, (_, d)| any | d.poll_highlights())
+        self.open.iter_mut().fold(false, |any, f| any | f.doc.poll_highlights())
     }
 
     fn shrink_slack(&mut self) {
@@ -211,10 +216,10 @@ impl NarrowReview {
         let mut evicted = Vec::new();
         while self.open.len() > 1
             && total > NARROW_OPEN_MAX_BYTES
-            && let Some((p, d)) = self.open.pop_front()
+            && let Some(file) = self.open.pop_front()
         {
-            total = total.saturating_sub(p.len().saturating_add(doc_bytes(&d)));
-            evicted.push(d.into_send_drop());
+            total = total.saturating_sub(file.path.len().saturating_add(doc_bytes(&file.doc)));
+            evicted.push(file.doc.into_send_drop());
         }
         if !evicted.is_empty() {
             drop_off_ui(evicted);
@@ -225,57 +230,84 @@ impl NarrowReview {
     /// Opens `path` shut, or shuts it open.
     pub fn toggle(&mut self, diffs: &DiffDocState, path: &str, expand_mode: ExpandMode) {
         *self.plan_cache.get_mut() = None;
-        if let Some(pos) = self.open.iter().position(|(p, _)| p == path)
-            && let Some((_, doc)) = self.open.remove(pos)
+        if let Some(pos) = self.open.iter().position(|f| f.path == path)
+            && let Some(file) = self.open.remove(pos)
         {
-            drop_off_ui(doc.into_send_drop());
+            drop_off_ui(file.doc.into_send_drop());
             self.shrink_slack();
             return;
         }
         if let Some((idx, f)) = diffs.files().iter().enumerate().find(|(_, f)| f.path() == path) {
-            self.open.push_back((path.to_owned(), build_inline(diffs, idx, f, expand_mode)));
+            self.open.push_back(OpenFile::new(path.to_owned(), build_inline(f, diffs.source_text(idx), expand_mode)));
             self.evict_over_budget();
         }
     }
 
-    /// Expand all opens changed files (in display order, within `NARROW_OPEN_MAX_BYTES`);
+    /// Reserve space for the last editor before other files consume the budget.
+    /// The list renders in `listed` order regardless of the eviction queue.
     /// Collapse all, shown while any is open, shuts them all (`handleExpandOrCollapseAll`).
-    pub fn toggle_all(&mut self, diffs: &DiffDocState, meta: &[Arc<ReviewFileMeta>], expand_mode: ExpandMode) {
+    pub fn toggle_all(&mut self, diffs: &DiffDocState, meta: &[Arc<ReviewFileMeta>], expand_mode: ExpandMode, editor: Option<&str>) {
         *self.plan_cache.get_mut() = None;
         if !self.open.is_empty() {
             let prev = std::mem::take(&mut self.open);
-            drop_off_ui(prev.into_iter().map(|(_, d)| d.into_send_drop()).collect::<Vec<_>>());
+            drop_off_ui(prev.into_iter().map(|f| f.doc.into_send_drop()).collect::<Vec<_>>());
             return;
         }
         let files = diffs.files();
         let mut listed: Vec<_> = meta.iter().filter(|m| m.additions + m.deletions > 0).collect();
-        listed.sort_by_key(|m| m.listed);
+        listed.sort_by_key(|m| (Some(m.path.as_str()) != editor, m.listed));
         let mut used = 0usize;
         for m in listed {
             let Some((idx, f)) = files.iter().enumerate().find(|(_, f)| f.path() == m.path) else { continue };
+            let source = diffs.source_text(idx);
             let est = m.path.len()
                 .saturating_add(crate::diff_bytes(std::slice::from_ref(f)))
-                .saturating_add(diffs.state.attached_text(idx).map_or(0, |t| t.len()))
+                .saturating_add(source.as_ref().map_or(0, |t| t.len()))
                 .saturating_add(NARROW_DOC_BASE_BYTES);
             if !self.open.is_empty() && used.saturating_add(est) > NARROW_OPEN_MAX_BYTES {
                 continue;
             }
-            let doc = build_inline(diffs, idx, f, expand_mode);
+            let doc = build_inline(f, source, expand_mode);
             let actual = m.path.len().saturating_add(doc_bytes(&doc));
             if !self.open.is_empty() && used.saturating_add(actual) > NARROW_OPEN_MAX_BYTES {
                 drop_off_ui(doc.into_send_drop());
                 continue;
             }
             used = used.saturating_add(actual);
-            self.open.push_back((m.path.clone(), doc));
+            self.open.push_back(OpenFile::new(m.path.clone(), doc));
         }
+        // A draft in a folded gap cannot claim its place until the text arrives.
+        if let Some(path) = editor { self.prioritize(path); }
     }
 
     /// Takes the session's newly loaded diffs: open files keep open with their new lines, gone
     /// ones shut.
     pub fn refresh(&mut self, files: &[FileDiff]) {
         let paths = self.open_paths();
-        *self = Self::from_paths(&paths, files);
+        self.replace_docs(Self::from_paths(&paths, files));
+    }
+
+    /// Rebuilds keep open order, skipping removed or evicted files. A rendered row
+    /// index depends on the reader's local gap expansions as well as the patch.
+    pub(crate) fn replace_docs(&mut self, mut next: Self) -> Self {
+        let mut previous = self.open.iter_mut();
+        for file in &mut next.open {
+            let Some(old) = previous.find(|old| old.path == file.path) else { break };
+            file.window.clone_from(&old.window);
+            if old.doc.expand_mode() != file.doc.expand_mode() || old.doc.wrap() != file.doc.wrap()
+                || old.doc.files() != file.doc.files() { continue; }
+            let (before, incoming) = (old.doc.source_text(0), file.doc.source_text(0));
+            if before != incoming { continue; }
+            // Preserve local folds while sharing the incoming preview's allocation.
+            if let (Some(before), Some(incoming)) = (before, incoming)
+                && !Arc::ptr_eq(&before, &incoming)
+                && !old.doc.attach_file_source(&file.path, incoming)
+            {
+                continue;
+            }
+            std::mem::swap(&mut old.doc, &mut file.doc);
+        }
+        std::mem::replace(self, next)
     }
 
     /// Rebuilds open narrow diffs from `diffs`, preserving attached full-file text and `expand_mode`.
@@ -288,7 +320,7 @@ impl NarrowReview {
                     .iter()
                     .enumerate()
                     .find(|(_, f)| f.path() == path)
-                    .map(|(idx, f)| (path.clone(), build_inline(diffs, idx, f, expand_mode)))
+                    .map(|(idx, f)| OpenFile::new(path.clone(), build_inline(f, diffs.source_text(idx), expand_mode)))
             })
             .collect();
         let mut out = Self { open, plan_cache: std::cell::RefCell::new(None) };
@@ -303,7 +335,7 @@ impl NarrowReview {
                 files
                     .iter()
                     .find(|f| f.path() == path)
-                    .map(|f| (path.clone(), DiffDocState::inline(f.clone())))
+                    .map(|f| OpenFile::new(path.clone(), DiffDocState::inline(f.clone())))
             })
             .collect();
         let mut out = Self { open, plan_cache: std::cell::RefCell::new(None) };
@@ -313,7 +345,7 @@ impl NarrowReview {
 
     pub fn from_prepared(open: Vec<(String, PreparedDiffDoc)>) -> Self {
         let mut out = Self {
-            open: open.into_iter().map(|(p, d)| (p, d.into_state())).collect(),
+            open: open.into_iter().map(|(p, d)| OpenFile::new(p, d.into_state())).collect(),
             plan_cache: std::cell::RefCell::new(None),
         };
         out.evict_over_budget();
@@ -321,25 +353,30 @@ impl NarrowReview {
     }
 
     pub fn into_send_drop(self) -> impl Send + 'static {
-        self.open.into_iter().map(|(p, d)| (p, d.into_send_drop())).collect::<Vec<_>>()
+        self.open.into_iter().map(|f| (f.path, f.doc.into_send_drop())).collect::<Vec<_>>()
     }
 
     /// Settings › Wrap lines: whether `set_wrap(wrap)` would change an open diff.
     pub fn wraps_otherwise(&self, wrap: bool) -> bool {
-        self.open.iter().any(|(_, d)| d.wrap() != wrap)
+        self.open.iter().any(|f| f.doc.wrap() != wrap)
     }
 
     pub fn set_wrap(&mut self, wrap: bool) {
-        for (_, d) in &mut self.open {
-            d.set_wrap(wrap);
+        for file in &mut self.open {
+            if file.doc.wrap() != wrap {
+                file.doc.set_wrap(wrap);
+                // The new list has a different scrollport. Reproject the comment
+                // mode's source selection when the new viewer is visible.
+                file.doc.state.set_selection(None);
+            }
         }
     }
 
     pub fn set_expand_mode(&mut self, mode: ExpandMode) {
         let mut changed = false;
-        for (_, d) in &mut self.open {
-            if d.expand_mode() != mode {
-                d.set_expand_mode(mode);
+        for file in &mut self.open {
+            if file.doc.expand_mode() != mode {
+                file.doc.set_expand_mode(mode);
                 changed = true;
             }
         }
@@ -348,66 +385,72 @@ impl NarrowReview {
         }
     }
 
-    /// Snapshots attached full-file texts from open narrow diffs whose `FileDiff` is unchanged in `next`.
-    pub(crate) fn attached_texts_for(&self, next: &[FileDiff]) -> Vec<(String, Arc<str>)> {
-        self.open
-            .iter()
-            .filter_map(|(path, doc)| {
-                let text = doc.state.attached_text(0)?;
-                let old = doc.files().first()?;
-                next.iter().any(|f| f == old).then(|| (path.clone(), Arc::clone(text)))
-            })
+    /// Open accordions follow the same source checks as the main diff.
+    pub(crate) fn attached_texts_for(&self, next: Option<&DiffSnapshot>) -> Vec<(String, Arc<str>)> {
+        self.open_diffs()
+            .filter_map(|(path, doc)| doc.retained_source(0, next).map(|text| (path.clone(), text)))
             .collect()
     }
 
-    pub(crate) fn attach_preserved(&mut self, texts: &[(String, Arc<str>)]) {
+    /// A late read can push the open files over their combined budget even
+    /// though each individual diff fits its own text limit.
+    pub(crate) fn attach_fetched(&mut self, path: &str, text: Arc<str>) {
+        if self.diff_mut(path).is_some_and(|doc| doc.attach_file_source(path, text)) {
+            self.evict_over_budget();
+        }
+    }
+
+    pub(crate) fn attach_preserved(&mut self, texts: &[(String, Arc<str>)]) -> bool {
         let mut added = false;
         for (path, text) in texts {
             if let Some(doc) = self.diff_mut(path)
                 && doc.state.attached_text(0).is_none()
             {
-                added |= doc.attach_file_text(path, text);
+                added |= doc.attach_file_source(path, Arc::clone(text));
             }
         }
         if added {
             self.evict_over_budget();
         }
+        added
     }
 
-    pub fn diff(&self, path: &str) -> Option<&DiffDocState> {
-        self.open.iter().find(|(p, _)| p == path).map(|(_, d)| d)
-    }
+    fn file(&self, path: &str) -> Option<&OpenFile> { self.open.iter().find(|f| f.path == path) }
 
-    pub fn diff_mut(&mut self, path: &str) -> Option<&mut DiffDocState> {
-        self.open.iter_mut().find(|(p, _)| p == path).map(|(_, d)| d)
-    }
+    fn file_mut(&mut self, path: &str) -> Option<&mut OpenFile> { self.open.iter_mut().find(|f| f.path == path) }
+
+    pub fn diff(&self, path: &str) -> Option<&DiffDocState> { self.file(path).map(|f| &f.doc) }
+
+    pub fn diff_mut(&mut self, path: &str) -> Option<&mut DiffDocState> { self.file_mut(path).map(|f| &mut f.doc) }
 }
 
-fn update_narrow(host: &mut dyn ReviewHost, sid: &str, f: impl FnOnce(&mut SessionReview, ExpandMode)) {
+fn update_narrow(host: &mut dyn ReviewHost, sid: &str, path: Option<&str>) {
     let wrap = host.wrap_lines();
     let live_base = host.live_server().map(|s| s.base.clone());
-    let changed = {
-        let review = host.review_mut();
-        let expand_mode = review.expand_mode;
-        review.session_for_mut(sid, live_base.as_deref()).is_some_and(|sr| {
-            f(sr, expand_mode);
-            sr.narrow.set_wrap(wrap);
-            true
-        })
-    };
-    if changed {
-        host.on_review_changed(sid);
+    let editor = if path.is_none() { host.preferred_narrow_editor(sid) } else { None };
+    let review = host.review_mut();
+    let expand_mode = review.expand_mode;
+    let Some(sr) = review.session_for_mut(sid, live_base.as_deref()) else { return };
+    match path {
+        Some(p) => sr.narrow.toggle(&sr.diffs, p, expand_mode),
+        None => sr.narrow.toggle_all(&sr.diffs, &sr.meta, expand_mode, editor.as_deref()),
+    }
+    sr.narrow.set_wrap(wrap);
+    host.on_review_changed(sid);
+    // Request missing context once on open, never from the per-frame selection poll.
+    if live_base.is_some() && host.narrow_review_visible(sid) && host.needs_narrow_sources(sid, path) {
+        crate::refresh(host, sid);
     }
 }
 
 /// Expands all changed files or collapses all open files in session `sid`'s narrow view.
 pub fn toggle_all(host: &mut dyn ReviewHost, sid: &str, _tx: &mut Tx) {
-    update_narrow(host, sid, |sr, expand_mode| sr.narrow.toggle_all(&sr.diffs, &sr.meta, expand_mode));
+    update_narrow(host, sid, None);
 }
 
 /// Expands or collapses file `path` in session `sid`'s narrow Changes accordion.
 pub fn toggle_file(host: &mut dyn ReviewHost, sid: &str, path: &str, _tx: &mut Tx) {
-    update_narrow(host, sid, |sr, expand_mode| sr.narrow.toggle(&sr.diffs, path, expand_mode));
+    update_narrow(host, sid, Some(path));
 }
 
 /// Opens `path` in the host's Files panel for the active session.
@@ -708,12 +751,8 @@ pub(crate) fn poll_syntax(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
     if !host.review_surface_visible() {
         return false;
     }
-    let any = host
-        .review()
-        .sessions
-        .values()
-        .any(|sr| sr.diffs.has_pending_highlights() || sr.narrow.has_pending_highlights());
-    if !any {
+    let sessions = &host.review().sessions;
+    if !sessions.values().any(|sr| sr.diffs.has_pending_highlights() || sr.narrow.has_pending_highlights()) {
         return false;
     }
     #[cfg(target_arch = "wasm32")]

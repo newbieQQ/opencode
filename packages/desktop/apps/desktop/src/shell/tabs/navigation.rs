@@ -105,6 +105,31 @@ fn adjacent_from<'a>(
 }
 
 impl App {
+    /// The exact top-to-bottom (or left-to-right for top tabs) visible session/draft order shown by
+    /// the active sidebar or titlebar layout, read from the same helpers each view renders.
+    pub(crate) fn nav_order(&self) -> Vec<String> {
+        let order = match self.keyboard_surface() {
+            NavSurface::Sessions => crate::shell::navigation::list::visible_uids(self),
+            NavSurface::Tabs => crate::shell::navigation::tabs::visible_uids(self),
+            NavSurface::Narrow => crate::shell::narrow::nav_order(self),
+        };
+        crate::tabs::strip_motion::without_closing(self, order)
+    }
+
+    /// The tab, pinned session or list row the open page belongs to.
+    pub(crate) fn nav_current(&self) -> Option<String> {
+        let surface = self.keyboard_surface();
+        let Route::Session { id, server } = &*self.route else { return self.current_tab() };
+        if self.settings_open() || surface == NavSurface::Narrow {
+            return self.current_tab();
+        }
+        let target = match surface {
+            NavSurface::Sessions if self.settings.new_navigation.subagents && !self.session(id).is_some_and(|i| crate::view::is_automation(&i.title)) => id.as_str(),
+            _ => self.root_of(id),
+        };
+        Some(tabs::session_uid(server, target))
+    }
+
     fn navigation_current(&self) -> Option<Cow<'_, str>> {
         if let Navigation::Queued { target, context } = self.kernel.slots.untracked(&NAVIGATION)
             && *context == Context::of(self)

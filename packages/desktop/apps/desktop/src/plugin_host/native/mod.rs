@@ -218,8 +218,8 @@ fn visit_visible_diff_sessions(s: &App, mut visit: impl FnMut(&str) -> bool) -> 
     use super::cx::Dep;
     let plugins = rune::Tracked::untracked(&s.plugins);
     let settings_open = s.settings_open();
-    let narrow = s.narrow();
-    let more_view = narrow
+    let folded = s.panels_folded();
+    let more_view = folded
         .then(|| rune::Tracked::untracked(&s.layout).narrow.more.drawn_view())
         .flatten();
     let route = rune::Tracked::untracked(&s.route);
@@ -280,9 +280,9 @@ fn visit_visible_diff_sessions(s: &App, mut visit: impl FnMut(&str) -> bool) -> 
                 !settings_open
                     && session_active()
                     && if is_mobile {
-                        narrow && (s.narrow_view() == tab_key || more_view == Some(tab_key.as_str()))
+                        folded && (s.narrow_view() == tab_key || more_view == Some(tab_key.as_str()))
                     } else {
-                        !narrow && s.side_tab_visible(&tab_key)
+                        !folded && s.side_tab_visible(&tab_key)
                     }
             } else if surface.starts_with("label:")
                 || surface.starts_with("file:")

@@ -108,6 +108,7 @@ pub(crate) struct WorkspaceCodeModule {
     pub(crate) ensure_session_review: fn(&mut App, &str),
     pub(crate) prefetch_review_vcs: fn(&mut App, &str),
     pub(crate) refresh_review_on_open: fn(&mut App, &str),
+    pub(crate) prepare_review_editor: fn(&mut App, &str, &str, Option<CommentRange>),
     pub(crate) note_review_event: fn(&mut App, &str, &Value) -> bool,
     pub(crate) note_review_branch_updated: fn(&mut App, &str, Option<String>),
     pub(crate) set_review_change_mode: fn(&mut App, ChangeMode),
@@ -181,8 +182,10 @@ pub(crate) struct WorkspaceCodeModule {
     pub(crate) lc_view_selection: fn(&App, &CommentSpot) -> Option<CommentRange>,
     pub(crate) lc_set_view_selection: fn(&mut App, &CommentSpot, Option<CommentRange>),
     pub(crate) lc_line_preview: fn(&App, &CommentSpot, CommentRange) -> Option<String>,
-    pub(crate) lc_showing_review: fn(&App, &str, &str) -> Option<CommentSurface>,
-    pub(crate) lc_scroll_to_lines: fn(&mut App, &CommentSpot, CommentRange, &mut Tx),
+    pub(crate) lc_preview_source: fn(&App, &str, &str, CommentRange) -> Option<u64>,
+    pub(crate) lc_annotation_side: fn(&App, &str, CommentSurface, &str, CommentRange) -> rune_kit::diff::Side,
+    pub(crate) lc_showing_surface: fn(&App, &str, &str) -> Option<CommentSurface>,
+    pub(crate) lc_reveal_lines: fn(&mut App, &CommentSpot, CommentRange, Option<&mut Tx>) -> bool,
     pub(crate) script_file_fallback: for<'a> fn(&'a App, &str, Option<&str>, &str, bool) -> session_view::ScriptFileFallback<'a>,
     pub(crate) script_file_version: fn(&App, &str, bool) -> u64,
     pub(crate) script_file_load: fn(&mut App, &str, Option<&str>, &str),
@@ -249,7 +252,7 @@ pub(super) fn build() -> WorkspaceCodeModule {
         sync_rendered_find: |s, sid, p, tx| files_feat::sync_rendered_find(s, sid, p, tx),
         file_find_step: |s, sid, p, fwd, tx| files_feat::file_find_step(s, sid, p, fwd, tx),
         scroll_to_heading: |s, sid, p, a, tx| files_feat::scroll_to_heading(s, sid, p, a, tx),
-        files_visible: |s| if s.narrow() { s.narrow_view().starts_with("file") } else { !s.visible_file_tabs().is_empty() || s.files_tree_shown_session().is_some() },
+        files_visible: |s| if s.panels_folded() { s.narrow_view().starts_with("file") } else { !s.visible_file_tabs().is_empty() || s.files_tree_shown_session().is_some() },
         close_file_tab: |s, sid, p| {
             s.kernel.slots.get_mut(&FILES).close_file_tab(sid, p);
             super::super::pdf::close_preview(s, sid, p);
@@ -293,6 +296,7 @@ pub(super) fn build() -> WorkspaceCodeModule {
         ensure_session_review: |s, sid| if s.review_surface_visible() { review_feat::ensure_session(s, sid); } else { review_feat::ensure_session_summary(s, sid); },
         prefetch_review_vcs: |s, dir| review_feat::prefetch_vcs(s, dir),
         refresh_review_on_open: |s, sid| review_feat::refresh_on_open(s, sid),
+        prepare_review_editor: |s, sid, path, selection| review_feat::prepare_review_editor(s, sid, path, selection),
         note_review_event: |s, ty, d| review_feat::note_event(s, ty, d),
         note_review_branch_updated: |s, dir, br| review_feat::note_branch_updated(s, dir, br),
         set_review_change_mode: |s, m| review_feat::set_mode(s, m),
@@ -369,8 +373,14 @@ pub(super) fn build() -> WorkspaceCodeModule {
         lc_view_selection: crate::line_comments::view_selection_impl,
         lc_set_view_selection: crate::line_comments::set_view_selection_impl,
         lc_line_preview: crate::line_comments::line_preview_impl,
-        lc_showing_review: crate::line_comments::showing_review_impl,
-        lc_scroll_to_lines: crate::line_comments::scroll_to_lines_impl,
+        lc_preview_source: crate::review::preview_source,
+        lc_annotation_side: |s, sid, surface, path, range| {
+            let Some(sr) = s.kernel.slots.untracked(&REVIEW).sessions.get(sid) else { return range.anchor_side() };
+            let doc = if surface == CommentSurface::Narrow { sr.narrow.diff(path) } else { Some(&sr.diffs) };
+            doc.and_then(|d| d.file_index(path).map(|f| d.comment_anchor(f, range).side)).unwrap_or_else(|| range.anchor_side())
+        },
+        lc_showing_surface: crate::line_comments::showing_surface_impl,
+        lc_reveal_lines: crate::line_comments::reveal_lines_impl,
         script_file_fallback: crate::view::host::state::script_file_fallback_impl,
         script_file_version: crate::view::host::state::script_file_version_impl,
         script_file_load: crate::view::host::state::load_script_file_impl,

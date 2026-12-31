@@ -156,7 +156,7 @@ fn covers_input_inner(s: &App, allow_settings_overlay: bool) -> bool {
         || (!s.dock_shown() && s.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_open())
         || s.pickers().open().is_some()
         || s.kernel.slots.get(&crate::add_menu::ADD_MENU).open()
-        || (s.narrow() && (s.layout.narrow.tabs.is_open() || s.layout.narrow.more.is_open()))
+        || s.navigation_overlay_open()
 }
 
 /// The prompt and both question fields can keep focus under a popup. Dispatch
@@ -183,6 +183,7 @@ fn overlay_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn overlays_and_shortcuts(s: &mut App, ev: &KeyEvent, tx: &mut Tx, include_panels: bool) -> bool {
+    let include_panels = include_panels && !s.compact_tree_open();
     let bare_escape = is_bare_escape(ev, tx);
     if overlay_key(s, ev, tx)
         || (ev.key == Key::Escape && !s.dock_shown() && s.suggest_key(ev, tx))

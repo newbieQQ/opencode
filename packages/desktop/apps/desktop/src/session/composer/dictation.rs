@@ -134,7 +134,7 @@ fn dock_visible(s: &App) -> bool {
     !s.plugins.window_blurred.get() && crate::plugin_host::services::app_meta::window_visible(s)
         && !s.window.is_settings() && !s.settings_open()
         && !crate::servers::connect_screen::should_show(s)
-        && (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
+        && s.conversation_selected()
         && !crate::plugin_host::services::ui::any_dialog_open(s)
 }
 

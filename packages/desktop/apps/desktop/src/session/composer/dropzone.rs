@@ -49,16 +49,14 @@ pub(crate) fn accepts_attachments(s: &App) -> bool {
 }
 
 /// Rune checks this on hover and again at release. Keyboard focus may belong to a
-/// side pane or a popover; the destination is always the visible prompt on this route.
+/// side pane or a popover. Navigation sheets keep the prompt mounted behind a scrim.
 fn accepts_drop(s: &App) -> bool {
     accepts_attachments(s)
         && s.composer_mounted()
+        && !s.navigation_overlay_open()
         && !s.dock_shown()
         && match &*s.route {
-            Route::Session { id, .. } => {
-                (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
-                    && s.displayed_session(id) == Some(id.as_str())
-            }
+            Route::Session { id, .. } => s.displayed_session(id) == Some(id.as_str()),
             Route::Draft(_) => true,
             Route::Home | Route::Automations => false,
         }

@@ -10,7 +10,7 @@ use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 
 use crate::host::{NarrowChrome, NarrowHost};
-use crate::machine::{CONVERSATION, MoreEvent};
+use crate::machine::{CONVERSATION, MoreEvent, View};
 
 /// `tabs-v2-trigger`: 13 / 16 at 440, -0.04 tracking.
 const TAB: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
@@ -119,7 +119,17 @@ pub fn page<H: NarrowHost + 'static>(s: &H, p: &Pal, id: &str, conversation: imp
             .child(location_bar_memo(s, p, id, chrome.hairline))
             .child(conversation())
     } else {
-        panel.child(view(s, p, id, shown, &all))
+        let panel = panel.child(view(s, p, id, shown, &all));
+        if matches!(&s.narrow_state().view, View::Measuring { session, .. } if session == id) {
+            // A detached timeline has no usable geometry after sending. Lay it out for
+            // the shortcut without replacing the reader's panel or moving focus.
+            panel.child(col().key("measure-conversation").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .inert().a11y_hidden().opacity(0.0)
+                .child(location_bar_memo(s, p, id, chrome.hairline))
+                .child(conversation()))
+        } else {
+            panel
+        }
     };
     page.child(panel).children(below)
 }

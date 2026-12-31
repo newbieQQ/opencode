@@ -3,7 +3,7 @@
 
 mod reads;
 
-use opencode_code_view::data::review::{ChangeList, ReviewFetchScope, fetch_live_file_text};
+use opencode_code_view::data::review::{ChangeList, ReviewFetchScope, fetch_review_file_text};
 use opencode_code_view::ExpandMode;
 use opencode_kit::client::Server;
 use rune::Tx;
@@ -21,7 +21,7 @@ use crate::{
 
 pub use reads::{
     ensure_session, ensure_session_summary, note_branch_updated, prefetch_vcs, refresh,
-    refresh_on_open, set_mode, set_session_mode,
+    prepare_review_editor, refresh_on_open, set_mode, set_session_mode,
 };
 use reads::{
     apply_fetched_diffs, apply_fetched_vcs, set_session_mode_with_scope,
@@ -99,16 +99,14 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
                     .session_directory(&fetched.session_id)
                     .is_some_and(|d| crate::dir_key(d) == fetched.dir_key);
             let just_refreshed = pending_diff_action.as_ref().is_some_and(|(sid, _)| sid == &fetched.session_id);
-            // Only attach text while server and directory still match; otherwise fail waiting
-            // folds on the matching session so switching back does not leave them stuck.
-            let content = fetched.content.filter(|_| same_dir);
+            let mut did_attach = false;
             let review = host.review_mut();
             if clear_session {
                 review.file_fetch_session = None;
             }
             let mut attached = false;
             let updated = review.sessions.get_mut(&fetched.session_id).is_some_and(|sr| {
-                if !matches_server(sr, &fetched.server_base) {
+                if sr.mode != fetched.mode || !matches_server(sr, &fetched.server_base) {
                     return false;
                 }
                 tx.instant();
@@ -122,16 +120,13 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
                     && sr.diffs.expand_mode() == ExpandMode::Expand)
                     .then(|| count_missing_file_texts(sr));
                 // The ranges waiting on this file's text open as asked, or fold again without it.
-                let mut did_attach = false;
-                match &content {
+                match fetched.content.filter(|text| same_dir && sr.diffs.matches_file_source(&fetched.path, text)) {
                     Some(text) => {
-                        if sr.diffs.attach_file_text(&fetched.path, text) {
+                        if sr.diffs.attach_file_source(&fetched.path, text.clone()) {
                             did_attach = true;
                             attached = before.is_none_or(|n| count_missing_file_texts(sr) < n);
                         }
-                        if let Some(nd) = sr.narrow.diff_mut(&fetched.path) {
-                            nd.attach_file_text(&fetched.path, text);
-                        }
+                        sr.narrow.attach_fetched(&fetched.path, text);
                     }
                     None => {
                         sr.diffs.text_failed(&fetched.path);
@@ -159,6 +154,7 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
                 true
             });
             if updated {
+                if did_attach { host.on_review_sources(&fetched.session_id, crate::ReviewSources::File(&fetched.path)); }
                 host.on_review_changed(&fetched.session_id);
                 changed = true;
             }
@@ -494,12 +490,13 @@ fn spawn_file_text_fetch(
     let server_base = srv.base.clone();
     let dir_key = crate::dir_key(&directory);
     let review = host.review_mut();
+    let Some(mode) = review.sessions.get(&sid).map(|sr| sr.mode) else { return };
     review.file_fetch_session = Some(sid.clone());
     review.file_fetch.request(
         (sid, server_base, dir_key, directory, path),
         move |(session_id, server_base, dir_key, dir, path)| async move {
-            let content = fetch_live_file_text(&srv, &dir, &path).await;
-            FetchedFileText { session_id, server_base, dir_key, path, content }
+            let content = fetch_review_file_text(&srv, &dir, &session_id, mode, &path).await;
+            FetchedFileText { session_id, server_base, dir_key, mode, path, content }
         },
     );
 }
@@ -640,6 +637,10 @@ pub fn request_missing_file_texts(host: &mut dyn ReviewHost, session_id: &str) {
     let Some(srv) = host.live_server() else { return };
     let review = host.review();
     let Some(sr) = review.sessions.get(session_id) else { return };
+    // The full historical reply already contains the context for this expansion.
+    if sr.mode != ChangeMode::Git && review.asked_covers(session_id, sr.mode, review.revision, ReviewFetchScope::Full) {
+        return;
+    }
     let was_deferred = sr.file_text_failures.is_deferred();
     let missing = host
         .session_directory(session_id)
@@ -739,7 +740,7 @@ pub fn open_for_session(
     if let Some(m) = mode {
         set_session_mode_with_scope(host, sid, m, ReviewFetchScope::Full);
     } else {
-        refresh_on_open(host, sid);
+        reads::refresh_for_path(host, sid, path);
     }
     let Some(p) = path else { return };
     let anchor = line.map(|n| Anchor { side: Side::New, text: String::new(), near: Some(n.max(1)) });

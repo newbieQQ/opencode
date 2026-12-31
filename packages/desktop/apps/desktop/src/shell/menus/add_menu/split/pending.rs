@@ -188,7 +188,7 @@ pub(super) fn surface_is_clear(s: &App) -> bool {
         && !s.plugins.overlay.is_open()
         && s.kernel.overlays.top().is_none()
         && s.composer_ext.pickers.open().is_none()
-        && !(s.narrow() && (s.layout.narrow.tabs.is_open() || s.layout.narrow.more.is_open()))
+        && !s.navigation_overlay_open()
 }
 
 /// True when a missing-location recovery card currently replaces the composer.
@@ -206,10 +206,7 @@ pub(super) fn composer_ready(s: &App) -> bool {
         && s.composer_mounted()
         && Tracked::untracked(&s.opening).is_none()
         && match &*s.route {
-            Route::Session { id, .. } => {
-                (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
-                    && s.displayed_session(id) == Some(id.as_str())
-            }
+            Route::Session { id, .. } => s.displayed_session(id) == Some(id.as_str()),
             Route::Draft(_) => true,
             Route::Home | Route::Automations => false,
         }

@@ -570,7 +570,7 @@ pub(super) fn line_comment_unloaded(s: &mut App, spot: &Spot, event: machine::Ev
         | machine::Event::EditCancelled | machine::Event::PassiveCleared | machine::Event::Reset => clear_pending_lc_handoff(s),
         machine::Event::LineSelected(Some(r)) => record_lc_handoff(s, spot.clone(), Handoff::Selected(Some(r)), tx),
         machine::Event::SelectionEnded(Some(r)) => record_lc_handoff(s, spot.clone(), Handoff::Ended(Some(r)), tx),
-        machine::Event::DraftOpened(_) | machine::Event::CommentToggled { .. }
+        machine::Event::DraftOpened(_) | machine::Event::DraftRestored { .. } | machine::Event::CommentToggled { .. }
         | machine::Event::CommentFocused { .. } | machine::Event::EditOpened { .. } => {
             tx.instant();
             request_open(s, OpenKind::LineCommentEvent { spot: Box::new(spot.clone()), event }, Some(tx));

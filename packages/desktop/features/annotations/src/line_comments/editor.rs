@@ -76,23 +76,20 @@ fn sync_mention_wake(host: &dyn LineCommentsHost, tx: &mut Tx) {
 /// Undo on a closed comment box's toast: it opens again where it stood, its words in it and
 /// the caret after them.
 pub fn restore_discarded_comment(host: &mut dyn LineCommentsHost, d: Discarded, tx: &mut Tx) {
-    if !host.spot_on_active_server(&d.spot) {
-        return;
-    }
-    match d.edit {
-        Some(id) => line_comment(host, &d.spot, machine::Event::EditOpened { id, range: d.selection, text: d.comment }, tx),
-        None => {
-            line_comment(host, &d.spot, machine::Event::DraftOpened(d.selection), tx);
-            if let Some(bucket) = session_bucket(host, &d.spot.server, &d.spot.session) {
-                let resolved = Spot { server: bucket, session: d.spot.session, surface: d.spot.surface, path: d.spot.path };
-                if let Some(draft) = host.line_comments_mut().draft_mut(&resolved) {
-                    draft.text.replace_text(d.comment);
-                    let end = draft.text.text.len();
-                    draft.text.set_caret(end);
-                }
+    let event = match d.edit {
+        Some(id) => {
+            // A sent or removed card has no editor to mount. Entering Editing would
+            // silently block every new selection on this file.
+            let spot = &d.spot;
+            let session = host.line_comments_untracked().session_matching(&spot.server, &spot.session, |a, b| host.same_peer_key(a, b));
+            if !session.is_some_and(|s| s.on_file(&spot.path).any(|c| c.id == id && c.selection == d.selection)) {
+                return;
             }
+            machine::Event::EditOpened { id, range: d.selection, text: d.comment }
         }
-    }
+        None => machine::Event::DraftRestored { range: d.selection, text: d.comment },
+    };
+    line_comment(host, &d.spot, event, tx);
 }
 
 fn same_spot_key(a: &Spot, b: &Spot, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
@@ -129,6 +126,10 @@ pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine
     tx.instant();
     let bucket = resolve_bucket(host, &spot.server);
     let resolved = Spot { server: bucket.clone(), session: spot.session.clone(), surface: spot.surface, path: spot.path.clone() };
+    let open_edit = spot.surface != Surface::Files && matches!(event, machine::Event::EditOpened { .. });
+    let restoring = matches!(event, machine::Event::DraftRestored { .. });
+    let open_draft = spot.surface != Surface::Files
+        && (restoring || matches!(event, machine::Event::SelectionEnded(Some(_)) | machine::Event::DraftOpened(_)));
     let before = host.line_comments().version_matching(&spot.server, &spot.session, |a, b| host.same_peer_key(a, b));
     let mention_on_surface = host.line_comments_untracked().mention_for.as_ref().is_some_and(|m| {
         m.session == spot.session && m.surface == spot.surface && host.same_peer_key(&m.server, &spot.server)
@@ -172,18 +173,41 @@ pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine
     if resync_wake {
         sync_mention_wake(host, tx);
     }
+    if restoring && effects.is_empty() { return; }
     // A box that opens takes the keyboard from the prompt (its field mounts focused).
     if host.line_comments().mode(&resolved).draft().is_some_and(|d| d.text.focused) {
         host.set_composer_focused(false);
     }
+    // A drag can update an existing draft before SelectionEnded, leaving no Sync effect.
+    if (open_edit && !effects.is_empty()) || (open_draft && host.line_comments().mode(&resolved).draft_range().is_some()) {
+        let selection = host.line_comments().mode(&resolved).selected();
+        if open_draft && resolved.surface == Surface::Review
+            && let Some(range) = selection.filter(|r| r.start != r.end)
+            && let Some(source) = host.review_preview_source(&resolved.session, &resolved.path, range)
+            && let Some(text) = host.line_preview(&resolved, range)
+            && let Some(excerpt) = machine::ReviewExcerpt::capture(range, source, text)
+            && let Some(draft) = host.line_comments_mut().mode_mut(&resolved).and_then(Mode::draft_mut)
+        {
+            draft.excerpt = Some(excerpt);
+        }
+        host.prepare_review_editor(&resolved, selection);
+    }
     for effect in effects {
         match effect {
+            machine::Effect::Sync(Some(range)) if open_edit && spot.surface == Surface::Narrow => {
+                if host.reveal_lines(&resolved, range, None) {
+                    sync_view_selection(host, &resolved, Some(range));
+                } else {
+                    // Leave the selection unset until resync can expand the reloaded context.
+                    sync_view_selection(host, &resolved, None);
+                }
+            }
             machine::Effect::Sync(range) => sync_view_selection(host, &resolved, range),
-            machine::Effect::SubmitDraft { comment, selection, send } => {
+            machine::Effect::SubmitDraft { comment, selection, send, excerpt } => {
                 #[cfg(not(target_arch = "wasm32"))]
-                add_line_comment(host, &resolved, selection, comment, send, tx);
+                add_line_comment(host, &resolved, selection, comment, send, excerpt, tx);
                 #[cfg(target_arch = "wasm32")]
-                (hooks.add)(host, &resolved, selection, comment, send, tx);
+                (hooks.add)(host, &resolved, selection, comment, send, excerpt, tx);
             }
             machine::Effect::SubmitEdit { id, comment, selection, send } => {
                 #[cfg(not(target_arch = "wasm32"))]

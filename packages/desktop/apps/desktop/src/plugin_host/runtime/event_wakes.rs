@@ -415,7 +415,7 @@ pub(crate) fn wake_for_pane(app: &mut App, session: &str, bottom: bool) {
 pub(super) fn has_shown_dormant_pane(app: &App) -> bool {
     if super::engine::is_failed(app) { return false; }
     let asleep = &rune::Tracked::untracked(&app.plugins).dormant.asleep;
-    if asleep.is_empty() || app.narrow() || app.settings_open() {
+    if asleep.is_empty() || app.panels_folded() || app.settings_open() {
         return false;
     }
     let crate::Route::Session { id: session, .. } = rune::Tracked::untracked(&app.route) else {
@@ -494,7 +494,7 @@ pub(super) fn wake_shown_pane_plugins(app: &mut App) -> bool {
 /// Whether a panel launcher (`+` menu, empty side pane, or open New tab view) shows for `session`,
 /// so `panels::asleep_launchers` never wakes dormant plugins while side/bottom panes are closed.
 pub(crate) fn launchers_visible(app: &App, session: &str) -> bool {
-    if app.narrow() {
+    if app.panels_folded() {
         return false;
     }
     let side_state = app.kernel.slots.untracked(&crate::panels::SIDE);

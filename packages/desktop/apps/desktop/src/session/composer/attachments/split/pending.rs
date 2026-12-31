@@ -319,10 +319,7 @@ pub(super) fn composer_visible(s: &App, tracked: bool) -> bool {
             && !s.dock_shown()
             && !crate::location_missing::replaces_composer(s)
             && match &*s.route {
-                Route::Session { id, .. } => {
-                    (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
-                        && s.displayed_session(id) == Some(id.as_str())
-                }
+                Route::Session { id, .. } => s.displayed_session(id) == Some(id.as_str()),
                 Route::Draft(_) => true,
                 Route::Home | Route::Automations => false,
             }

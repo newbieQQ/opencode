@@ -639,6 +639,17 @@ impl CodeDocState {
     pub(crate) fn release_line(&mut self) { self.step_lines(LineEvent::Release); }
     pub(crate) fn cancel_line(&mut self) { self.step_lines(LineEvent::Cancel); }
 
+    /// Annotated lines have a measured wrapper. Scope the virtual band to this file
+    /// so a second viewer with the same line number cannot take the jump.
+    pub fn reveal_comment(&self, scroll_key: &str, line: u32, tx: &mut Tx) -> bool {
+        if !(1..=self.lines()).contains(&line) { return false; }
+        self.emit_band_key(((line - 1) / BAND_LINES) as usize, &mut |band| {
+            tx.instant();
+            tx.scroll_key_to(format!("{scroll_key}/rows/{band}/cr{}", self.line_id(line)), 3.0 * LINE_H);
+        });
+        true
+    }
+
     #[inline]
     pub fn scroll_to_line(&mut self, scroll_key: &str, line: u32, select: bool, tx: &mut Tx) {
         #[cfg(target_arch = "wasm32")]

@@ -254,6 +254,8 @@ pub enum Event {
     EditStart { id: String, reverted: bool, draft: Draft, loaded: Draft },
     EditPark { draft: Draft },
     EditResume { stash: Draft },
+    /// Validated file previews by quote position, applied in the same step as the lookup.
+    EditPreviews { stash: Vec<(usize, String)>, parked: Vec<(usize, String)> },
     EditCancel,
     /// `ids`: fresh ids, one per queued prompt, for the replacements an edit admits.
     EditConfirm { delivery: Delivery, reverted: bool, prompt: Draft, admission: serde_json::Value, ids: Vec<String>, now: f64 },

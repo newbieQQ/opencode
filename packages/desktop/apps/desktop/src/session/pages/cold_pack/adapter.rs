@@ -326,7 +326,7 @@ impl ColdPackHost for App {
                 false
             }
             PageAction::ForgetReturn => {
-                self.timeline_fx.ends.forget(id);
+                self.forget_timeline_place(id);
                 false
             }
             PageAction::RequestOlder => {

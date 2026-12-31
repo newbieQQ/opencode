@@ -105,7 +105,7 @@ pub(in crate::plugin_host::runtime) enum ActiveRoute<'a> {
 /// Session pane visibility snapshot captured during `first_screen::plan`.
 #[derive(Clone, Copy)]
 pub(in crate::plugin_host::runtime) struct FirstScreenPanes<'a> {
-    pub(in crate::plugin_host::runtime) narrow: bool,
+    pub(in crate::plugin_host::runtime) folded: bool,
     pub(in crate::plugin_host::runtime) side_open: bool,
     pub(in crate::plugin_host::runtime) has_side_tab: bool,
     pub(in crate::plugin_host::runtime) narrow_tab: Option<(&'a str, &'a str)>,

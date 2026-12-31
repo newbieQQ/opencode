@@ -17,11 +17,9 @@ use super::host::{
 use super::page_later;
 
 /// Built-in plugins declaring a top-bar (`kind: "tab"`) mobile view.
-const MOBILE_TAB_BUILTINS: &[&str] = &["review"];
+const MOBILE_TAB_BUILTINS: &[&str] = &["review", "terminal"];
 /// Built-in plugins declaring a More-drawer (`kind: "menu" | "drawer"`) mobile view.
-const MOBILE_MORE_BUILTINS: &[&str] = &["file", "terminal", "media", "context", "details"];
-/// All built-in plugins declaring any `PanelSpec.mobile` view (`tab`, `menu`, or `drawer`).
-const MOBILE_PANEL_BUILTINS: &[&str] = &["review", "file", "terminal", "media", "context", "details"];
+const MOBILE_MORE_BUILTINS: &[&str] = &["file", "media", "context", "details"];
 
 fn is_deferred_untracked(host: &dyn PluginBootHost, id: &str) -> bool {
     host.boot(ReadMode::Untracked).later().iter().any(|f| f.manifest.id == id)
@@ -144,12 +142,12 @@ pub fn adopt_later_id(host: &mut dyn PluginBootHost, id: &str) -> bool {
 /// `debug`, `sources`).
 pub fn adopt_later_mobile_panels(host: &mut dyn PluginBootHost) -> bool {
     adopt_later_where(host, |_, f| {
-        f.tier != Tier::Bundled || MOBILE_PANEL_BUILTINS.contains(&f.manifest.id.as_str())
+        let id = f.manifest.id.as_str();
+        f.tier != Tier::Bundled || MOBILE_TAB_BUILTINS.contains(&id) || MOBILE_MORE_BUILTINS.contains(&id)
     })
 }
 
-/// Wakes only the top-bar narrow tab owner (`review`) and any active narrow panel owner when
-/// crossing into narrow mode on a `Route::Session` (never waking More-drawer or non-mobile panels).
+/// Wake the switcher's tab owners and any active panel when the session's panels fold.
 pub fn wake_narrow_tab_panels(host: &mut dyn PluginBootHost) {
     doze_owed(host);
     let _ = adopt_later_where(host, |_, f| {
@@ -182,7 +180,7 @@ pub fn adopt_later_for_session(host: &mut dyn PluginBootHost, session: &str) {
     if host.boot(ReadMode::Untracked).later().is_empty() {
         return;
     }
-    if host.query(HostQuery::Narrow) {
+    if host.query(HostQuery::PanelsFolded) {
         let _ = adopt_later_where(host, |_, f| {
             f.tier != Tier::Bundled || MOBILE_TAB_BUILTINS.contains(&f.manifest.id.as_str())
         });

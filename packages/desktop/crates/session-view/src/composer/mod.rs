@@ -71,6 +71,7 @@ mod ops {
 
     pub(super) trait LandOps: 'static {
         fn ends(&self) -> &Ends;
+        fn forget_detached_place(&self, session: &str);
         fn return_to_end(&mut self, session: &str);
         fn watch_glide(&self, session: &str, tx: &mut Tx);
         fn inbox_for(&self, session: &str) -> Option<&Inbox>;
@@ -89,6 +90,7 @@ mod ops {
 
     impl<S: TimelineHost> LandOps for S {
         fn ends(&self) -> &Ends { <S as TimelineHost>::ends(self) }
+        fn forget_detached_place(&self, session: &str) { <S as TimelineHost>::forget_detached_place(self, session); }
         fn return_to_end(&mut self, session: &str) { crate::jump::return_to_end(self, session); }
         fn watch_glide(&self, session: &str, tx: &mut Tx) { crate::jump::watch_glide(self, session, tx); }
         fn inbox_for(&self, session: &str) -> Option<&Inbox> {
@@ -322,7 +324,10 @@ fn land_inner(s: &mut dyn ops::LandOps, session: &str, local: &str, from: &str, 
     let at_end = s.ends().at_end(session);
     let smooth = s.smooth_timeline() && !s.reduced_motion();
     let smooth_scroll = s.smooth_scroll() && !s.reduced_motion();
-    if !at_end {
+    if at_end {
+        // The new prompt moves the end even when there was no distance to scroll.
+        s.forget_detached_place(session);
+    } else {
         let target = format!("scroll-{session}");
         s.return_to_end(session);
         if smooth_scroll {

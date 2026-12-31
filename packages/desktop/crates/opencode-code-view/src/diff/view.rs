@@ -13,7 +13,7 @@ use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, SelectedText, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::diff::{
     DiffLabel, DiffLook, DiffMode, DiffRowKind, DiffRowMeta, DiffSelectEvent, DiffSelectPhase,
-    DiffState, DiffView, FileDiff, FileStatus, FoldRow, LineRange, Side,
+    DiffState, DiffView, FileDiff, FileStatus, FoldRow, LineRange, LineRef, Side,
 };
 use rune_kit::syntax::SyntaxTheme;
 
@@ -278,6 +278,14 @@ impl NoteGutters {
     }
 }
 
+// A unified drag spans every displayed row between its ends, including removed
+// lines between two additions. Folded endpoints may not have a row yet.
+fn row_in_range(doc: &DiffDocState, r: LineRange, idx: usize) -> Option<bool> {
+    let a = state_ops::row_of_line(&doc.state, r.file, r.start.side, r.start.line)?;
+    let b = state_ops::row_of_line(&doc.state, r.file, r.end.side, r.end.line)?;
+    Some((a.min(b)..=a.max(b)).contains(&idx))
+}
+
 fn bind_notes_hooks<S: 'static>(dv: DiffView<S>, s: &S, pal: Pal, get: Get<S>, notes: Rc<dyn LineNotes<S>>, gutters: NoteGutters) -> DiffView<S> {
     let quiet = notes.plus_quiet(s);
     let (sg, sn, cg, cn, mg, mn) = (get.clone(), notes.clone(), get.clone(), notes.clone(), get.clone(), notes.clone());
@@ -290,7 +298,18 @@ fn bind_notes_hooks<S: 'static>(dv: DiffView<S>, s: &S, pal: Pal, get: Get<S>, n
         .on_comment(move |s: &mut S, range: LineRange, tx: &mut Tx| {
             if let Some(path) = state_ops::files(&(cg)(s).state).get(range.file).map(|f| f.path().to_owned()) { tx.instant(); cn.plus(s, &path, Some(range.start.side), range.start.line, tx); }
         })
-        .marked_line(move |s: &S, f, side, line| state_ops::files(&(mg)(s).state).get(f).is_some_and(|file| mn.commented(s, file.path(), side, line)))
+        .marked_line(move |s: &S, f, side, line| {
+            let doc = (mg)(s);
+            let Some(file) = state_ops::files(&doc.state).get(f) else { return false };
+            if state_ops::mode(&doc.state) == DiffMode::Split {
+                return mn.commented(s, file.path(), side, line);
+            }
+            mn.commented_row(s, file.path(), LineRef::new(side, line), &|range| {
+                state_ops::row_of_line(&doc.state, f, side, line)
+                    .and_then(|idx| row_in_range(doc, range.diff_selection(f), idx))
+                    .unwrap_or_else(|| range.contains(line, Some(side)))
+            })
+        })
         .decorate_row(move |s: &S, meta: DiffRowMeta, row_el: El| {
             decorate_notes_row::<S>(s, &pal, (get)(s), notes.as_ref(), meta, &gutters, row_el)
         })
@@ -468,8 +487,41 @@ fn format_row_key_into(m: DiffRowMeta, buf: &mut [u8; 32]) -> Option<&str> {
     std::str::from_utf8(&buf[..written]).ok()
 }
 
+/// Both endpoints need rows for highlighting. Opening context above the
+/// annotation changes its row index, so resolve the annotation last.
+pub fn reveal_comment_row(doc: &mut DiffDocState, file: usize, range: crate::LineRange) -> Option<usize> {
+    if state_ops::collapsed(&doc.state, file) {
+        state_ops::set_collapsed(&mut doc.state, file, false);
+    }
+    let sel = range.diff_selection(file);
+    let anchor = doc.comment_anchor(file, range);
+    if sel.start != anchor { reveal_line_row(doc, file, sel.start)?; }
+    if sel.end != anchor { reveal_line_row(doc, file, sel.end)?; }
+    reveal_line_row(doc, file, anchor)
+}
+
+fn reveal_line_row(doc: &mut DiffDocState, file: usize, at: LineRef) -> Option<usize> {
+    let row = state_ops::row_of_line(&doc.state, file, at.side, at.line).or_else(|| {
+        // Do not enqueue the standalone viewer's scroll commands in the outer list.
+        if !state_ops::can_expand(&doc.state, file) { return None; }
+        let hunks = &doc.files().get(file)?.hunks;
+        let gap = hunks.partition_point(|h| h.end_u64(at.side) <= u64::from(at.line));
+        state_ops::request_expand(&mut doc.state, file, gap, rune_kit::diff::Expand::All);
+        state_ops::row_of_line(&doc.state, file, at.side, at.line)
+    })?;
+    row.checked_sub(flat_offset(doc))
+}
+
 fn state_row_key_into<'a>(doc: &DiffDocState, state_idx: usize, buf: &'a mut [u8; 32]) -> Option<&'a str> {
-    format_row_key_into(state_ops::row_meta(&doc.state, state_idx)?, buf)
+    let mut meta = state_ops::row_meta(&doc.state, state_idx)?;
+    // A split replacement has two line numbers like context, but Rune keeps
+    // the removed line's key when pairing it with an addition.
+    if meta.old_line.is_some() && meta.new_line.is_some() && state_ops::mode(&doc.state) == DiffMode::Split
+        && narrow::resolve_unified_line(doc, meta, Side::Old, meta.old_line).0 == rune_kit::diff::LineKind::Removed
+    {
+        meta.new_line = None;
+    }
+    format_row_key_into(meta, buf)
 }
 
 #[inline]

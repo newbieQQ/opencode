@@ -9,7 +9,7 @@
 //! the row (`[data-gutter-utility-slot]`, `comment-hover.ts`).
 
 use rune::{El, Icon, Tx, col, el, icon, row};
-use rune_kit::diff::Side;
+use rune_kit::diff::{LineRef, Side};
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::{format_u64, with_u64_key};
 
@@ -43,6 +43,37 @@ impl LineRange {
         self.start.max(self.end)
     }
 
+    /// A reverse or cross-side selection keeps its original endpoints, even
+    /// when the annotation is drawn under a different line.
+    pub fn diff_selection(self, file: usize) -> rune_kit::diff::LineRange {
+        rune_kit::diff::LineRange {
+            file,
+            start: LineRef::new(self.side.unwrap_or(Side::New), self.start),
+            end: LineRef::new(self.anchor_side(), self.end),
+        }
+    }
+
+    pub fn anchor(self) -> LineRef {
+        LineRef::new(self.anchor_side(), self.anchor_line())
+    }
+
+    /// The quoted excerpt uses up to two lines on the annotation side, in file order.
+    pub fn preview_lines(self) -> impl Iterator<Item = LineRef> {
+        let (first, last) = self.ordered();
+        (first.max(1)..=last).take(2).map(move |line| LineRef::new(self.anchor_side(), line))
+    }
+
+    /// Keep a real empty second line distinct from context that hasn't arrived yet.
+    pub fn preview_text<'a>(self, read: impl Fn(LineRef) -> Option<&'a str>) -> Option<String> {
+        let mut lines = self.preview_lines().map(read);
+        let mut text = lines.next()??.to_owned();
+        if let Some(next) = lines.next() {
+            text.push('\n');
+            text.push_str(next?);
+        }
+        Some(text)
+    }
+
     /// `sameSelectedRange`.
     pub fn same(self, other: LineRange) -> bool {
         self.start == other.start
@@ -64,9 +95,11 @@ impl LineRange {
             (Some(f), None) | (None, Some(f)) => f == side,
             (Some(f), Some(l)) if f == l => f == side,
             (Some(f), Some(l)) => {
-                if line == start {
+                if self.start == self.end {
+                    true
+                } else if line == self.start {
                     f == side
-                } else if line == end {
+                } else if line == self.end {
                     l == side
                 } else {
                     true
@@ -102,6 +135,10 @@ pub trait LineNotes<S> {
     fn version(&self, s: &S, path: &str) -> u64;
     /// Whether line `line` on `side` carries a saved comment (`commentedLines`).
     fn commented(&self, s: &S, path: &str, side: Side, line: u32) -> bool;
+    /// Unified diffs can project both ends of a saved range onto the displayed rows.
+    fn commented_row(&self, s: &S, path: &str, at: LineRef, _includes: &dyn Fn(LineRange) -> bool) -> bool {
+        self.commented(s, path, at.side, at.line)
+    }
     /// Saved comment anchors (`(side, line)`) on `path`, for overview navigator ticks.
     fn commented_lines(&self, _s: &S, _path: &str) -> Vec<(Side, u32)> { Vec::new() }
     /// Fingerprint of saved comment anchors on `path` only (ignores drafts and `plus_quiet`).

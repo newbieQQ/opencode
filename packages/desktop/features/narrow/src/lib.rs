@@ -56,6 +56,14 @@ impl PartialEq for WakeKeys {
     fn eq(&self, _other: &Self) -> bool { true }
 }
 
+/// One temporary place for a conversation whose scrollport is being replaced.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadingPlace {
+    pub session: String,
+    pub row: String,
+    pub below_header: f32,
+}
+
 /// The window's narrow layout: its mode and the views and drawers it shows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Narrow {
@@ -67,9 +75,9 @@ pub struct Narrow {
     height: Cell<f32>,
     /// Crossings the view stepped, for the next poll or layout to hand the drawers.
     crossed: RefCell<Vec<ModeEffect>>,
-    /// A real wide-to-narrow crossing replaces the conversation's scroll viewport. Its first
-    /// layout consumes the row and its old window y. Never persisted as a session restore.
-    pub reading: RefCell<Option<(String, String, f32)>>,
+    /// The conversation's next layout consumes this row and its offset below the header
+    /// after a panel switch or resize. Never persisted as a session restore.
+    pub reading: RefCell<Option<ReadingPlace>>,
     pub view: View,
     /// The route key the narrow shell last heard of.
     routed: RefCell<Option<String>>,
@@ -91,6 +99,11 @@ pub struct Narrow {
 }
 
 impl Narrow {
+    /// A new navigation target or replaced history supersedes this session's saved row.
+    pub fn forget_reading(&self, session: &str) {
+        self.reading.borrow_mut().take_if(|place| place.session == session);
+    }
+
     /// Hears the shell's width (window points over zoom) without a viewport height, defaulting
     /// height to `0.0` so width-only callers stay backward-compatible; callers with viewport
     /// dimensions should call [`Self::measure_viewport`].
@@ -123,13 +136,9 @@ impl Narrow {
         width > 0.0 && width < COMPACT_BREAKPOINT
     }
 
-    /// Islands tabbed panels: below 960 CSS px the side region folds into the session's tabs.
-    pub fn is_tabbed(&self) -> bool {
-        if self.is_narrow() {
-            return false;
-        }
-        let width = self.width.get();
-        width > 0.0 && width < TABBED_BREAKPOINT
+    /// Both the narrow and tabbed layouts put panels in the session switcher.
+    pub fn panels_folded(&self) -> bool {
+        self.mode.get() != Mode::Wide
     }
 
     /// Top actions keep their text labels from 1320 CSS px up (before measurement, keep them).
@@ -176,16 +185,19 @@ fn schedule_wake(tx: &mut Tx, key: WakeKey, at: f64) {
 
 /// The view the routed session shows in a narrow window: `"session"` or a panel's plugin.
 pub fn narrow_view(host: &dyn NarrowHost) -> &str {
+    let view = &host.narrow_state().view;
+    if !matches!(view, View::Active { .. } | View::Measuring { .. }) {
+        return CONVERSATION;
+    }
     let routed = if host.settings_open() { None } else { host.active_session_id() };
-    let server = host.active_server_key();
-    host.narrow_state().view.shown_on(&server, routed, &|a, b| host.same_server_key(a, b))
+    view.shown_on(host.active_server_key(), routed, &|a, b| host.same_server_key(a, b))
 }
 
 /// Picks the narrow view `view` for `session` (Session, Changes, a More row, or a panel an
 /// open asked for).
 pub fn select_narrow_view(host: &mut dyn NarrowHost, session: &str, view: &str, tx: &mut Tx) {
     tx.instant();
-    let server = host.active_server_key();
+    let server = host.active_server_key().to_owned();
     let routed = host.active_session_id().map(str::to_owned);
     let now = host.clock();
     let event = ViewEvent::Select {
@@ -217,11 +229,11 @@ pub fn select_narrow_view(host: &mut dyn NarrowHost, session: &str, view: &str, 
 /// Returns `true` when the window is narrow (so the caller restores the side/bottom pane
 /// visibility from before opening `key`).
 pub fn place_narrow(host: &mut dyn NarrowHost, session: &str, key: &str) -> bool {
-    if !narrow(host) && !host.tabbed_panels() {
+    if !host.panels_folded() {
         return false;
     }
     if let Some(view) = session::view_for_tab(host, key) {
-        let server = host.active_server_key();
+        let server = host.active_server_key().to_owned();
         let routed = host.active_session_id().map(str::to_owned);
         let now = host.clock();
         let event = ViewEvent::Select {
@@ -309,12 +321,14 @@ fn present(presence: &mut Presence, key: WakeKey, open: bool, now: f64, tx: &mut
 /// Hands the drawers the crossings the view measured. True when anything changed.
 pub fn settle(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
     let crossed: Vec<ModeEffect> = host.narrow_state().crossed.borrow_mut().drain(..).collect();
-    for ModeEffect::Crossed { narrow } in &crossed {
-        tabs_drawer(host, TabsEvent::ViewportChanged { narrow: *narrow }, tx);
-        if *narrow {
-            host.on_narrow_entered();
-        } else {
+    for &ModeEffect::Crossed { from, to } in &crossed {
+        if from == Mode::Narrow || to == Mode::Narrow {
+            tabs_drawer(host, TabsEvent::ViewportChanged { narrow: to == Mode::Narrow }, tx);
+        }
+        if to == Mode::Wide {
             more_drawer(host, MoreEvent::Close, tx);
+        } else if from == Mode::Wide && host.panels_folded() {
+            host.on_panels_folded();
         }
     }
     !crossed.is_empty()
@@ -360,7 +374,7 @@ pub fn follow_route(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
     if !changed {
         return false;
     }
-    let server = host.active_server_key();
+    let server = host.active_server_key().to_owned();
     let prev_server = host.narrow_state().routed_server.replace(Some(server.clone()));
     if prev_server.as_deref().is_some_and(|prev| !host.same_server_key(prev, &server)) {
         host.narrow_state().reading.replace(None);
@@ -390,7 +404,7 @@ pub fn follow_route(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
     if more {
         more_drawer(host, MoreEvent::Close, tx);
     }
-    (narrow(host) || host.tabbed_panels()) && (view || tabs || more)
+    host.panels_folded() && (view || tabs || more)
 }
 
 /// Runs the machines' clocks and catches routes set outside session navigation.
@@ -448,7 +462,7 @@ pub fn poll(host: &mut dyn NarrowHost, now: f64, tx: &mut Tx) -> bool {
 
 /// Escape closes an open drawer, as corvu's does.
 pub fn key(host: &mut dyn NarrowHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key != Key::Escape || (!narrow(host) && !host.tabbed_panels()) {
+    if ev.key != Key::Escape || !host.panels_folded() {
         return false;
     }
     if host.narrow_state().tabs.is_open() {

@@ -12,7 +12,7 @@
 //! [`Tx::scroll_to_instant`], which runs after caret-scroll on Frame 0 at the target's full height.
 //!
 //! Because `narrow.measure_viewport` runs inside `view::app()` (and `Tx` does not expose window
-//! size), a viewport resize across the narrow breakpoint remounts before the next poll runs.
+//! size), crossing the panel or phone breakpoint can remount before the next poll runs.
 //! [`note_editor_scroll_narrow_flip`] clears the tracked mount when a layout changes path across
 //! that crossing so the newly mounted `0.0` viewport never overwrites a previously saved offset
 //! (restored on the next poll); an unsaved live scroll position right before a resize crossing
@@ -40,7 +40,7 @@ pub(crate) static EDITOR_SCROLL: Slot<RefCell<EditorScroll>> = Slot::new();
 struct Mounted {
     key: ScrollKey,
     /// Encodes the ancestor path around `"editor-scroll"`:
-    /// `0` wide session, `1` narrow session, `2` draft (or wide draft on `wasm32`),
+    /// `0` wide session, `1` folded session, `2` draft (or wide draft on `wasm32`),
     /// `3` narrow draft on `wasm32`, `| 4` debug bar.
     kind: u8,
 }
@@ -67,8 +67,9 @@ impl Mounted {
         self.kind == other.kind && other.matches_key(&self.key)
     }
 
-    fn changes_on_narrow(&self) -> bool {
-        cfg!(target_arch = "wasm32") || (self.kind & 2) == 0
+    fn changes_on_resize(&self, s: &App) -> bool {
+        let next = if self.kind & 2 == 0 { s.panels_folded() } else { cfg!(target_arch = "wasm32") && s.narrow() };
+        self.kind & 1 != u8::from(next)
     }
 
     fn from_ref(r: MountedRef<'_>) -> Self {
@@ -127,22 +128,19 @@ fn current_mounted(s: &App) -> Option<MountedRef<'_>> {
     {
         return None;
     }
-    let narrow = s.narrow();
     let (server, id, base) = match Tracked::untracked(&s.route) {
         Route::Session { server, id } => {
-            if (narrow && s.narrow_view() != crate::narrow::CONVERSATION)
-                || (s.on_active_peer() && s.dock_request().is_some())
-            {
+            if s.on_active_peer() && s.dock_request().is_some() {
                 return None;
             }
-            (server, id.as_str(), u8::from(narrow))
+            (server, id.as_str(), u8::from(s.panels_folded()))
         }
         Route::Draft(id) => {
             let server = Tracked::untracked(&s.tabs)
                 .iter()
                 .find(|t| t.is_draft() && t.id.as_str() == id.as_str())
                 .map_or_else(|| s.checkout.active_untracked(), |t| &t.server);
-            (server, id.as_str(), 2 | u8::from(cfg!(target_arch = "wasm32") && narrow))
+            (server, id.as_str(), 2 | u8::from(cfg!(target_arch = "wasm32") && s.narrow()))
         }
         Route::Home | Route::Automations => return None,
     };
@@ -227,7 +225,7 @@ pub(crate) fn note_editor_scroll_commit(s: &App) {
     }
 }
 
-/// Clears the tracked mount when `view::app()` crosses the narrow breakpoint and remounts the
+/// Clears the tracked mount when `view::app()` crosses a breakpoint and remounts the
 /// current composer under a different ancestor path, preventing the next poll from overwriting a
 /// previously saved offset with the freshly mounted `0.0`.
 pub(crate) fn note_editor_scroll_narrow_flip(s: &App) {
@@ -235,7 +233,7 @@ pub(crate) fn note_editor_scroll_narrow_flip(s: &App) {
         return;
     };
     if let Ok(mut st) = slot.try_borrow_mut()
-        && st.mounted.as_ref().is_some_and(Mounted::changes_on_narrow)
+        && st.mounted.as_ref().is_some_and(|m| m.changes_on_resize(s))
     {
         st.mounted = None;
         st.discard_mounted = false;

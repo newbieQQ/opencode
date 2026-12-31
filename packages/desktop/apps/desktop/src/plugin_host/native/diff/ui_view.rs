@@ -175,7 +175,7 @@ pub(crate) fn view_impl(app: &App, pal: &crate::palette::Pal, args: crate::files
 }
 
 fn builtin_review_shown(app: &App, sid: &str) -> bool {
-    !app.narrow() && app.side_tab_visible(crate::review::REVIEW_KEY) && app.active_session_id() == Some(sid)
+    !app.panels_folded() && app.side_tab_visible(crate::review::REVIEW_KEY) && app.active_session_id() == Some(sid)
 }
 
 fn sync_session_diff(

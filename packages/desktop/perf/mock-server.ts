@@ -460,7 +460,7 @@ const server = Bun.serve({
         start(ctrl) {
           clientCtrl = ctrl
           sseClients.add(ctrl)
-          ctrl.enqueue(encoder.encode('data: {"type":"server.heartbeat","data":{}}\n\n'))
+          ctrl.enqueue(encoder.encode('data: {"type":"server.connected","data":{}}\n\n'))
           if (autostart && !autostartTriggered) {
             autostartTriggered = true
             queueMicrotask(() => {

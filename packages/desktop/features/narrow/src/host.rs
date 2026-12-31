@@ -58,10 +58,9 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn layout_has_sidebar(&self) -> bool {
         false
     }
-    /// Whether this is a wide window below the 960 pt tabbed-panel tier: the side region folds
-    /// into the session's tabs, reusing the narrow view switcher without mobile chrome.
-    fn tabbed_panels(&self) -> bool {
-        false
+    /// Whether the session switcher replaces the side and bottom panels.
+    fn panels_folded(&self) -> bool {
+        self.narrow_state().panels_folded() && !self.stage_active()
     }
     /// Whether the Settings screen currently covers the active route.
     fn settings_open(&self) -> bool {
@@ -72,8 +71,8 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
         false
     }
     /// Active server key the window currently works against (empty when unscoped).
-    fn active_server_key(&self) -> String {
-        String::new()
+    fn active_server_key(&self) -> &str {
+        ""
     }
     /// Whether two server keys refer to the same peer (alias-aware when overridden by the host).
     fn same_server_key(&self, a: &str, b: &str) -> bool {
@@ -201,9 +200,8 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn has_more_views(&self) -> bool {
         false
     }
-    /// Called when the viewport crosses into narrow mode so the host can wake only visible
-    /// top-bar narrow tab plugins (never eagerly booting More-drawer or non-mobile panels).
-    fn on_narrow_entered(&mut self) {}
+    /// Wake the visible tab owners when the session switcher first appears.
+    fn on_panels_folded(&mut self) {}
     /// Called when the user explicitly opens the More drawer (`MoreEvent::Open`) so the host can
     /// synchronously wake dormant or deferred mobile-panel plugins.
     fn on_narrow_more_open(&mut self) {}

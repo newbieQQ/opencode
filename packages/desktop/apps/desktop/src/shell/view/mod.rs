@@ -144,13 +144,14 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     // Sync pointer state before measuring narrow mode so touch detection reflects this frame.
     let touch = cx.touch_controls();
     session_view::style::set_pointer(cx.hover_none(), touch);
-    // Desktop's `(max-width: 767px)`: desktop reads only `"zoom"` width clamped at 768 pt (zero
-    // height subscription so short desktop windows never rebuild per pixel). Web touch viewports
+    // Desktop reads `"zoom"` width at layout breakpoints, with no height subscription so
+    // short desktop windows never rebuild per pixel. Web touch viewports
     // read Rune's pre-keyboard `unoccluded_viewport_size()` (already in zoomed view points) so
     // rotated phones (`932×430`) stay narrow; native desktop omits the height check because
     // Windows leaves `unoccluded_viewport_size()` equal to the live window size, so a docked touch
     // keyboard shrinking height below 500 pt must not collapse Sidebar layout into narrow mode.
     let was_narrow = s.layout.narrow.is_narrow();
+    let was_folded = s.panels_folded();
     let measured = if cfg!(target_arch = "wasm32") && touch {
         let (uw, uh) = cx.unoccluded_viewport_size();
         if uw.is_finite() && uw > 0.0 { s.layout.narrow.measure_viewport(uw, uh, true) } else { was_narrow }
@@ -163,12 +164,12 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         desktop_narrow
     };
     let narrow = measured && s.fixture_run.stage.is_none();
-    if was_narrow != narrow {
+    let folded = s.panels_folded();
+    if was_narrow != narrow || was_folded != folded {
         composer::note_editor_scroll_narrow_flip(s);
-        let reading = narrow.then(|| s.active_session_id()).flatten()
-            .filter(|id| !s.timeline_fx.ends.due(id) && s.displayed_session(id) == Some(*id) && !s.settings_open())
-            .and_then(|id| s.timeline_fx.ends.recall.place(id).map(|(key, y)| (id.to_owned(), key, y)));
-        *s.layout.narrow.reading.borrow_mut() = reading;
+    }
+    if was_folded != folded {
+        session::remember_reading(s);
     }
     // A narrow window keeps top tabs' titlebar row in every layout, its tabs in a drawer.
     let layout = if narrow { crate::layout_state::TabLayout::Horizontal } else { s.tab_layout() };
@@ -394,22 +395,6 @@ fn observe_browser_window_size(s: &mut App, w: f32, h: f32) -> bool {
 /// Whether this native window wraps app content in `pane` -> `root_web_area` for assistive tech.
 pub(crate) fn root_document_active(s: &App) -> bool {
     cfg!(not(target_arch = "wasm32")) && rune::Tracked::untracked(&s.fixture_run.stage).is_none() && crate::speech::listening(s)
-}
-
-/// Whether the routed session's conversation timeline is currently drawn in [`shell`] (not
-/// occluded by inline Settings at `:381`, a standalone Settings window, a narrow mobile panel tab,
-/// or a held tab transition).
-pub(crate) fn session_timeline_visible(s: &App) -> bool {
-    if s.window.is_settings() || s.settings_open() {
-        return false;
-    }
-    let Route::Session { id, .. } = &*s.route else {
-        return false;
-    };
-    if (s.narrow() || s.tabbed_panels()) && s.fixture_run.stage.is_none() && crate::narrow::narrow_view(s) != crate::narrow::machine::CONVERSATION {
-        return false;
-    }
-    !s.loading_session(id) && s.displayed_session(id) == Some(id.as_str())
 }
 
 fn clear_rendered_dock(s: &App) {

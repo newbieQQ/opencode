@@ -280,8 +280,6 @@ fn clear_attached_off_ui_impl(syntax: &DiffSyntax) {
         let mut def = std::mem::take(&mut d.deferred).into_values();
         def.extend(std::mem::take(&mut d.pending_texts).into_iter().map(|(_, t)| t));
         def.extend(std::mem::take(&mut d.pending_deferred).into_iter().map(|(_, t)| t));
-        d.source_fingerprints.clear();
-        d.source_fingerprints.shrink_to_fit();
         (std::mem::take(&mut d.attached).into_values(), def)
     };
     if !out.is_empty() || !def.is_empty() { drop_off_ui((out, def)); }

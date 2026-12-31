@@ -166,7 +166,7 @@ pub enum HostQuery<'a> {
     Realtime,
     #[cfg(not(target_arch = "wasm32"))]
     CanPlanHeadless,
-    Narrow,
+    PanelsFolded,
     SettingsOpen,
     SwitcherOpen,
     #[cfg(not(target_arch = "wasm32"))]

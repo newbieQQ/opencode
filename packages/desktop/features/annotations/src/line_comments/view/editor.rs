@@ -30,6 +30,17 @@ fn on_edit_draft<'a>(host: &'a mut dyn LineCommentsHost, spot: &Spot) -> &'a mut
     host.line_comments_mut().draft_text_mut(spot)
 }
 
+fn on_editor_focus(host: &mut dyn LineCommentsHost, spot: &Spot, focused: bool) {
+    if !focused || spot.surface != crate::line_comments::Surface::Narrow { return; }
+    let lc = host.line_comments_mut();
+    let order = lc.mode_rev.wrapping_add(1);
+    if let Some(draft) = lc.draft_mut(spot) {
+        draft.focus_order = order;
+        lc.bump_modes();
+        host.prepare_review_editor(spot, None);
+    }
+}
+
 fn on_input_change(host: &mut dyn LineCommentsHost, spot: &Spot, tx: &mut Tx) {
     let token = host.line_comments().mode(spot).draft().and_then(|d| field::token(&d.text));
     let now = tx.clock();
@@ -107,9 +118,10 @@ fn field_input_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, draft: &
 /// wide Review diffs; omitting it in the old web preview was a bug, `#57526`).
 #[cfg(not(target_arch = "wasm32"))]
 fn field_input<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
-    let (edit, change, key) = (spot.clone(), spot.clone(), spot.clone());
+    let (edit, change, key, focus) = (spot.clone(), spot.clone(), spot.clone(), spot.clone());
     field_input_shell(s, p, spot, draft, style, placeholder)
         .on_edit(move |s: &mut H| on_edit_draft(s, &edit))
+        .on_focus_change(move |s: &mut H, focused, _| on_editor_focus(s, &focus, focused))
         .on_input_change(move |s: &mut H, tx: &mut Tx| on_input_change(s, &change, tx))
         .on_input_key(move |s: &mut H, ev, tx| on_input_key(s, &key, ev, tx))
 }
@@ -122,9 +134,10 @@ pub(super) struct HostRef<'a, H: 'static> {
 
 #[cfg(target_arch = "wasm32")]
 fn field_input_with<H: 'static>(r: &HostRef<'_, H>, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
-    let (edit, change, key, cast) = (spot.clone(), spot.clone(), spot.clone(), r.cast);
+    let (edit, change, key, focus, cast) = (spot.clone(), spot.clone(), spot.clone(), spot.clone(), r.cast);
     field_input_shell((cast.as_ref)(r.host), p, spot, draft, style, placeholder)
         .on_edit(move |s: &mut H| on_edit_draft((cast.as_mut)(s), &edit))
+        .on_focus_change(move |s: &mut H, focused, _| on_editor_focus((cast.as_mut)(s), &focus, focused))
         .on_input_change(move |s: &mut H, tx: &mut Tx| on_input_change((cast.as_mut)(s), &change, tx))
         .on_input_key(move |s: &mut H, ev, tx| on_input_key((cast.as_mut)(s), &key, ev, tx))
 }

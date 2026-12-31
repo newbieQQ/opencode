@@ -32,7 +32,6 @@ use opencode_kit::servers::ServerKey;
 use opencode_ui::popup::Menu;
 use rune::machine::{Attempt, Seq};
 use rune::{El, TextEdit, Tx, WakeKey, Waker};
-use rune_kit::diff::Side;
 use serde_json::Value;
 
 #[cfg(target_arch = "wasm32")]
@@ -100,7 +99,7 @@ pub type EnsureSessionFn = for<'a> fn(&'a mut ServerCommentsMap, ServerKey, Stri
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy)]
 pub struct CardsHooks {
-    pub add: fn(&mut dyn LineCommentsHost, &Spot, Range, String, bool, &mut Tx),
+    pub add: fn(&mut dyn LineCommentsHost, &Spot, Range, String, bool, Option<Box<machine::ReviewExcerpt>>, &mut Tx),
     pub update: fn(&mut dyn LineCommentsHost, &Spot, &str, Range, String, bool, &mut Tx),
     pub remove: fn(&mut dyn LineCommentsHost, &ServerKey, &str, &str),
     pub ensure_session: EnsureSessionFn,
@@ -196,16 +195,31 @@ pub trait LineCommentsHost: QuoteHost + opencode_kernel::AppEnv {
         None
     }
 
-    /// Which comment surface of `(server, sid)` is currently displaying `path`, if any.
-    fn showing_surface(&self, server: &ServerKey, sid: &str, path: &str) -> Option<Surface> {
-        let _ = (server, sid, path);
-        None
+    /// Identifies the live review that supplied a partial excerpt, if known.
+    fn review_preview_source(&self, _sid: &str, _path: &str, _range: Range) -> Option<u64> { None }
+
+    /// Placement may differ from the side quoted by a reverse selection.
+    fn annotation_side(&self, _sid: &str, _surface: Surface, _path: &str, range: Range) -> rune_kit::diff::Side {
+        range.anchor_side()
     }
 
-    /// Scrolls the viewer at `spot` so `range` is visible.
-    fn scroll_to_lines(&mut self, spot: &Spot, range: Range, tx: &mut Tx) {
+    /// Which comment surface of `(server, sid)` is currently displaying `path`, if any.
+    fn showing_surface(&self, _server: &ServerKey, _sid: &str, _path: &str) -> Option<Surface> { None }
+
+    /// Resolve the anchor before acknowledging it. Without a scroll request, restore
+    /// a narrow editor's folded lines and page but leave the shared viewport alone.
+    fn reveal_lines(&mut self, spot: &Spot, range: Range, tx: Option<&mut Tx>) -> bool {
         let _ = (spot, range, tx);
+        false
     }
+
+    /// Review can still be visible when a different pane is active for navigation.
+    fn review_editor_visible(&self, spot: &Spot) -> bool {
+        self.showing_surface(&spot.server, &spot.session, &spot.path) == Some(spot.surface)
+    }
+
+    /// Opening a selection requests its context. Refocusing only changes eviction order.
+    fn prepare_review_editor(&mut self, _spot: &Spot, _selection: Option<Range>) {}
 
     /// Opens the surface (`CommentOrigin::Review` -> Changes preview, otherwise Files tab) for
     /// `path` in `(server, sid)` when a composer file-comment card is clicked.
@@ -264,6 +278,8 @@ pub struct LineComment {
     pub file: String,
     pub selection: Range,
     pub comment: String,
+    /// Local to this read. Restored comments must not acquire text from a later checkout.
+    preview_source: Option<u64>,
     /// When it was written, in ms since the epoch.
     pub time: i64,
 }
@@ -366,6 +382,14 @@ impl SessionComments {
         self.modes.get(&surface).and_then(|m| m.get(path)).unwrap_or(&IDLE)
     }
 
+    /// Use the same order as scroll restoration, even before a folded line can be revealed.
+    pub fn editors(&self, surface: Surface) -> impl Iterator<Item = (bool, u64, &str)> {
+        self.modes.get(&surface).into_iter().flatten().filter_map(|(path, mode)| {
+            let draft = mode.draft()?;
+            Some((draft.text.focused, draft.focus_order, path.as_str()))
+        })
+    }
+
     pub fn on_file<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a LineComment> + 'a {
         self.by_file.on_file(&self.list, path)
     }
@@ -425,9 +449,8 @@ impl LineComments {
                 .saturating_add(items.iter().fold(0usize, |a, s| a.saturating_add(s.capacity()))),
         };
         let draft_b = |d: &machine::Draft| {
-            d.text
-                .text
-                .capacity()
+            d.text.text.capacity()
+                .saturating_add(d.excerpt.as_ref().map_or(0, |e| size_of::<machine::ReviewExcerpt>() + e.text.len()))
                 .saturating_add(d.original.capacity())
                 .saturating_add(mention_b(&d.field.mention))
         };
@@ -772,7 +795,5 @@ pub(crate) fn sync_view_selection(host: &mut dyn LineCommentsHost, spot: &Spot, 
 
 /// A comment's lines as a diff's selection of file `file`.
 pub fn diff_selection(file: usize, r: Range) -> rune_kit::diff::LineRange {
-    use rune_kit::diff::{LineRange, LineRef};
-    let side = r.side.unwrap_or(Side::New);
-    LineRange { file, start: LineRef::new(side, r.start), end: LineRef::new(r.end_side.unwrap_or(side), r.end) }
+    r.diff_selection(file)
 }

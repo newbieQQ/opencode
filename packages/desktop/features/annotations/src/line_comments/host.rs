@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
+use opencode_code_view::diff::view::{reveal_comment_row, row_key_into};
 use opencode_code_view::notes::{Handoff, LineNotes, diff_range};
 use opencode_code_view::{CodeDocState, DiffDocState, FileLineSelection};
 use opencode_kit::servers::ServerKey;
@@ -80,10 +81,10 @@ fn version_impl(notes: &Notes, host: &dyn LineCommentsHost, path: &str) -> u64 {
     h.finish()
 }
 
-fn commented_impl(notes: &Notes, host: &dyn LineCommentsHost, path: &str, side: Side, line: u32) -> bool {
+fn commented_impl(notes: &Notes, host: &dyn LineCommentsHost, path: &str, includes: &dyn Fn(Range) -> bool) -> bool {
     host.line_comments()
         .session_matching(&notes.server, &notes.session, |a, b| host.same_peer_key(a, b))
-        .is_some_and(|c| c.on_file(path).any(|c| c.selection.contains(line, Some(side))))
+        .is_some_and(|c| c.on_file(path).any(|c| includes(c.selection)))
 }
 
 fn handoff_impl(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, h: Handoff, tx: &mut Tx) {
@@ -157,13 +158,17 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     }
 
     fn commented(&self, s: &H, path: &str, side: Side, line: u32) -> bool {
-        commented_impl(self, s, path, side, line)
+        commented_impl(self, s, path, &|range| range.contains(line, Some(side)))
+    }
+
+    fn commented_row(&self, s: &H, path: &str, _at: rune_kit::diff::LineRef, includes: &dyn Fn(Range) -> bool) -> bool {
+        commented_impl(self, s, path, includes)
     }
 
     fn commented_lines(&self, s: &H, path: &str) -> Vec<(Side, u32)> {
         s.line_comments()
             .session_matching(&self.server, &self.session, |a, b| s.same_peer_key(a, b))
-            .map(|c| c.on_file(path).map(|it| (it.selection.anchor_side(), it.selection.anchor_line())).collect())
+            .map(|c| c.on_file(path).map(|it| (s.annotation_side(&self.session, self.surface, path, it.selection), it.selection.anchor_line())).collect())
             .unwrap_or_default()
     }
 
@@ -171,7 +176,7 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
         let mut h = std::hash::DefaultHasher::new();
         if let Some(session) = s.line_comments().session_matching(&self.server, &self.session, |a, b| s.same_peer_key(a, b)) {
             for c in session.on_file(path) {
-                (c.selection.anchor_side(), c.selection.anchor_line()).hash(&mut h);
+                (s.annotation_side(&self.session, self.surface, path, c.selection), c.selection.anchor_line()).hash(&mut h);
             }
         }
         h.finish()
@@ -183,8 +188,8 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
 
     fn has_annotations(&self, s: &H, _p: &Pal, path: &str, side: Side, line: u32) -> bool {
         s.line_comments().session_matching(&self.server, &self.session, |a, b| s.same_peer_key(a, b)).is_some_and(|c| {
-            c.on_file(path).any(|it| it.selection.anchor_side() == side && it.selection.anchor_line() == line)
-                || c.mode(self.surface, path).draft_range().is_some_and(|r| r.anchor_side() == side && r.anchor_line() == line)
+            let here = |r: Range| r.anchor_line() == line && s.annotation_side(&self.session, self.surface, path, r) == side;
+            c.on_file(path).any(|it| here(it.selection)) || c.mode(self.surface, path).draft_range().is_some_and(here)
         })
     }
 
@@ -319,7 +324,7 @@ impl LineComments {
                 for (&surface, m) in &s.modes {
                     if m.values().any(|mode| mode.selected().is_some()) {
                         any_mode = true;
-                        if surface == Surface::Review {
+                        if matches!(surface, Surface::Review | Surface::Narrow) {
                             any_review = true;
                             break 'scan;
                         }
@@ -332,7 +337,7 @@ impl LineComments {
         summary
     }
 
-    /// Whether any session holds a non-idle mode on [`Surface::Review`], cached by mode revision
+    /// Whether any session holds a non-idle mode on a review surface, cached by mode revision
     /// so host resync stamps can skip panel-visibility checks when none exist.
     pub fn has_review_mode(&self) -> bool {
         self.mode_summary().any_review
@@ -358,6 +363,7 @@ impl LineComments {
 /// lines selected in a view that lost them to a reload.
 pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
     let mut changed = false;
+    let mut focused_surface = None;
     let has_pending = host.line_comments_untracked().has_pending_focus();
     if has_pending {
         let now = tx.clock();
@@ -403,11 +409,16 @@ pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
                 surface,
                 path: target.file.clone(),
             };
-            if !host.spot_on_active_server(&spot) {
+            if !host.spot_on_active_server(&spot) || !host.reveal_lines(&spot, range, Some(tx)) {
                 continue;
             }
+            focused_surface = Some(surface);
             line_comment(host, &spot, Event::CommentFocused { id: target.id.clone(), range }, tx);
-            host.scroll_to_lines(&spot, range, tx);
+            if surface == Surface::Narrow {
+                // A nonempty draft keeps its own mode. The card still owns the
+                // displayed selection and page until the user returns to it.
+                sync_view_selection(host, &spot, Some(range));
+            }
             let lc = host.line_comments_mut();
             if let Some(c) = lc.by_server.get_mut(&server).and_then(|m| m.get_mut(&sid)) {
                 drop(focus::step(&mut lc.focus_seq, &mut c.focus, focus::Event::Set(None, now)));
@@ -422,26 +433,26 @@ pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
     } else {
         host.line_comments_untracked().cancel_focus_wake(tx);
     }
-    resync(host);
-    changed
+    resync(host, (focused_surface != Some(Surface::Narrow)).then_some(tx)) | changed
 }
 
 /// A view that reloaded its lines (a changed diff, a reread file) shows the mode's lines again,
 /// as Desktop hands its viewer `selectedLines` on every render.
-fn resync(host: &mut dyn LineCommentsHost) {
+fn resync(host: &mut dyn LineCommentsHost, mut scroll: Option<&mut Tx>) -> bool {
     let (mode_rev, any) = {
         let lc = host.line_comments_untracked();
         (lc.mode_rev, lc.mode_summary().any_mode)
     };
     if !any {
         host.line_comments_untracked().poll.resync_stamp.set(None);
-        return;
+        return false;
     }
     let pre = host.selection_resync_stamp();
     if pre != 0 && host.line_comments_untracked().poll.resync_stamp.get() == Some((mode_rev, pre)) {
-        return;
+        return false;
     }
     let mut wanted = Vec::new();
+    let mut scroll_target = None;
     {
         let ro: &dyn LineCommentsHost = &*host;
         let active = ro.active_server();
@@ -466,13 +477,21 @@ fn resync(host: &mut dyn LineCommentsHost) {
                         continue;
                     }
                     probe.surface = surface;
+                    // Scope the active card to the selection it actually revealed.
+                    // A fresh accordion or a wrap change clears that selection.
+                    let card = c.focus.active().filter(|t| {
+                        if surface != Surface::Narrow || ro.showing_surface(server, sid, &t.file) != Some(surface) {
+                            return false;
+                        }
+                        probe.session.clone_from(sid);
+                        session_set = true;
+                        probe.path.clone_from(&t.file);
+                        let selected = ro.view_selection(&probe);
+                        c.on_file(&t.file).any(|item| item.id == t.id && selected == Some(item.selection))
+                    });
                     for (path, mode) in m {
                         let Some(range) = mode.selected() else { continue };
-                        if surface == Surface::Review
-                            && ro.showing_surface(server, sid, path) != Some(Surface::Review)
-                        {
-                            continue;
-                        }
+                        let editor = surface == Surface::Narrow && mode.draft().is_some();
                         if !session_set {
                             probe.session.clear();
                             probe.session.push_str(sid);
@@ -480,22 +499,33 @@ fn resync(host: &mut dyn LineCommentsHost) {
                         }
                         probe.path.clear();
                         probe.path.push_str(path);
-                        if !ro.spot_on_active_server(&probe) {
-                            continue;
-                        }
+                        if !ro.spot_on_active_server(&probe) { continue; }
+                        if (surface == Surface::Review || editor) && !ro.review_editor_visible(&probe) { continue; }
                         if surface == Surface::Review && ro.view_selection_on_other_file(&probe) {
                             continue;
                         }
-                        if ro.view_selection(&probe) != Some(range) {
-                            wanted.push((probe.clone(), range));
+                        let before = ro.view_selection(&probe);
+                        if editor && let Some(draft) = mode.draft() {
+                            let owner = c.focus.target().or(card);
+                            if !draft.text.focused && owner.is_some_and(|t| t.file == *path) { continue; }
+                            // Only the most recently focused visible editor owns scrolling.
+                            // A later source attachment to an older draft must not move it.
+                            let priority = (draft.text.focused, draft.focus_order, path);
+                            if (owner.is_none() || draft.text.focused) && scroll_target.is_none_or(|(best, _)| priority > best) {
+                                scroll_target = Some((priority, before.is_none().then_some(wanted.len())));
+                            }
+                        }
+                        if before != Some(range) {
+                            wanted.push((probe.clone(), range, editor));
                         }
                     }
                 }
             }
         }
     }
+    let target = scroll_target.and_then(|(_, index)| index);
     let mut mutated = false;
-    for (spot, range) in wanted {
+    for (index, (spot, range, editor)) in wanted.into_iter().enumerate() {
         if !host.spot_on_active_server(&spot) {
             continue;
         }
@@ -504,6 +534,13 @@ fn resync(host: &mut dyn LineCommentsHost) {
         }
         let before = host.view_selection(&spot);
         if before != Some(range) {
+            // Reopening a gap or changing wrap can move an editor to another
+            // page. Resolve the source anchor before restoring its highlight.
+            if editor && before.is_none() {
+                let tx = if target == Some(index) { scroll.take() } else { None };
+                if !host.reveal_lines(&spot, range, tx) { continue; }
+                mutated = true;
+            }
             host.set_view_selection(&spot, Some(range));
             if host.view_selection(&spot) != before {
                 mutated = true;
@@ -513,6 +550,7 @@ fn resync(host: &mut dyn LineCommentsHost) {
     let post = if pre != 0 && !mutated { host.selection_resync_stamp() } else { 0 };
     let lc = host.line_comments_untracked();
     lc.poll.resync_stamp.set((pre != 0 && pre == post && lc.mode_rev == mode_rev).then_some((mode_rev, post)));
+    mutated
 }
 
 /// Reads the highlighted line range of a [`CodeDocState`] in [`Range`] form.
@@ -527,15 +565,13 @@ pub fn set_code_doc_selection(doc: &mut CodeDocState, range: Option<Range>) {
 
 /// Formats up to two preview lines (`previewSelectedLines`) from a [`CodeDocState`].
 pub fn code_doc_preview(doc: &CodeDocState, range: Range) -> Option<String> {
-    let (a, b) = range.ordered();
-    let lines: Vec<String> = (a.max(1)..=b).take(2).map(|n| doc.line(n).unwrap_or("").to_owned()).collect();
-    (!lines.is_empty()).then(|| lines.join("\n"))
+    if !doc.content().is_text() { return None; }
+    range.preview_text(|at| doc.line(at.line))
 }
 
-/// Scrolls a Files viewer [`CodeDocState`] to the start of `range`.
-pub fn scroll_code_doc(doc: &mut CodeDocState, session: &str, path: &str, range: Range, tx: &mut Tx) {
-    let key = format!("file-code-{session}-{path}-scroll");
-    doc.scroll_to_line(&key, range.ordered().0, false, tx);
+/// The comment sits below the anchor even for a selection taller than the viewport.
+pub fn scroll_code_doc(doc: &CodeDocState, session: &str, path: &str, range: Range, tx: &mut Tx) -> bool {
+    doc.reveal_comment(&format!("file-code-{session}-{path}-scroll"), range.anchor_line(), tx)
 }
 
 /// Reads the highlighted line range of a [`DiffDocState`] in [`Range`] form.
@@ -557,15 +593,22 @@ pub fn set_diff_doc_selection(diffs: &mut DiffDocState, path: &str, range: Optio
 
 /// Formats up to two preview lines (`previewSelectedLines`) from a [`DiffDocState`] for `path`.
 pub fn diff_doc_preview(diffs: &DiffDocState, path: &str, range: Range) -> Option<String> {
-    let (a, b) = range.ordered();
     let f = diffs.file_index(path)?;
-    let side = range.anchor_side();
-    let lines: Vec<String> = (a.max(1)..=b).take(2).map(|n| diffs.side_line(f, side, n).unwrap_or("").to_owned()).collect();
-    (!lines.is_empty()).then(|| lines.join("\n"))
+    range.preview_text(|at| diffs.side_line(f, at.side, at.line))
 }
 
-/// Scrolls a Review viewer [`DiffDocState`] to the start of `range` in `path`.
-pub fn scroll_diff_doc(diffs: &mut DiffDocState, path: &str, range: Range, tx: &mut Tx) {
-    let Some(f) = diffs.file_index(path) else { return };
-    tx.instant(); diffs.state.scroll_to_line(f, rune_kit::diff::LineRef::new(range.side.unwrap_or(Side::New), range.ordered().0), tx);
+/// Wait for the selected document and its line, including any folded context.
+pub fn scroll_diff_doc(diffs: &mut DiffDocState, session: &str, path: &str, range: Range, tx: &mut Tx) -> bool {
+    let Some(f) = diffs.file_index(path) else { return false };
+    if diffs.only().is_some_and(|only| only != f) { return false; }
+    let Some(row) = reveal_comment_row(diffs, f, range) else { return false };
+    let anchor = diffs.comment_anchor(f, range);
+    diffs.state.scroll_to_line(f, anchor, tx);
+    // The preceding row can hold an entire comment thread. Anchor the actual row
+    // below the sticky header once Rune has measured the virtual list.
+    let mut buf = [0; 32];
+    let Some(key) = row_key_into(diffs, row, &mut buf) else { return false };
+    tx.instant();
+    tx.scroll_key_to(format!("review-diff-{session}/scroll-scroll-area/scroll/rows/{key}"), 3.0 * opencode_code_view::LINE_H);
+    true
 }

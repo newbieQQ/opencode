@@ -312,7 +312,7 @@ pub(super) fn surface_is_clear(s: &App) -> bool {
         && s.kernel.overlays.is_empty()
         && s.composer_ext.pickers.open().is_none()
         && !s.kernel.slots.try_untracked(&crate::add_menu::ADD_MENU).is_some_and(|m| m.open())
-        && !(s.narrow() && (s.layout.narrow.tabs.is_open() || s.layout.narrow.more.is_open()))
+        && !s.navigation_overlay_open()
 }
 
 /// Like [`surface_is_clear`], permitting the deep-link confirmation overlay itself so accepted
@@ -331,7 +331,7 @@ pub(super) fn deep_link_surface_is_clear(s: &App) -> bool {
             .all(|e| e.id == crate::deep_links::DEEP_LINK_OVERLAY_ID)
         && s.composer_ext.pickers.open().is_none()
         && !s.kernel.slots.try_untracked(&crate::add_menu::ADD_MENU).is_some_and(|m| m.open())
-        && !(s.narrow() && (s.layout.narrow.tabs.is_open() || s.layout.narrow.more.is_open()))
+        && !s.navigation_overlay_open()
 }
 
 #[derive(Default)]

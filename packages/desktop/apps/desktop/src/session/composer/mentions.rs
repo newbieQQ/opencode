@@ -223,7 +223,7 @@ fn conversation_visible(s: &App) -> bool {
         && !s.settings_open()
         && match &*s.route {
             Route::Session { id, .. } => {
-                (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
+                s.conversation_selected()
                     && s.displayed_session(id) == Some(id.as_str())
             }
             _ => false,

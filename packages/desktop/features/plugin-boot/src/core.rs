@@ -139,7 +139,7 @@ pub fn setup(host: &mut dyn PluginBootHost, waker: Waker) {
     {
         host.run(BootAction::PrecompileDormant("browser"));
     }
-    if (!host.query(HostQuery::Narrow)
+    if (!host.query(HostQuery::PanelsFolded)
         && !host.query(HostQuery::SettingsOpen)
         && host.query(HostQuery::ActiveSessionShowsLaunchers))
         || (host.query(HostQuery::Headless) && !host.query(HostQuery::Realtime) && start_now)

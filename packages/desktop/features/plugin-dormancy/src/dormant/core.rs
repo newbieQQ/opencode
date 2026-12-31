@@ -368,7 +368,7 @@ fn for_session(host: &dyn PluginDormancyHost, session: &str, include_goal: bool)
     let split_tabs = host.shown_panel_tabs(session);
     let with_tabs: Vec<&str> = split_tabs.iter().map(|&(plugin, _)| plugin).collect();
     let file_instances: Vec<&str> = split_tabs.iter().filter_map(|&(plugin, inst)| (plugin == "file").then_some(inst)).collect();
-    let mobile = host.query(Q::Narrow);
+    let mobile = host.query(Q::PanelsFolded);
     let on_new_tab = !mobile && host.query(Q::ShowsLaunchers(session));
     let has = |a: &Asleep, kind: &str| a.record.window.get(kind).is_some_and(|es| !es.is_empty());
 

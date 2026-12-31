@@ -377,6 +377,12 @@ impl session_view::TimelineHost for App {
     fn ends_mut(&mut self) -> &mut jump::Ends {
         &mut self.timeline_fx.ends
     }
+    fn forget_detached_place(&self, id: &str) {
+        self.layout.narrow.forget_reading(id);
+        if !self.conversation_selected() {
+            self.timeline_fx.ends.recall.clear_viewport(id);
+        }
+    }
     fn invalidate_jump_controls(&self, id: &str) -> bool {
         crate::view::invalidate_session_jump_controls_for(self, id)
     }

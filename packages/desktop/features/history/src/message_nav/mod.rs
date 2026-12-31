@@ -21,6 +21,14 @@ pub use jump::{JUMP_OVERLAY_ID, JumpState};
 /// Desktop reads the prompt in view at this line under the timeline's top (`promptInView`).
 const LINE: f32 = 100.0;
 
+pub enum NavigationView {
+    Mounted,
+    /// The last painted row still describes the reader's position behind a panel.
+    Detached(Option<String>),
+    /// An explicit return to the end invalidated the hidden scrollport.
+    Remount,
+}
+
 /// Object-safe host boundary for session timeline message navigation (Previous/Next message
 /// and the Jump to message dialog).
 pub trait MessageNavHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
@@ -58,6 +66,14 @@ pub trait MessageNavHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays
     fn timeline_at_end(&self, _session: &str) -> bool {
         false
     }
+    fn navigation_view(&self, _session: &str) -> NavigationView { NavigationView::Mounted }
+    /// Keep the panel selected while measuring a newly pinned end. A panel or
+    /// route change cancels the measurement before its result can move the reader.
+    /// Only the first step schedules a layout read. A cancelled probe yields no steps.
+    fn begin_navigation_probe(&mut self, offset: i32) -> bool;
+    fn finish_navigation_probe(&mut self, session: &str) -> Vec<i32>;
+    /// Reveal the timeline only for a resolved target.
+    fn reveal_message_target(&mut self, _session: &str, _tx: &mut Tx) {}
     /// Returns `session`'s timeline to following its end and hides Jump to latest.
     fn return_timeline_to_end(&mut self, _session: &str) {}
     /// Current vertical scroll offset of `session`'s timeline, read from quiet drawn rects.
@@ -222,6 +238,27 @@ pub fn step(cursor: &mut Cursor, event: Event<'_>) -> rune::machine::Effects<Eff
 }
 
 impl MessageNav {
+    fn probe([x, y, w, h]: [f32; 4]) -> Option<(f32, f32)> {
+        (h > LINE).then_some((x + w / 2.0, y + LINE))
+    }
+
+    /// Use the session's last painted scrollport even when it was following the end.
+    /// Marks skips gap rows. Between two drawn rows a gap belongs to the preceding
+    /// row's prompt, just as in `prompt_turns` for a mounted hit.
+    pub fn drawn_probe_row(marks: &session_view::recall::Marks) -> Option<String> {
+        let (x, y) = Self::probe(marks.view_drawn_rect()?)?;
+        marks.with_visible(|keys| {
+            let mut previous: Option<&String> = None;
+            for key in keys {
+                let Some([left, top, w, h]) = marks.row_drawn_rect(key) else { continue };
+                if y < top { return previous.cloned(); }
+                if y < top + h { return (left <= x && x < left + w).then(|| key.clone()); }
+                previous = Some(key);
+            }
+            None
+        })
+    }
+
     /// The prompt a step goes on from in session `session`: the one last stepped to while the
     /// reader hasn't scrolled since (`freshCursorMessageID`).
     fn fresh(&self, session: &str) -> Option<String> {
@@ -238,41 +275,76 @@ impl MessageNav {
 
 }
 
-/// Steps `offset` prompts from the one in view.
-///
-/// Thin `H: MessageNavHost + 'static` wrapper only for `Tx::element_at_in`'s state downcast;
-/// all navigation logic lives in non-generic [`prepare_navigate`] and [`navigate_picked`].
-pub fn navigate<H: MessageNavHost + 'static>(host: &mut H, offset: i32, tx: &mut Tx) {
-    if let Some((sid, x, y)) = prepare_navigate(host, offset, tx) {
-        tx.element_at_in(format!("scroll-{sid}"), x, y, move |s: &mut H, picked, tx| {
-            let path = picked.as_ref().map(|p| p.path());
-            navigate_picked(s, &sid, path, offset, tx);
-        });
-    }
+enum Probe {
+    Now(String, [f32; 4]),
+    AfterLayout(String),
 }
 
-/// Resolves immediate navigation (fresh cursor or missing layout rect), or returns the
-/// `(session_id, x, y)` hit-test probe needed to locate the prompt currently in view.
-pub fn prepare_navigate(host: &mut dyn MessageNavHost, offset: i32, tx: &mut Tx) -> Option<(String, f32, f32)> {
+/// Steps `offset` prompts from the one in view.
+pub fn navigate<H: MessageNavHost + 'static>(host: &mut H, offset: i32, tx: &mut Tx) {
+    let sid = match prepare_navigate(host, offset, tx) {
+        Some(Probe::Now(sid, rect)) => {
+            let Some((x, y)) = MessageNav::probe(rect) else { return jump_by(host, &sid, None, &[offset], tx) };
+            tx.element_at_in(format!("scroll-{sid}"), x, y, move |s: &mut H, picked, tx| {
+                if s.displayed_session_id() == Some(sid.as_str()) {
+                    navigate_picked(s, &sid, picked.as_ref().map(|p| p.path()), &[offset], tx);
+                }
+            });
+            return;
+        }
+        Some(Probe::AfterLayout(sid)) => sid,
+        None => return,
+    };
+    // An empty highlight query measures just the viewport after layout and scrolling.
+    // At the end the probe may still hit a reply above the submitted prompt.
+    tx.read_highlights_after_layout(format!("scroll-{sid}"), std::iter::empty::<String>(), move |s: &mut H, batch, tx| {
+        let Some((x, y)) = batch.viewport_rect.and_then(MessageNav::probe) else {
+            let steps = s.finish_navigation_probe(&sid);
+            if !steps.is_empty() && batch.viewport_rect.is_some() {
+                jump_by(s, &sid, None, &steps, tx);
+            }
+            return;
+        };
+        tx.element_at_in_with(format!("scroll-{sid}"), x, y, rune::Pick::new().transparent(true), move |s: &mut H, picked, tx| {
+            let steps = s.finish_navigation_probe(&sid);
+            if !steps.is_empty() {
+                navigate_picked(s, &sid, picked.as_ref().map(|p| p.path()), &steps, tx);
+            }
+        });
+    });
+}
+
+fn prepare_navigate(host: &mut dyn MessageNavHost, offset: i32, tx: &mut Tx) -> Option<Probe> {
     let sid = host.displayed_session_id()?.to_owned();
+    let view = host.navigation_view(&sid);
+    if matches!(view, NavigationView::Remount) {
+        if prompt_list(host, &sid).is_empty() || !host.begin_navigation_probe(offset) { return None; }
+        tx.instant();
+        return Some(Probe::AfterLayout(sid));
+    }
     if let Some(current) = host.message_nav().fresh(&sid) {
-        jump_by(host, &sid, Some(current), offset, tx);
+        jump_by(host, &sid, Some(current), &[offset], tx);
         return None;
     }
-    let Some([x, y, w, _]) = host.message_nav().view.get() else {
-        jump_by(host, &sid, None, offset, tx);
+    if let NavigationView::Detached(row) = view {
+        let current = row.and_then(|key| prompt_turns(host, &sid).remove(&key));
+        jump_by(host, &sid, current, &[offset], tx);
+        return None;
+    }
+    let Some(rect) = host.message_nav().view.get() else {
+        jump_by(host, &sid, None, &[offset], tx);
         return None;
     };
-    Some((sid, x + w / 2.0, y + LINE))
+    Some(Probe::Now(sid, rect))
 }
 
 /// Completes a message step after `Tx::element_at_in` resolves the element path under the probe.
-pub fn navigate_picked(host: &mut dyn MessageNavHost, sid: &str, picked_path: Option<&str>, offset: i32, tx: &mut Tx) {
+fn navigate_picked(host: &mut dyn MessageNavHost, sid: &str, picked_path: Option<&str>, steps: &[i32], tx: &mut Tx) {
     let current = picked_path.and_then(|path| {
         let turns = prompt_turns(host, sid);
         path.split('/').find_map(|key| turns.get(key).cloned())
     });
-    jump_by(host, sid, current, offset, tx);
+    jump_by(host, sid, current, steps, tx);
 }
 
 /// Puts prompt `prompt` of session `sid` at the timeline's top, as a step to it would
@@ -281,7 +353,7 @@ pub fn jump_to(host: &mut dyn MessageNavHost, sid: &str, prompt: &str, tx: &mut 
     if !has_prompt(host, sid, prompt) {
         return false;
     }
-    jump_by(host, sid, Some(prompt.to_owned()), 0, tx);
+    jump_by(host, sid, Some(prompt.to_owned()), &[0], tx);
     true
 }
 
@@ -296,18 +368,28 @@ pub fn prompt_ids(host: &dyn MessageNavHost, sid: &str) -> Vec<String> {
     prompt_list(host, sid).iter().map(|(id, _)| id.clone()).collect()
 }
 
-/// From `current` (the end when none), `offset` prompts on: a prompt, or the end one past the last.
-fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, offset: i32, tx: &mut Tx) {
+/// Resolve steps in input order before scrolling. A step past the edge leaves
+/// the cursor in place, so the next command can still have a valid target.
+fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, steps: &[i32], tx: &mut Tx) {
     let list = prompt_list(host, sid);
     if list.is_empty() {
         return;
     }
     let end = list.len() as i32;
     let base = current.and_then(|c| list.iter().position(|(id, _)| *id == c)).map_or(end, |i| i as i32);
-    let target = base + offset;
-    if !(0..=end).contains(&target) {
-        return;
+    let mut target = None;
+    let mut cursor = base;
+    for offset in steps {
+        let next = cursor + offset;
+        if !(0..=end).contains(&next) { continue; }
+        target = Some(next);
+        // Only a freshly measured end batches steps. A later prompt already
+        // below the probe cannot scroll to the top. As in poll(), following
+        // the end clears the cursor and the next step uses the measured row.
+        cursor = next.min(base);
     }
+    let Some(target) = target else { return };
+    host.reveal_message_target(sid, tx);
     tx.instant();
     let scroll = format!("scroll-{sid}");
     let focus_timeline = focuses_timeline(tx);

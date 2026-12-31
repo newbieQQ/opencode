@@ -234,7 +234,7 @@ pub(super) fn replay(s: &mut App, m: WorkspaceCodeModule, action: PendingWorkspa
         A::OpenChange { origin, sid, path, anchor } if origin.matches_foreground(s) => {
             // Do not reopen Review if the user dismissed or switched away from the tool step while loading.
             let still_open = s.workspace_panes.tool_open.as_ref().is_some_and(|o| o.session == sid)
-                || s.side_tab_visible(review::REVIEW_KEY);
+                || s.builtin_review_visible();
             if still_open {
                 let _ = (m.open_change)(s, &sid, &path, anchor.as_ref(), tx);
             }

@@ -15,7 +15,7 @@ use rune_kit::diff::{
 use super::super::state::{DiffDocState, state_ops};
 use super::{
     Get, GetMut, diff_label, flat_offset, format_row_key_into, prefixed_row_key,
-    state_row_key_into, style_narrow_code_text,
+    row_in_range, state_row_key_into, style_narrow_code_text,
 };
 use crate::notes::{Handoff, LineNotes, diff_range};
 use crate::{BAR_W, CodeLook, GAP_H, HEADER_H, LINE_H, NOTE_H, expand_tabs};
@@ -59,7 +59,7 @@ enum NarrowKey { Ignore, Comment, Navigate }
 
 trait NarrowRowOps {
     fn wire_gap(&self, file: usize, gap: usize, btn: El, words: El) -> (El, El);
-    fn commented(&self, path: &str, side: Side, line: u32) -> bool;
+    fn commented(&self, path: &str, at: LineRef, includes: &dyn Fn(crate::LineRange) -> bool) -> bool;
     fn notes_version(&self, path: &str) -> Option<(u64, bool)>;
     fn plus_quiet_on(&self, path: &str) -> bool;
     fn has_annotations(&self, path: &str, meta: DiffRowMeta) -> bool;
@@ -82,7 +82,9 @@ impl<S: 'static> NarrowRowOps for NarrowRowHooks<'_, S> {
             words.on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); state_ops::request_expand_around(&mut (gm2)(s).state, f, gap); }),
         )
     }
-    fn commented(&self, path: &str, side: Side, line: u32) -> bool { self.r.notes.as_ref().is_some_and(|n| n.commented(self.s, path, side, line)) }
+    fn commented(&self, path: &str, at: LineRef, includes: &dyn Fn(crate::LineRange) -> bool) -> bool {
+        self.r.notes.as_ref().is_some_and(|n| n.commented_row(self.s, path, at, includes))
+    }
     fn notes_version(&self, path: &str) -> Option<(u64, bool)> { self.r.notes.as_ref().map(|n| (n.version(self.s, path), n.plus_quiet_on(self.s, path))) }
     fn plus_quiet_on(&self, path: &str) -> bool { self.r.notes.as_ref().is_some_and(|n| n.plus_quiet_on(self.s, path)) }
     fn has_annotations(&self, path: &str, meta: DiffRowMeta) -> bool {
@@ -182,8 +184,12 @@ fn narrow_row_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, i: usize, ops: &
         DiffRowKind::Line => {
             let (path, (side, line_no)) = (file.path(), match (meta.old_line, meta.new_line) { (Some(o), None) => (Side::Old, Some(o)), (_, n) => (Side::New, n) });
             let wrap = state_ops::wrap(&doc.state);
-            let sel = row_in_selection(doc, meta.file, idx);
-            let commented = line_no.is_some_and(|ln| ops.commented(path, side, ln));
+            let sel = state_ops::selection(&doc.state).filter(|r| r.file == meta.file)
+                .and_then(|r| row_in_range(doc, r, idx)).unwrap_or(false);
+            let commented = line_no.is_some_and(|ln| ops.commented(path, LineRef::new(side, ln), &|range| {
+                row_in_range(doc, range.diff_selection(meta.file), idx)
+                    .unwrap_or_else(|| range.contains(ln, Some(side)))
+            }));
             let nver = ops.notes_version(path);
             let annotated = nver.is_some() && ops.has_annotations(path, meta);
             let hl_ver = line_no.map_or(0, |n| doc.syntax.line_version(meta.file, LineRef::new(side, n)));
@@ -385,14 +391,7 @@ fn bind_narrow_drag<S: 'static>(el: El, gm: GetMut<S>, notes: NotesWithPath<S>, 
     })
 }
 
-fn row_in_selection(doc: &DiffDocState, file: usize, idx: usize) -> bool {
-    state_ops::selection(&doc.state).filter(|r| r.file == file).and_then(|r| {
-        let (a, b) = (state_ops::row_of_line(&doc.state, r.file, r.start.side, r.start.line)?, state_ops::row_of_line(&doc.state, r.file, r.end.side, r.end.line)?);
-        Some((a.min(b)..=a.max(b)).contains(&idx))
-    }).unwrap_or(false)
-}
-
-fn resolve_unified_line<'a>(doc: &'a DiffDocState, m: DiffRowMeta, side: Side, line_no: Option<u32>) -> (LineKind, &'a str, &'a [Range<usize>], bool) {
+pub(super) fn resolve_unified_line<'a>(doc: &'a DiffDocState, m: DiffRowMeta, side: Side, line_no: Option<u32>) -> (LineKind, &'a str, &'a [Range<usize>], bool) {
     let Some(n) = line_no else { return (LineKind::Context, "", &[], false) };
     let (file, n64) = (&state_ops::files(&doc.state)[m.file], u64::from(n));
     let h = file.hunks.partition_point(|hk| hk.end_u64(side) <= n64);

@@ -20,8 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use opencode_code_view::data::review::{ChangeList, FetchedDiffs, FetchedVcs, ReviewFetchScope, ReviewFileMeta};
-use opencode_code_view::SharedFileDiffs;
-use opencode_code_view::prepared::{drop_off_ui, into_send_files};
+use opencode_code_view::diff::state::DiffSnapshot;
+use opencode_code_view::prepared::drop_off_ui;
 use opencode_code_view::{DiffDocState, ExpandMode};
 use opencode_kit::client::Server;
 use opencode_kit::async_task::AsyncLatest;
@@ -33,7 +33,7 @@ use serde_json::Value;
 
 pub use engine::{
     apply_reply, ensure_session, ensure_session_summary, execute_job, flush_deferred_pane_widths,
-    note_branch_updated, note_event, open_for_session, poll, prefetch_vcs, refresh,
+    note_branch_updated, note_event, open_for_session, poll, prefetch_vcs, prepare_review_editor, refresh,
     refresh_on_open, rehydrate_if_reclaimed, request_file_text, request_missing_file_texts,
     seed_pane_width, set_diff_mode, set_expand_mode, set_mode, set_pane_width, set_session_mode,
     show, sync_narrow_wrap,
@@ -233,7 +233,7 @@ pub(crate) struct AppliedPrepared {
 /// session switches, and mode switches immediately while refreshing in the background.
 #[derive(Clone)]
 pub struct CachedReview {
-    pub files: SharedFileDiffs,
+    pub snapshot: DiffSnapshot,
     pub meta: SharedSlice<Arc<ReviewFileMeta>>,
     pub listed: SharedSlice<String>,
     pub folders: Vec<String>,
@@ -247,7 +247,7 @@ pub struct CachedReview {
 
 impl CachedReview {
     pub(crate) fn into_send(self) -> impl Send + 'static {
-        (into_send_files(self.files), self.meta, self.listed, self.folders, self.branch_current, self.branch_default)
+        (self.snapshot.into_send_drop(), self.meta, self.listed, self.folders, self.branch_current, self.branch_default)
     }
     pub(crate) fn drop_heavy_off_ui(self) { drop_off_ui(self.into_send()); }
 }
@@ -280,8 +280,9 @@ pub(crate) struct FetchedFileText {
     pub session_id: String,
     pub server_base: String,
     pub dir_key: String,
+    pub mode: ChangeMode,
     pub path: String,
-    pub content: Option<String>,
+    pub content: Option<Arc<str>>,
 }
 
 pub struct ReviewPane {
@@ -515,6 +516,18 @@ pub trait ReviewHost: opencode_kernel::AppEnv {
     /// Whether a Review diff surface (`review:changes`, narrow Changes, or a visible `ui.diffView`)
     /// is shown and needs full diff hunks rather than summary-only metadata.
     fn review_surface_visible(&self) -> bool { self.review_shown() }
+    /// The built-in accordion owns this session's diff viewer.
+    fn narrow_review_visible(&self, _sid: &str) -> bool { false }
+    /// The editor to keep when expanding all files would exceed the source budget.
+    fn preferred_narrow_editor(&self, _sid: &str) -> Option<String> { None }
+    /// A late read for one wide editor must preserve the other open drafts in this document.
+    fn wide_editor(&self, _sid: &str, _path: &str) -> Option<opencode_code_view::diff::state::WideEditor> { None }
+    /// Whether reopening one file or all files needs source text for a draft or card.
+    fn needs_narrow_sources(&self, _sid: &str, _opened: Option<&str>) -> bool { false }
+    /// The composer card whose selection is still displayed in an open accordion.
+    fn selected_narrow_card(&self, _sid: &str) -> Option<(String, opencode_code_view::LineRange)> { None }
+    /// Drafts and attached comments that still need context from the next full diff.
+    fn pending_review_previews(&self, _sid: &str) -> Vec<(String, opencode_code_view::LineRange)> { Vec::new() }
     fn should_refresh_on_poll(&self) -> bool { self.review_shown() }
     fn wrap_lines(&self) -> bool { true }
     fn server_label(&self) -> String { String::new() }
@@ -529,5 +542,12 @@ pub trait ReviewHost: opencode_kernel::AppEnv {
     fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> { None }
     fn trace_review_asked(&self, _sid: &str, _revision: u64) {}
     fn trace_review_landed(&self, _sid: &str, _revision: u64, _swap: Instant, _files: usize) {}
+    /// A live read supplied source text. No viewer needs to be mounted for this callback.
+    fn on_review_sources(&mut self, _sid: &str, _source: ReviewSources<'_>) {}
     fn on_review_changed(&mut self, _sid: &str) {}
+}
+
+pub enum ReviewSources<'a> {
+    Diff(&'a data::PreparedFullPayloads),
+    File(&'a str),
 }

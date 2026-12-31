@@ -55,10 +55,6 @@ pub(crate) fn restore_focus_on_window_return(s: &mut App, tx: &mut Tx) {
         || s.active_line_comment_card_key().is_some()
         || !matches!(s.plugins.overlay, crate::plugin_host::Overlay::Closed)
         || crate::plugin_host::services::ui::any_dialog_open(s)
-        || (s.narrow()
-            && (s.layout.narrow.tabs.is_open()
-                || s.layout.narrow.more.is_open()
-                || s.narrow_view() != crate::narrow::CONVERSATION))
     {
         return;
     }
@@ -151,10 +147,10 @@ fn paste_target(s: &App) -> Option<String> {
     Some(format!("{}:{server}:{id}", server.len()))
 }
 
-/// Whether a modal, full-page screen, overlay, browser prompt, or narrow non-conversation view
+/// Whether a modal, full-page screen, overlay, browser prompt, or navigation drawer
 /// hides or blocks the composer. Intentionally allows the composer's own `SUGGEST` popover so
 /// async pastes while typing a mention or slash command still land.
-fn modal_or_narrow_blocks_composer(s: &App) -> bool {
+fn overlay_blocks_composer(s: &App) -> bool {
     if s.window.is_settings()
         || s.settings_open()
         || crate::servers::connect_screen::should_show(s)
@@ -162,10 +158,7 @@ fn modal_or_narrow_blocks_composer(s: &App) -> bool {
         || s.plugins.overlay.is_open()
         || crate::plugin_host::services::ui::any_dialog_open(s)
         || crate::background_notice::is_open(s)
-        || (s.narrow()
-            && (s.layout.narrow.tabs.is_open()
-                || s.layout.narrow.more.is_open()
-                || s.narrow_view() != crate::narrow::CONVERSATION))
+        || s.navigation_overlay_open()
     {
         return true;
     }
@@ -190,7 +183,7 @@ fn request_paste(s: &App, require_focused: bool, tx: &mut Tx) {
 /// Whether the composer targeted by `draft` is still mounted and eligible to receive an async paste.
 pub(crate) fn can_paste_in(s: &App, draft: &Option<String>, require_focused: bool) -> bool {
     s.composer_mounted()
-        && !modal_or_narrow_blocks_composer(s)
+        && !overlay_blocks_composer(s)
         && (!require_focused || s.composer.focused)
         && !s.other_editor_active()
         && paste_target(s) == *draft
@@ -403,7 +396,7 @@ impl App {
     pub(crate) fn composer_uncovered(&self) -> bool {
         let menus = self.kernel.slots.get(&crate::session_menu::MENUS);
         self.composer_mounted()
-            && !modal_or_narrow_blocks_composer(self)
+            && !overlay_blocks_composer(self)
             && !self.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
             && !self.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).is_open()
             && !self.kernel.slots.get(&crate::fork::FORK).is_open()
@@ -436,7 +429,8 @@ impl App {
                 .tab(id)
                 .is_none_or(|t| crate::view::server_unavailable::cover(&t.server).is_none()),
             crate::Route::Session { id, .. } => {
-                crate::launch::saved::page_tab::root_of(self, id) == id
+                self.conversation_selected()
+                    && crate::launch::saved::page_tab::root_of(self, id) == id
                     && crate::session_state::view(self, id) == crate::session_state::View::Session
             }
             crate::Route::Home | crate::Route::Automations => false,

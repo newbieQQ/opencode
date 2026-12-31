@@ -47,7 +47,7 @@ pub(crate) fn key_impl(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let visible = if stage {
         app.is_review_active()
     } else {
-        !app.narrow() && app.side_tab_visible(crate::review::REVIEW_KEY)
+        !app.panels_folded() && app.side_tab_visible(crate::review::REVIEW_KEY)
     };
     if !visible {
         return false;

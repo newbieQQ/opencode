@@ -6,7 +6,7 @@
 
 mod types;
 
-use opencode_kit::model::{Delivery, Inbox, InboxItem};
+use opencode_kit::model::{Delivery, Inbox, InboxItem, PromptComment};
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_ui::prompt_history::Entry;
 use rune::machine::{Attempt, Effects, Seq};
@@ -299,6 +299,18 @@ impl Queue {
                 edit.stash = stash;
                 Effects::one(Effect::Resume(edit.draft.clone()))
             }),
+            Event::EditPreviews { stash, parked } => {
+                let Some(edit) = self.edit_mut() else { return Effects::none() };
+                // Keep `loaded` unchanged. It describes the original row on the server.
+                for (draft, updates) in [(&mut edit.stash, stash), (&mut edit.draft, parked)] {
+                    for (i, text) in updates {
+                        if let Some(PromptComment::File(file)) = draft.quotes.get_mut(i) {
+                            file.preview = Some(text);
+                        }
+                    }
+                }
+                Effects::none()
+            }
             e @ (Event::EditCancel | Event::Leave) => {
                 let focus = matches!(e, Event::EditCancel);
                 self.close_edit().map_or_else(Effects::none, |edit| Effects::one(Effect::restore(edit, focus, None)))

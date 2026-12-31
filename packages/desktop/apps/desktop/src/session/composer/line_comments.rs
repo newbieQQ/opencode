@@ -143,10 +143,13 @@ pub(super) fn selection_resync_stamp_impl(s: &App) -> u64 {
     .hash(&mut h);
     if has_review {
         let stage = Tracked::untracked(&s.fixture_run.stage).is_some();
-        let narrow = Tracked::untracked(&s.layout).narrow.is_narrow() && !stage;
+        let folded = crate::narrow::panels_folded_untracked(s);
         let on_session = matches!(Tracked::untracked(&s.route), crate::Route::Session { .. });
-        (stage, narrow, on_session).hash(&mut h);
-        if !narrow && on_session {
+        (stage, folded, on_session).hash(&mut h);
+        if folded && on_session {
+            (s.narrow_view(), s.navigation_overlay_open()).hash(&mut h);
+        }
+        if !folded && on_session {
             let pane_open = s.side_open() || s.bottom_open() || stage;
             [
                 crate::panels::structural_version(s),
@@ -286,16 +289,36 @@ impl LineCommentsHost for App {
     fn line_preview(&self, spot: &Spot, range: Range) -> Option<String> {
         self.spot_on_active_server(spot).then(|| crate::files::split::ready_module(self).and_then(|m| (m.lc_line_preview)(self, spot, range))).flatten()
     }
+    fn review_preview_source(&self, sid: &str, path: &str, range: Range) -> Option<u64> {
+        (crate::files::split::ready_module(self)?.lc_preview_source)(self, sid, path, range)
+    }
+    fn annotation_side(&self, sid: &str, surface: Surface, path: &str, range: Range) -> Side {
+        let side = range.anchor_side();
+        if surface == Surface::Files || range.start <= range.end || range.side.unwrap_or(Side::New) == side { return side; }
+        crate::files::split::ready_module(self).map_or(side, |m| (m.lc_annotation_side)(self, sid, surface, path, range))
+    }
     fn showing_surface(&self, server: &ServerKey, sid: &str, path: &str) -> Option<Surface> {
         if !self.is_active_comment_server(server) { return None; }
-        if self.active_file_tab().is_some_and(|(session, p)| session == sid && p.as_deref() == Some(path)) {
-            return Some(Surface::Files);
-        }
-        crate::files::split::ready_module(self).and_then(|m| (m.lc_showing_review)(self, sid, path))
+        crate::files::split::ready_module(self).and_then(|m| (m.lc_showing_surface)(self, sid, path))
     }
-    fn scroll_to_lines(&mut self, spot: &Spot, range: Range, tx: &mut Tx) {
-        if self.spot_on_active_server(spot) && let Some(m) = crate::files::split::ready_module(self) {
-            (m.lc_scroll_to_lines)(self, spot, range, tx);
+    fn reveal_lines(&mut self, spot: &Spot, range: Range, tx: Option<&mut Tx>) -> bool {
+        self.spot_on_active_server(spot) && crate::files::split::ready_module(self)
+            .is_some_and(|m| (m.lc_reveal_lines)(self, spot, range, tx))
+    }
+    fn review_editor_visible(&self, spot: &Spot) -> bool {
+        match spot.surface {
+            Surface::Review => self.spot_on_active_server(spot) && self.active_session_id() == Some(spot.session.as_str())
+                && !self.settings_open() && !self.navigation_overlay_open() && !self.panels_folded()
+                && self.builtin_review_visible()
+                && self.kernel.slots.untracked(&crate::review::REVIEW).sessions.get(&spot.session)
+                    .is_some_and(|sr| sr.active_path.as_deref() == Some(spot.path.as_str())),
+            Surface::Narrow => self.showing_surface(&spot.server, &spot.session, &spot.path) == Some(Surface::Narrow),
+            Surface::Files => false,
+        }
+    }
+    fn prepare_review_editor(&mut self, spot: &Spot, selection: Option<Range>) {
+        if self.review_editor_visible(spot) && let Some(m) = crate::files::split::ready_module(self) {
+            (m.prepare_review_editor)(self, &spot.session, &spot.path, selection);
         }
     }
 
@@ -597,24 +620,46 @@ pub(crate) fn line_preview_impl(s: &App, spot: &Spot, range: Range) -> Option<St
     }
 }
 
-pub(crate) fn showing_review_impl(s: &App, sid: &str, path: &str) -> Option<Surface> {
+pub(crate) fn showing_surface_impl(s: &App, sid: &str, path: &str) -> Option<Surface> {
+    if s.active_session_id() != Some(sid) || s.settings_open() || s.navigation_overlay_open() {
+        return None;
+    }
+    if s.panels_folded() {
+        // The same path can stay expanded in Changes while Files owns the scrollport.
+        if crate::files::pose::narrow_files_selected(s, sid).as_deref() == Some(path) {
+            let ws = s.kernel.slots.get(&crate::files::FILES).sessions.get(sid)?;
+            return (ws.shows_source(path) && ws.docs.get(path)?.content().is_text()).then_some(Surface::Files);
+        }
+        if !crate::review::ReviewHost::narrow_review_visible(s, sid) { return None; }
+        let sr = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid)?;
+        sr.narrow.diff(path)?.file_index(path)?;
+        return Some(Surface::Narrow);
+    }
+    if s.active_file_tab().is_some_and(|(_, p)| p.as_deref() == Some(path)) {
+        let ws = s.kernel.slots.get(&crate::files::FILES).sessions.get(sid)?;
+        return (ws.shows_source(path) && ws.docs.get(path)?.content().is_text()).then_some(Surface::Files);
+    }
     let sr = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid)?;
-    if s.narrow() { return sr.narrow.is_open(path).then_some(Surface::Narrow); }
     (s.is_review_active() && sr.active_path.as_deref() == Some(path)).then_some(Surface::Review)
 }
 
-pub(crate) fn scroll_to_lines_impl(s: &mut App, spot: &Spot, range: Range, tx: &mut Tx) {
+pub(crate) fn reveal_lines_impl(s: &mut App, spot: &Spot, range: Range, tx: Option<&mut Tx>) -> bool {
     match spot.surface {
-        Surface::Files => {
-            if let Some(d) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&spot.session).and_then(|w| w.docs.get_mut(&spot.path)) {
-                scroll_code_doc(d, &spot.session, &spot.path, range, tx);
-            }
+        Surface::Files => s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)
+            .and_then(|w| w.docs.get(&spot.path))
+            .zip(tx).is_some_and(|(d, tx)| scroll_code_doc(d, &spot.session, &spot.path, range, tx)),
+        Surface::Review | Surface::Narrow => {
+            // Even a failed mutable lookup advances the Review slot version. Wait for
+            // a real source change before retrying missing or deleted lines.
+            let Some(sr) = s.kernel.slots.untracked(&crate::review::REVIEW).sessions.get(&spot.session) else { return false };
+            let narrow = spot.surface == Surface::Narrow;
+            let doc = if narrow { sr.narrow.diff(&spot.path) } else { Some(&sr.diffs) };
+            let Some(doc) = doc else { return false };
+            let Some(file) = doc.file_index(&spot.path) else { return false };
+            if !doc.has_comment_lines(file, range) { return false; }
+            let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&spot.session) else { return false };
+            if narrow { return sr.reveal_narrow_comment(&spot.path, range, tx); }
+            tx.is_some_and(|tx| scroll_diff_doc(&mut sr.diffs, &spot.session, &spot.path, range, tx))
         }
-        Surface::Review => {
-            if let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&spot.session) {
-                scroll_diff_doc(&mut sr.diffs, &spot.path, range, tx);
-            }
-        }
-        Surface::Narrow => {}
     }
 }

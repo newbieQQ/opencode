@@ -85,6 +85,7 @@ pub struct ReviewFetchSpec {
     pub active_path: Option<String>,
     pub find_query: Option<String>,
     pub narrow_open: Vec<String>,
+    pub previews: Vec<(String, crate::LineRange)>,
 }
 
 /// Scope of a live review diff fetch: lightweight summary metadata or full diff hunks.
@@ -99,6 +100,24 @@ pub enum ReviewFetchScope {
 pub struct PreparedFullPayloads {
     pub diffs: PreparedDiffDoc,
     pub narrow: Vec<(String, PreparedDiffDoc)>,
+    previews: Vec<(String, crate::LineRange, String)>,
+}
+
+impl PreparedFullPayloads {
+    /// Read the version and excerpt from the same reply. A restored viewer may
+    /// only have cached hunks, and a closed accordion may have no viewer at all.
+    pub fn comment_preview(&self, path: &str, range: crate::LineRange) -> Option<(u64, String)> {
+        let (doc, index) = match self.narrow.iter().find(|(p, _)| p == path) {
+            Some((_, doc)) => (doc, 0),
+            None => (&self.diffs, self.diffs.files().iter().position(|f| f.path() == path)?),
+        };
+        let file = doc.files().get(index)?;
+        let version = crate::diff::highlight::preview_fingerprint(file, doc.syntax.fingerprint(index)?, range)?;
+        let full = doc.syntax.attached_src(index);
+        let preview = range.preview_text(|at| crate::diff::highlight::file_side_line(file, full, at.side, at.line))
+            .or_else(|| self.previews.iter().find(|(p, r, _)| p == path && *r == range).map(|(_, _, text)| text.clone()))?;
+        Some((version, preview))
+    }
 }
 
 /// Whether a worker-prepared review carries only lightweight summary metadata or full diff hunks.
@@ -461,17 +480,22 @@ pub async fn fetch_live_diff_only(server: &Server, spec: ReviewFetchSpec) -> Fet
     fetch_live_review(server, spec, ReviewFetchScope::Full).await
 }
 
+fn review_url(directory: &str, session_id: &str, mode: ChangeMode, ctx: u32) -> String {
+    let mode = match mode {
+        ChangeMode::Turn => return format!("/api/session/{}/diff?context={ctx}", encode_uri_component(session_id)),
+        ChangeMode::Branch => "branch",
+        ChangeMode::Git => "working",
+    };
+    let loc = encode_uri_component(directory);
+    format!("/api/vcs/diff?location%5Bdirectory%5D={loc}&mode={mode}&untracked=folders&context={ctx}")
+}
+
 async fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: ReviewFetchScope) -> FetchedDiffs {
-    let loc = format!("location%5Bdirectory%5D={}", encode_uri_component(&spec.directory));
     let ctx = match scope {
         ReviewFetchScope::SummaryOnly => 0,
         ReviewFetchScope::Full => FULL_DIFF_CONTEXT,
     };
-    let url = match spec.mode {
-        ChangeMode::Turn => format!("/api/session/{}/diff?context={ctx}", encode_uri_component(&spec.session_id)),
-        ChangeMode::Branch => format!("/api/vcs/diff?{loc}&mode=branch&untracked=folders&context={ctx}"),
-        ChangeMode::Git => format!("/api/vcs/diff?{loc}&mode=working&untracked=folders&context={ctx}"),
-    };
+    let url = review_url(&spec.directory, &spec.session_id, spec.mode, ctx);
     let raw_diff = match scope {
         ReviewFetchScope::SummaryOnly => {
             server.get_json_within_with(&url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes_summary_only).await
@@ -498,6 +522,14 @@ async fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: Review
         let payloads = match scope {
             ReviewFetchScope::SummaryOnly => PreparedDiffPayloads::SummaryOnly,
             ReviewFetchScope::Full => {
+                // A mode switch can close the commented file. Extract only the missing
+                // excerpts before stripping sources, leaving the inactive-file budget intact.
+                let previews = spec.previews.into_iter().filter_map(|(path, range)| {
+                    if active_path.as_ref() == Some(&path) || spec.narrow_open.contains(&path) { return None; }
+                    let file = parsed.files.iter().find(|f| f.path() == path)?;
+                    let text = range.preview_text(|at| file.side_text_line(at.side, at.line))?;
+                    Some((path, range, text))
+                }).collect();
                 // Clone only the open narrow `FileDiff`s before `diffs` strips `Sources` (cloning
                 // `Sources::Both` bumps `Arc<Source>` refcounts without copying file bodies), then
                 // share `diffs.syntax`'s extracted `Side::New` `Arc<str>` so narrow accordions
@@ -533,7 +565,7 @@ async fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: Review
                         (path, inline_prepared_sharing_text(file, shared))
                     })
                     .collect();
-                PreparedDiffPayloads::Full(Box::new(PreparedFullPayloads { diffs, narrow }))
+                PreparedDiffPayloads::Full(Box::new(PreparedFullPayloads { diffs, narrow, previews }))
             }
         };
         PreparedReview {
@@ -558,6 +590,23 @@ async fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: Review
         branch_default: None,
         no_git: false,
     }
+}
+
+/// A gap in a historical diff must be filled from that same diff, even if the
+/// file still exists under the same name in the working tree.
+pub async fn fetch_review_file_text(
+    server: &Server, directory: &str, session_id: &str, mode: ChangeMode, path: &str,
+) -> Option<Arc<str>> {
+    if mode != ChangeMode::Git {
+        let url = review_url(directory, session_id, mode, FULL_DIFF_CONTEXT);
+        let changes = server.get_json_within_with(&url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes).await.ok()?;
+        let file = changes.files.iter().find(|f| f.path() == path)?;
+        return file.text(rune_kit::diff::Side::New).map(Arc::from);
+    }
+    let text = fetch_live_file_text(server, directory, path).await?;
+    // Unified patch parsing strips the carriage return from CRLF lines.
+    if text.contains("\r\n") { return Some(Arc::from(text.replace("\r\n", "\n"))); }
+    Some(Arc::from(text))
 }
 
 pub async fn fetch_live_file_text(server: &Server, directory: &str, path: &str) -> Option<String> {

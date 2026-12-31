@@ -4,7 +4,7 @@
 //! `NarrowFeature::register`, and `O(1)` `!s.narrow()` fast paths stay eager on `main.wasm`. On
 //! split `wasm32` builds (`all(target_arch = "wasm32", rune_wasm_split)`), `opencode-feature-narrow`
 //! views, handlers, and the `<App as NarrowHost>` vtable sit behind `#[rune::split("narrow")]` in
-//! [`split`] so desktop-width browser tabs never download mobile narrow chrome.
+//! [`split`] so windows with docked panels need no session switcher code.
 
 // `deny` instead of `forbid`: `split` expands `#[rune::split]` with `#[allow(unsafe_code)]` under
 // `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -124,10 +124,6 @@ impl NarrowHost for App {
         self.tab_layout().has_sidebar() || self.settings.new_navigation.project_sidebar()
     }
 
-    fn tabbed_panels(&self) -> bool {
-        tabbed_panels(self)
-    }
-
     fn settings_open(&self) -> bool {
         App::settings_open(self)
     }
@@ -136,8 +132,8 @@ impl NarrowHost for App {
         App::home_shown(self)
     }
 
-    fn active_server_key(&self) -> String {
-        active(self).as_str().to_owned()
+    fn active_server_key(&self) -> &str {
+        active(self).as_str()
     }
 
     fn same_server_key(&self, a: &str, b: &str) -> bool {
@@ -438,7 +434,7 @@ impl NarrowHost for App {
         crate::plugin_host::panels::has_more_mobile_views(self)
     }
 
-    fn on_narrow_entered(&mut self) {
+    fn on_panels_folded(&mut self) {
         if self.active_session_id().is_some() && !self.settings_open() {
             crate::plugin_host::panels::wake_narrow_tab_panels(self);
         }
@@ -449,10 +445,9 @@ impl NarrowHost for App {
     }
 }
 
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 #[inline]
-fn is_narrow_untracked(s: &App) -> bool {
-    rune::Tracked::untracked(&s.layout).narrow.is_narrow()
+pub(crate) fn panels_folded_untracked(s: &App) -> bool {
+    rune::Tracked::untracked(&s.layout).narrow.panels_folded()
         && rune::Tracked::untracked(&s.fixture_run.stage).is_none()
 }
 
@@ -483,24 +478,6 @@ pub fn narrow(s: &App) -> bool {
 #[inline]
 pub fn shows_sidebar(s: &App) -> bool {
     (s.tab_layout().has_sidebar() || s.settings.new_navigation.project_sidebar()) && !narrow(s)
-}
-
-/// The wide Islands window is below 1200 CSS px: the project tree folds into a 64 pt compact rail.
-#[inline]
-pub fn compact_nav(s: &App) -> bool {
-    s.fixture_run.stage.is_none() && s.layout.narrow.is_compact()
-}
-
-/// The wide Islands window is below 960 CSS px: the side region folds into the session's tabs.
-#[inline]
-pub fn tabbed_panels(s: &App) -> bool {
-    s.fixture_run.stage.is_none() && s.layout.narrow.is_tabbed()
-}
-
-/// Top actions keep text labels from 1320 CSS px up.
-#[inline]
-pub fn top_actions_labeled(s: &App) -> bool {
-    s.layout.narrow.top_actions_labeled()
 }
 
 /// The timeline's column in a narrow window: edge to edge, 1 px in from each side, less `px-4`.
@@ -534,7 +511,7 @@ pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
         if let Some(m) = split::ready_module(s) {
             return (m.settle)(s, tx);
         }
-        if is_narrow_untracked(s) {
+        if panels_folded_untracked(s) {
             return split::drive(s, tx);
         }
         split::on_wide(s, tx);
@@ -557,7 +534,7 @@ pub fn follow_route(s: &mut App, tx: &mut Tx) -> bool {
 
 /// Runs the narrow machines' clocks and catches routes set outside session navigation.
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    let cleared = if s.layout.narrow.compact_tree_open && !compact_nav(s) {
+    let cleared = if s.layout.narrow.compact_tree_open && !s.compact_nav() {
         s.layout.narrow.compact_tree_open = false;
         true
     } else {
@@ -570,7 +547,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         {
             if let Some(m) = split::ready_module(s) {
                 (m.poll)(s, now, tx)
-            } else if is_narrow_untracked(s) {
+            } else if panels_folded_untracked(s) {
                 split::drive(s, tx)
             } else {
                 split::on_wide(s, tx);
@@ -660,32 +637,43 @@ pub mod sheet {
 }
 
 impl App {
-    pub fn narrow(&self) -> bool {
-        narrow(self)
-    }
+    pub fn narrow(&self) -> bool { narrow(self) }
 
+    /// Below 1200 CSS px the Islands project tree folds into a 64 pt compact rail.
+    #[inline]
     pub fn compact_nav(&self) -> bool {
-        compact_nav(self)
+        self.fixture_run.stage.is_none() && self.layout.narrow.is_compact()
     }
 
-    pub fn tabbed_panels(&self) -> bool {
-        tabbed_panels(self)
+    pub fn panels_folded(&self) -> bool {
+        NarrowHost::panels_folded(self)
     }
 
+    pub(crate) fn conversation_selected(&self) -> bool {
+        !self.panels_folded() || self.narrow_view() == CONVERSATION
+    }
+
+    pub(crate) fn navigation_overlay_open(&self) -> bool {
+        self.compact_tree_open() || (self.narrow() && self.layout.narrow.tabs.is_open())
+            || (self.panels_folded() && self.layout.narrow.more.is_open())
+    }
+
+    /// Top actions keep text labels from 1320 CSS px up.
+    #[inline]
     pub fn top_actions_labeled(&self) -> bool {
-        top_actions_labeled(self)
+        self.layout.narrow.top_actions_labeled()
     }
 
     /// Whether the compact rail's floating project tree is open.
     pub fn compact_tree_open(&self) -> bool {
-        compact_nav(self)
+        self.compact_nav()
             && self.settings.new_navigation.project_sidebar()
             && self.layout.narrow.compact_tree_open
     }
 
     /// Opens or closes the compact rail's floating project tree.
     pub fn set_compact_tree(&mut self, open: bool, tx: &mut Tx) {
-        if !compact_nav(self) || !self.settings.new_navigation.project_sidebar() {
+        if !self.compact_nav() || !self.settings.new_navigation.project_sidebar() {
             if self.layout.narrow.compact_tree_open {
                 self.layout.narrow.compact_tree_open = false;
             }
@@ -697,13 +685,9 @@ impl App {
         }
     }
 
-    pub fn shows_sidebar(&self) -> bool {
-        shows_sidebar(self)
-    }
+    pub fn shows_sidebar(&self) -> bool { shows_sidebar(self) }
 
-    pub fn narrow_view(&self) -> &str {
-        narrow_view(self)
-    }
+    pub fn narrow_view(&self) -> &str { narrow_view(self) }
 
     pub fn select_narrow_view(&mut self, session: &str, view: &str, tx: &mut Tx) {
         if view != CONVERSATION && self.kernel.slots.untracked(&crate::find::FIND).input.focused {
@@ -721,7 +705,7 @@ impl App {
     }
 
     pub fn place_narrow(&mut self, session: &str, key: &str, was: (crate::panels::state::Visibility, bool)) -> bool {
-        if !narrow(self) && !tabbed_panels(self) {
+        if !self.panels_folded() {
             return false;
         }
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -783,9 +767,15 @@ impl Feature<App> for NarrowFeature {
             builder.add_setup("narrow.waker", split::setup_waker);
             builder.add_close("narrow.close", split::on_close);
         }
+        builder.register_escape_layer(opencode_kernel::EscapeLayer::new(
+            "escape.compact_tree",
+            crate::overlays::escape_band::CHROME,
+            App::compact_tree_open,
+            |s, _, tx| s.set_compact_tree(false, tx),
+        ));
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("narrow.sheet")
-                .with_is_open(|s| crate::narrow::narrow(s) || crate::narrow::tabbed_panels(s))
+                .with_is_open(App::panels_folded)
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     sheet::layer(s, p, cx)

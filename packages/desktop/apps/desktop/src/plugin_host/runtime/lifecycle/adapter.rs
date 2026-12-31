@@ -330,7 +330,7 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::DraftHeaderVisible(id) => plugins_untracked(app).list.iter().find(|p| p.manifest.id == id)
             .is_none_or(|owner| crate::plugin_host::ui::slots::shows_header(app, owner)),
         Q::KeepScreenActive => app.settings.keep_screen_active,
-        Q::AnyPaneOpen(session) => !App::narrow(app) && { let (s, open) = side_pane_open(app, session, false); open || s.is_some_and(|st| st.bottom_open) },
+        Q::AnyPaneOpen(session) => !app.panels_folded() && { let (s, open) = side_pane_open(app, session, false); open || s.is_some_and(|st| st.bottom_open) },
         Q::ServerSourceRemembers(id) => server_sources::remembers(id),
         Q::DebugBarShown => debug_bar_shown(),
         Q::HasColdTranscript(session) => app.launch.cold_transcripts.contains_key(session),
@@ -536,17 +536,17 @@ impl PluginLifecycleHost for App {
     fn visit_asleep_untracked(&self, f: &mut dyn FnMut(&str, &Record)) { for (id, a) in &plugins_untracked(self).dormant.asleep { f(id, &a.record); } }
     fn visit_plugins(&self, f: &mut dyn FnMut(&str, PluginSummary)) { for p in &self.plugins.list { f(&p.manifest.id, plugin_summary(p)); } }
     fn shown_panel_tabs(&self, session: &str) -> Vec<(&str, &str)> {
-        if App::narrow(self) { return Vec::new(); }
+        if self.panels_folded() { return Vec::new(); }
         let (Some(side), side_open) = side_pane_open(self, session, false) else { return Vec::new(); };
         let tabs = &side.tab_state.tabs;
         tabs.all.iter().filter(|k| match tabs.panes.get(*k).copied().unwrap_or(SessionPane::Side) { SessionPane::Bottom => side.bottom_open, _ => side_open }).filter_map(|k| crate::panels::tabs::split_panel_key(k)).collect()
     }
     fn session_pane_state(&self, session: &str) -> FirstScreenPanes<'_> {
-        let narrow = App::narrow(self);
+        let folded = self.panels_folded();
         let (side, side_open) = side_pane_open(self, session, true);
         let has_side_tab = side.is_some_and(|st| st.tab_state.tabs.all.iter().any(|k| st.tab_state.tabs.panes.get(k).copied().unwrap_or(SessionPane::Side) != SessionPane::Bottom));
-        let narrow_tab = narrow.then(|| crate::panels::tabs::split_panel_key(App::narrow_view(self))).flatten();
-        FirstScreenPanes { narrow, side_open, has_side_tab, narrow_tab }
+        let narrow_tab = folded.then(|| crate::panels::tabs::split_panel_key(App::narrow_view(self))).flatten();
+        FirstScreenPanes { folded, side_open, has_side_tab, narrow_tab }
     }
     fn store_text(&self, plugin: &str, ns: &str, key: &str) -> Option<Arc<str>> { stores::text(plugin, ns, key) }
     fn builtin_ids(&self) -> Vec<&'static str> { sources::builtin_ids().collect() }

@@ -1,12 +1,12 @@
-//! Non-generic narrow-review flat plan, selection decoding, key encoding, unwrapped row-limit
+//! Non-generic narrow-review flat plan, selection decoding, key encoding, unwrapped row window
 //! bookkeeping, and element shells compiled once inside `review`.
 
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::rc::Rc;
 
-use opencode_code_view::diff::view::{MAX_WHOLE_ROWS, row_base_height, row_count, row_key_into};
+use opencode_code_view::diff::view::{MAX_WHOLE_ROWS, reveal_comment_row, row_base_height, row_count, row_key_into};
 use opencode_code_view::notes::LineRange;
 use opencode_code_view::{DiffDocState, EDGE_FADE, LINE_H};
 use opencode_ui::focus::FocusExt;
@@ -34,7 +34,7 @@ pub(super) enum NarrowMode {
 impl NarrowMode {
     #[inline(never)]
     pub(super) fn for_session(wrap_lines: bool, sr: &SessionReview) -> Self {
-        if wrap_lines && sr.narrow.open_diffs().iter().all(|(_, d)| d.wrap()) {
+        if wrap_lines && sr.narrow.open_diffs().all(|(_, d)| d.wrap()) {
             Self::FlatVirtual
         } else {
             Self::UnwrappedAccordion
@@ -82,12 +82,12 @@ impl NarrowPlan {
     pub(in super::super) fn build(sr: &SessionReview, touch: bool) -> Self {
         let mut order: Vec<usize> = (0..sr.meta.len()).collect();
         order.sort_unstable_by_key(|&i| (sr.meta[i].listed, i));
-        let open_diffs = sr.narrow.open_diffs();
+        let open_diffs = &sr.narrow.open;
         let open_map: Option<HashMap<&str, usize>> = (open_diffs.len() > 8).then(|| {
             open_diffs
                 .iter()
                 .enumerate()
-                .map(|(i, (p, _))| (p.as_str(), i))
+                .map(|(i, f)| (f.path.as_str(), i))
                 .collect()
         });
         let mut slots = Vec::with_capacity(order.len());
@@ -98,10 +98,10 @@ impl NarrowPlan {
             let path = sr.meta[meta_idx].path.as_str();
             let open_idx = match &open_map {
                 Some(map) => map.get(path).copied(),
-                None => open_diffs.iter().position(|(p, _)| p == path),
+                None => open_diffs.iter().position(|f| f.path == path),
             };
             let (diff_rows, doc_keys_rev) = match open_idx.and_then(|oi| open_diffs.get(oi)) {
-                Some((_, doc)) => (row_count(doc), doc.keys_rev()),
+                Some(f) => (row_count(&f.doc), f.doc.keys_rev()),
                 None => (0, 0),
             };
             let encoded: Rc<str> = encode_file_key(path).into();
@@ -235,10 +235,10 @@ pub(super) fn narrow_doc<'a>(
     open_idx: usize,
 ) -> Option<&'a DiffDocState> {
     sr.narrow
-        .open_diffs()
+        .open
         .get(open_idx)
-        .filter(|(p, _)| p == path)
-        .map(|(_, d)| d)
+        .filter(|f| f.path == path)
+        .map(|f| &f.doc)
         .or_else(|| sr.narrow.diff(path))
 }
 
@@ -254,6 +254,32 @@ fn format_row_key(kind: char, encoded: &str, suffix: Option<&str>) -> String {
         out.push_str(s);
     }
     out
+}
+
+impl SessionReview {
+    /// The virtual list can seek directly. In an unwrapped file, open one page around
+    /// the comment without eagerly building thousands of rows above it.
+    pub fn reveal_narrow_comment(&mut self, path: &str, range: LineRange, tx: Option<&mut Tx>) -> bool {
+        let Some(open) = self.narrow.file_mut(path) else { return false };
+        let doc = &mut open.doc;
+        let Some(file) = doc.file_index(path) else { return false };
+        let Some(row) = reveal_comment_row(doc, file, range) else { return false };
+        let mut buf = [0; 32];
+        let Some(key) = row_key_into(doc, row, &mut buf) else { return false };
+        let total = row_count(doc);
+        if !doc.wrap() && !open.rows(total).contains(&row) {
+            let start = row.saturating_sub(MAX_WHOLE_ROWS / 2).min(total.saturating_sub(MAX_WHOLE_ROWS));
+            open.window = start..(start + MAX_WHOLE_ROWS).min(total);
+            self.stamp = self.stamp.wrapping_add(1);
+        }
+        if let Some(tx) = tx {
+            tx.instant();
+            tx.scroll_key_to(format_row_key('d', &encode_file_key(path), Some(key)), 3.0 * LINE_H);
+            // After Expand all only the restored scroll target owns the shared viewport.
+            self.narrow.prioritize(path);
+        }
+        true
+    }
 }
 
 fn decode_narrow_text(t: &SelectedText) -> Option<(&str, Option<Side>, u32)> {
@@ -473,77 +499,24 @@ pub(super) fn read_narrow_diff_mut<'a>(
     }
 }
 
-thread_local! {
-    static UNWRAPPED_ROW_LIMITS: RefCell<HashMap<(String, String), usize>> = RefCell::new(HashMap::new());
-    static UNWRAPPED_LIMITS_REST: Cell<bool> = const { Cell::new(false) };
-}
-
-fn ensure_unwrapped_limits_rest_hook() {
-    UNWRAPPED_LIMITS_REST.with(|done| {
-        if !done.get() {
-            done.set(true);
-            rune::register_thread_rest_hook(|| {
-                UNWRAPPED_ROW_LIMITS.try_with(|cell| {
-                    if let Ok(mut map) = cell.try_borrow_mut() {
-                        map.clear();
-                        map.shrink_to_fit();
-                    }
-                }).ok();
-            });
-        }
-    });
-}
-
-fn prune_unwrapped_limits(sid: &str, sr: &SessionReview) {
-    UNWRAPPED_ROW_LIMITS.try_with(|cell| {
-        if let Ok(mut map) = cell.try_borrow_mut() {
-            map.retain(|(s, p), _| s != sid || sr.narrow.is_open(p));
-        }
-    }).ok();
-}
-
-pub(super) fn unwrapped_row_limit(sid: &str, path: &str) -> usize {
-    ensure_unwrapped_limits_rest_hook();
-    UNWRAPPED_ROW_LIMITS.with(|cell| {
-        cell.try_borrow()
-            .ok()
-            .and_then(|map| map.get(&(sid.to_owned(), path.to_owned())).copied())
-            .unwrap_or(MAX_WHOLE_ROWS)
-            .max(MAX_WHOLE_ROWS)
-    })
-}
-
-fn expand_unwrapped_row_limit(sid: &str, path: &str, total: usize) {
-    ensure_unwrapped_limits_rest_hook();
-    UNWRAPPED_ROW_LIMITS.try_with(|cell| {
-        if let Ok(mut map) = cell.try_borrow_mut() {
-            let entry = map
-                .entry((sid.to_owned(), path.to_owned()))
-                .or_insert(MAX_WHOLE_ROWS);
-            *entry = entry.saturating_add(MAX_WHOLE_ROWS).min(total);
-        }
-    }).ok();
-}
-
 #[inline(never)]
 pub(super) fn on_expand_unwrapped(
     host: &mut dyn ReviewHost,
     sid: &str,
     path: &str,
-    total: usize,
+    window: Range<usize>,
     tx: &mut Tx,
 ) {
-    expand_unwrapped_row_limit(sid, path, total);
-    if let Some(sr) = host.review_mut().sessions.get_mut(sid) {
-        sr.stamp = sr.stamp.wrapping_add(1);
-    }
+    let Some(sr) = host.review_mut().sessions.get_mut(sid) else { return };
+    let Some(file) = sr.narrow.file_mut(path) else { return };
+    file.window = window;
+    sr.stamp = sr.stamp.wrapping_add(1);
     host.on_review_changed(sid);
     tx.instant();
 }
 
 #[inline(never)]
 pub(super) fn prepare_unwrapped_list(id: &str, sr: &SessionReview) -> (String, bool, Vec<usize>) {
-    prune_unwrapped_limits(id, sr);
     let scroll_key = format!("narrow-review-scroll-{id}");
     let touch = opencode_ui::style::touch_controls();
     let mut order: Vec<usize> = (0..sr.meta.len()).collect();
@@ -602,11 +575,15 @@ pub(super) fn wrap_unwrapped_content(path: &str, wrap: bool, rows: El) -> El {
 }
 
 #[inline(never)]
-pub(super) fn unwrapped_more_button_face(p: &Pal, step: usize, touch: bool) -> El {
+pub(super) fn unwrapped_more_button_face(p: &Pal, step: usize, touch: bool, above: bool) -> El {
     let btn_h = if touch { 44.0 } else { 26.0 };
-    let more_label = opencode_i18n::t!("rune.diff.showBelow", count = step);
+    let more_label = if above {
+        opencode_i18n::t!("rune.diff.showAbove", count = step)
+    } else {
+        opencode_i18n::t!("rune.diff.showBelow", count = step)
+    };
     row()
-        .key("show-more")
+        .key(if above { "show-above" } else { "show-more" })
         .role("button")
         .label(more_label.clone())
         .focusable(true)

@@ -495,6 +495,7 @@ fn show_look<S: TimelineHost>(s: &S, id: &str, shown: bool) {
 /// Returns `session` to following its end, clearing any saved or returning place, hiding
 /// Jump to latest, and invalidating its retained overlay region.
 pub fn return_to_end<S: TimelineHost>(s: &mut S, session: &str) {
+    s.forget_detached_place(session);
     s.ends_mut().set_at_end(session, true);
     show_look(s, session, false);
     let _ = s.invalidate_jump_controls(session);

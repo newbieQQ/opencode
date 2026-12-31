@@ -186,7 +186,7 @@ impl TerminalSurfaceHost for App {
             return false;
         }
         let narrow = &rune::Tracked::untracked(&self.layout).narrow;
-        if !narrow.is_narrow() || narrow.tabs.is_open() || narrow.more.is_open() {
+        if !narrow.panels_folded() || narrow.tabs.is_open() || narrow.more.is_open() || narrow.compact_tree_open {
             return false;
         }
         let sid = match rune::Tracked::untracked(&self.route) {
@@ -363,6 +363,9 @@ impl TerminalSurfaceHost for App {
     }
 
     fn focused_pane_shown_tab(&self) -> Option<String> {
+        if self.compact_tree_open() {
+            return None;
+        }
         let pane = self.kernel.slots.get(&crate::panels::SIDE).active_pane_focus;
         let visible = if pane == SessionPane::Bottom { self.bottom_open() } else { self.side_open() };
         visible.then(|| self.pane_shown_tab(pane)).flatten()

@@ -48,7 +48,7 @@ type NotesTextSelectionFn = fn(&Notes, &mut App, &str, bool, Option<(&str, Range
 pub(super) struct NotesVtable {
     pub(super) text_selection: NotesTextSelectionFn,
     pub(super) version: fn(&Notes, &App, &str) -> u64,
-    pub(super) commented: fn(&Notes, &App, &str, Side, u32) -> bool,
+    pub(super) commented: fn(&Notes, &App, &str, rune_kit::diff::LineRef, &dyn Fn(Range) -> bool) -> bool,
     pub(super) commented_lines: fn(&Notes, &App, &str) -> Vec<(Side, u32)>,
     pub(super) saved_version: fn(&Notes, &App, &str) -> u64,
     pub(super) annotations: fn(&Notes, &App, &Pal, &str, Side, u32) -> Vec<El>,
@@ -140,7 +140,7 @@ fn build_notes_vtable() -> NotesVtable {
     NotesVtable {
         text_selection: notes_text_selection_impl,
         version: |n, s, path| LineNotes::version(&n.inner, s, path),
-        commented: |n, s, path, side, line| LineNotes::commented(&n.inner, s, path, side, line),
+        commented: |n, s, path, at, includes| LineNotes::commented_row(&n.inner, s, path, at, includes),
         commented_lines: |n, s, path| LineNotes::commented_lines(&n.inner, s, path),
         saved_version: |n, s, path| LineNotes::saved_comments_version(&n.inner, s, path),
         annotations: |n, s, p, path, side, line| match ui_split::ready_module(s) {
@@ -348,12 +348,16 @@ impl LineNotes<App> for Notes {
     }
 
     fn commented(&self, s: &App, path: &str, side: Side, line: u32) -> bool {
-        if let Some(m) = ready_module(s) { return (m.notes.commented)(self, s, path, side, line); }
+        self.commented_row(s, path, rune_kit::diff::LineRef::new(side, line), &|range| range.contains(line, Some(side)))
+    }
+
+    fn commented_row(&self, s: &App, path: &str, at: rune_kit::diff::LineRef, includes: &dyn Fn(Range) -> bool) -> bool {
+        if let Some(m) = ready_module(s) { return (m.notes.commented)(self, s, path, at, includes); }
         let _slot = s.kernel.slots.get(&ANNOTATIONS_SPLIT);
         let lc = s.kernel.slots.get(&LINE_COMMENTS);
         !lc.by_server.is_empty()
             && lc.session_matching(&self.inner.server, &self.inner.session, crate::servers::runtime::same_peer_key)
-                .is_some_and(|c| c.on_file(path).any(|it| it.selection.contains(line, Some(side))))
+                .is_some_and(|c| c.on_file(path).any(|it| includes(it.selection)))
     }
 
     fn commented_lines(&self, s: &App, path: &str) -> Vec<(Side, u32)> {

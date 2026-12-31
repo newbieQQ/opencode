@@ -16,6 +16,26 @@ use crate::{App, Route};
 
 pub(crate) static REVIEW: Slot<ReviewPane> = Slot::new();
 
+fn queue_edit<'a>(s: &'a App, sid: &str) -> Option<&'a crate::queue::machine::Edit> {
+    s.kernel.slots.try_untracked(&crate::queue::QUEUE_OPS)?
+        .for_server(s.checkout.active_untracked()).get(sid)?.edit()
+}
+
+pub(crate) fn preview_source(s: &App, sid: &str, path: &str, range: crate::line_comments::Range) -> Option<u64> {
+    let sr = s.review_untracked().session_for(sid, s.live_review_base())?;
+    let version = sr.diffs.preview_fingerprint(sr.diffs.file_index(path)?, range)?;
+    scoped_preview_source(s, sid, sr.mode, version)
+}
+
+fn scoped_preview_source(s: &App, sid: &str, mode: ChangeMode, version: u64) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let base = s.live_review_base()?;
+    let mut hash = DefaultHasher::new();
+    (base, sid, dir_key(ReviewHost::session_directory(s, sid)?), mode, version).hash(&mut hash);
+    Some(hash.finish())
+}
+
 impl ReviewHost for App {
     crate::kernel::impl_app_slot_methods!(REVIEW => get: review, untracked: review_untracked, mut: review_mut -> ReviewPane);
     crate::kernel::delegate_app_host_methods!(
@@ -26,6 +46,164 @@ impl ReviewHost for App {
         fn review_surface_visible(&self) -> bool;
     }
     crate::kernel::impl_app_spawn_reply_job!(ReviewJob, execute_job, apply_reply);
+
+    fn narrow_review_visible(&self, sid: &str) -> bool {
+        self.panels_folded() && self.active_session_id() == Some(sid) && self.narrow_view() == REVIEW_KEY
+    }
+
+    fn preferred_narrow_editor(&self, sid: &str) -> Option<String> {
+        let sr = self.review_untracked().session_for(sid, self.live_review_base())?;
+        if sr.narrow.open_diffs().next().is_some() { return None; }
+        let lc = self.kernel.slots.untracked(&crate::line_comments::LINE_COMMENTS);
+        let session = lc.session_matching(crate::servers::runtime::active(self), sid, crate::servers::runtime::same_peer_key)?;
+        session.editors(crate::line_comments::Surface::Narrow)
+            .filter(|(_, _, path)| sr.diffs.file_index(path).is_some())
+            .max().map(|(_, _, path)| path.to_owned())
+    }
+
+    fn wide_editor(&self, sid: &str, path: &str) -> Option<opencode_code_view::diff::state::WideEditor> {
+        use crate::line_comments::Surface;
+        let lc = self.kernel.slots.try_untracked(&crate::line_comments::LINE_COMMENTS)?;
+        let session = lc.session_matching(crate::servers::runtime::active(self), sid, crate::servers::runtime::same_peer_key)?;
+        let mode = session.mode(Surface::Review, path);
+        mode.draft()?;
+        let range = mode.selected()?;
+        let sr = self.review_untracked().session_for(sid, self.live_review_base())?;
+        let other_files = session.editors(Surface::Review)
+            .filter(|&(_, _, p)| p != path)
+            .filter_map(|(_, _, p)| sr.diffs.file_index(p)).collect();
+        Some(opencode_code_view::diff::state::WideEditor { range, other_files })
+    }
+
+    fn needs_narrow_sources(&self, sid: &str, opened: Option<&str>) -> bool {
+        let Some(sr) = self.review_untracked().session_for(sid, self.live_review_base()) else { return false };
+        let lc = self.kernel.slots.untracked(&crate::line_comments::LINE_COMMENTS);
+        let Some(session) = lc.session_matching(crate::servers::runtime::active(self), sid, crate::servers::runtime::same_peer_key) else { return false };
+        if sr.narrow.open_diffs().any(|(path, doc)| {
+            let mode = session.mode(crate::line_comments::Surface::Narrow, path);
+            opened.is_none_or(|p| p == path) && mode.draft().is_some()
+                && mode.selected().is_some_and(|range| doc.needs_comment_context(0, range))
+        }) { return true; }
+        // A later read for another file can supersede a saved comment's request
+        // while the file is closed. Its editor no longer exists on reopen.
+        self.kernel.slots.untracked(&crate::quote::QUOTE).items.iter().any(|item| {
+            let Some(file) = item.comment.file() else { return false };
+            opened.is_none_or(|p| p == file.path) && sr.narrow.is_open(&file.path)
+                && session.missing_review_preview(file).is_some_and(|(range, saved)| {
+                    preview_source(self, sid, &file.path, range) == Some(saved)
+                })
+        })
+    }
+
+    fn selected_narrow_card(&self, sid: &str) -> Option<(String, crate::line_comments::Range)> {
+        if !self.narrow_review_visible(sid) { return None; }
+        let lc = self.kernel.slots.untracked(&crate::line_comments::LINE_COMMENTS);
+        let session = lc.session_matching(crate::servers::runtime::active(self), sid, crate::servers::runtime::same_peer_key)?;
+        let target = session.focus.active()?;
+        let selected = self.review_untracked().sessions.get(sid)?.narrow.diff(&target.file)?.selection()?;
+        let range = session.on_file(&target.file).find(|item| item.id == target.id)?.selection;
+        (selected == range.diff_selection(0)).then(|| (target.file.clone(), range))
+    }
+
+    fn pending_review_previews(&self, sid: &str) -> Vec<(String, crate::line_comments::Range)> {
+        if self.active_session_id() != Some(sid) || !self.route_matches_server() { return Vec::new(); }
+        let Some(lc) = self.kernel.slots.try_untracked(&crate::line_comments::LINE_COMMENTS) else { return Vec::new() };
+        let Some(session) = lc.session_matching(crate::servers::runtime::active(self), sid, crate::servers::runtime::same_peer_key) else { return Vec::new() };
+        let quotes = self.kernel.slots.untracked(&crate::quote::QUOTE);
+        let stash = queue_edit(self, sid).into_iter().flat_map(|edit| &edit.stash.quotes);
+        let cards = quotes.items.iter().map(|item| &item.comment).chain(stash).filter_map(|comment| {
+            let file = comment.file()?;
+            let (range, _) = session.missing_review_preview(file)?;
+            Some((file.path.clone(), range))
+        });
+        // The newest read supersedes earlier ones, including reads for unsaved drafts.
+        cards.chain(session.review_drafts().map(|(path, range, _)| (path.to_owned(), range))).collect()
+    }
+
+    fn on_review_sources(&mut self, sid: &str, source: ReviewSources<'_>) {
+        use opencode_feature_annotations::line_comments::host::diff_doc_preview;
+        use opencode_feature_annotations::line_comments::machine::ReviewExcerpt;
+        use opencode_kit::model::PromptComment;
+
+        let slots = &self.kernel.slots;
+        let Some(lc) = slots.try_untracked(&crate::line_comments::LINE_COMMENTS) else { return };
+        let server = crate::servers::runtime::active(self);
+        let Some(session) = lc.session_matching(server, sid, crate::servers::runtime::same_peer_key) else { return };
+        let Some(sr) = self.review_untracked().session_for(sid, self.live_review_base()) else { return };
+        if !crate::queue::owns_session_draft(self, sid) { return; }
+        let shown = self.composer_holds(sid);
+        if shown && (self.active_session_id() != Some(sid) || !self.route_matches_server()) { return; }
+        let read = |path: &str, range| {
+            let (version, text) = match source {
+                ReviewSources::Diff(full) => full.comment_preview(path, range)?,
+                ReviewSources::File(file) if file == path => {
+                    let version = sr.diffs.preview_fingerprint(sr.diffs.file_index(path)?, range)?;
+                    (version, diff_doc_preview(&sr.diffs, path, range)?)
+                }
+                ReviewSources::File(_) => return None,
+            };
+            Some((scoped_preview_source(self, sid, sr.mode, version)?, text))
+        };
+        let drafts: Vec<_> = session.review_drafts().filter_map(|(path, range, saved)| {
+            let (version, text) = read(path, range)?;
+            if saved == Some(version) { return None; }
+            let excerpt = ReviewExcerpt::capture(range, version, text)?;
+            Some((path.to_owned(), excerpt))
+        }).collect();
+        // A tab switch parks the original cards while the read is in flight. Resolve
+        // the owner at delivery and leave the other tab's composer untouched.
+        let update = |(i, comment): (usize, &PromptComment)| {
+            let file = comment.file()?;
+            let (range, saved) = session.missing_review_preview(file)?;
+            let (version, preview) = read(&file.path, range)?;
+            if saved != version { return None; }
+            if file.preview.as_deref().is_some_and(|p| preview.split_once('\n').map(|(first, _)| first) != Some(p)) {
+                return None;
+            }
+            Some((i, preview))
+        };
+        let updates: Vec<_> = if shown {
+            slots.untracked(&crate::quote::QUOTE).items.iter().map(|item| &item.comment).enumerate().filter_map(update).collect()
+        } else {
+            slots.untracked(&crate::restore::RESTORE).parked.get(sid).into_iter()
+                .flat_map(|draft| &draft.quotes).enumerate().filter_map(update).collect()
+        };
+        // The queue restores the displaced composer on cancel or confirm. Off-tab it
+        // also holds the edited row until resume. Only the visible copy is live on-tab.
+        let edit = queue_edit(self, sid);
+        let stash: Vec<_> = edit.into_iter().flat_map(|e| &e.stash.quotes).enumerate().filter_map(update).collect();
+        let parked: Vec<_> = edit.filter(|_| !shown).into_iter().flat_map(|e| &e.draft.quotes).enumerate().filter_map(update).collect();
+        if !drafts.is_empty() {
+            let server = server.clone();
+            let lc = self.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS);
+            if let Some(session) = lc.session_mut_matching(&server, sid, crate::servers::runtime::same_peer_key) {
+                for (path, excerpt) in drafts { session.supply_review_excerpt(&path, excerpt); }
+            }
+        }
+        if (!stash.is_empty() || !parked.is_empty())
+            && let Some(queue) = crate::queue::QueueHost::queue_ops_mut(self).get_mut(sid)
+        {
+            let _ = queue.step(crate::queue::machine::Event::EditPreviews { stash, parked }, &[], &[]);
+        }
+        if updates.is_empty() { return; }
+        if !shown {
+            let restore = self.kernel.slots.get_or_default_mut_untracked(&crate::restore::RESTORE);
+            let Some(draft) = restore.parked.get_mut(sid) else { return };
+            for (i, preview) in updates {
+                if let PromptComment::File(file) = &mut draft.quotes[i] {
+                    file.preview = Some(preview);
+                }
+            }
+            restore.note_parked_drafts_changed();
+            return;
+        }
+        let quotes = self.kernel.slots.get_mut(&crate::quote::QUOTE);
+        for (i, preview) in updates {
+            if let PromptComment::File(file) = &mut quotes.items[i].comment {
+                file.preview = Some(preview);
+            }
+        }
+    }
 
     fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> {
         Some(App::server_jobs_token(self))
@@ -126,8 +304,8 @@ impl App {
         self.side_open() || self.review_surface_visible()
     }
 
-    fn builtin_review_visible(&self) -> bool {
-        if !self.narrow() {
+    pub(crate) fn builtin_review_visible(&self) -> bool {
+        if !self.panels_folded() {
             if self.side_tab_visible(REVIEW_KEY) {
                 return true;
             }
@@ -258,7 +436,7 @@ impl App {
     /// current panel width minus any open `ui.panelSidebar` tree width. Returns `0.0` outside a
     /// measured wide window or during storybook stage captures.
     fn known_builtin_review_diff_width(&self) -> f32 {
-        if self.narrow() || self.fixture_run.stage.is_some() {
+        if self.panels_folded() || self.fixture_run.stage.is_some() {
             return 0.0;
         }
         let side = self.kernel.slots.untracked(&crate::panels::SIDE);
@@ -339,7 +517,7 @@ fn rehydrate_check_stamp(s: &App) -> RehydrateCheckStamp {
     let active_has_dir = s
         .active_session_id()
         .is_some_and(|sid| s.session_untracked(sid).is_some_and(|i| !i.directory.is_empty()));
-    let flags = u8::from(s.narrow())
+    let flags = u8::from(s.panels_folded())
         | (u8::from(s.settings_open()) << 1)
         | (u8::from(s.fixture_run.stage.is_some()) << 2)
         | (u8::from(active_has_dir) << 3);

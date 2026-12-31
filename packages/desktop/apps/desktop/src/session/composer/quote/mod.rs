@@ -262,7 +262,7 @@ pub(crate) fn markdown_quote_visible_impl(s: &App, session: &str, path: &str) ->
         || key.strip_prefix("file:").and_then(crate::files::data::file_tab_path).as_deref() == Some(path);
     let Some(st) = s.kernel.slots.get(&crate::panels::SIDE).sessions.get(s.panel_root(session)) else { return false };
     let tabs = &st.tab_state.tabs;
-    if s.narrow() {
+    if s.panels_folded() {
         if !s.narrow_view().starts_with("file") || ws.narrow == crate::files::narrow::NarrowFiles::Browse { return false; }
         let is_file = |k: &str| k.starts_with("file:") && k != crate::files::data::OPEN_TAB_KEY;
         return tabs.active.as_deref().filter(|k| is_file(k) && tabs.all.iter().any(|t| t == k))

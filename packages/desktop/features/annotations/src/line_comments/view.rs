@@ -101,7 +101,7 @@ pub fn annotations<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, s
         let narrow = spot.surface == Surface::Narrow;
         let mut out: Vec<El> = session
             .on_file(&spot.path)
-            .filter(|c| c.selection.anchor_side() == side && c.selection.anchor_line() == line)
+            .filter(|c| c.selection.anchor_line() == line && s.annotation_side(&spot.session, spot.surface, &spot.path, c.selection) == side)
             .map(|c| match mode.editing(&c.id) {
                 Some(draft) if narrow => editor_v1::<H>(s, p, spot, draft, c.selection.label(), opencode_i18n::t!("common.save"), Some(&c.id)),
                 Some(draft) => editor_v2::<H>(s, p, spot, draft, opencode_i18n::t!("common.save"), Some(&c.id)),
@@ -126,7 +126,7 @@ pub fn annotations_with<H: 'static>(s: &H, p: &Pal, spot: &Spot, side: rune_kit:
     let narrow = spot.surface == Surface::Narrow;
     let mut out: Vec<El> = session
         .on_file(&spot.path)
-        .filter(|c| c.selection.anchor_side() == side && c.selection.anchor_line() == line)
+        .filter(|c| c.selection.anchor_line() == line && host.annotation_side(&spot.session, spot.surface, &spot.path, c.selection) == side)
         .map(|c| match mode.editing(&c.id) {
             Some(draft) if narrow => editor_v1_with::<H>(HostRef { host: s, cast }, p, spot, draft, c.selection.label(), opencode_i18n::t!("common.save"), Some(&c.id)),
             Some(draft) => editor_v2_with::<H>(HostRef { host: s, cast }, p, spot, draft, opencode_i18n::t!("common.save"), Some(&c.id)),
@@ -141,7 +141,7 @@ pub fn annotations_with<H: 'static>(s: &H, p: &Pal, spot: &Spot, side: rune_kit:
 #[cfg(not(target_arch = "wasm32"))]
 fn draft_box<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, side: rune_kit::diff::Side, line: u32) -> Option<El> {
     let mode = s.line_comments().mode_matching(spot, |a, b| s.same_peer_key(a, b));
-    let range = mode.draft_range().filter(|r| r.anchor_side() == side && r.anchor_line() == line)?;
+    let range = mode.draft_range().filter(|r| r.anchor_line() == line && s.annotation_side(&spot.session, spot.surface, &spot.path, *r) == side)?;
     let draft = mode.draft()?;
     Some(if spot.surface == Surface::Narrow {
         editor_v1::<H>(s, p, spot, draft, range.label(), opencode_i18n::t!("ui.lineComment.submit"), None)
@@ -154,7 +154,7 @@ fn draft_box<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, side: r
 fn draft_box_with<H: 'static>(s: &H, cast: HostCast<H>, p: &Pal, spot: &Spot, side: rune_kit::diff::Side, line: u32) -> Option<El> {
     let host = (cast.as_ref)(s);
     let mode = host.line_comments().mode_matching(spot, |a, b| host.same_peer_key(a, b));
-    let range = mode.draft_range().filter(|r| r.anchor_side() == side && r.anchor_line() == line)?;
+    let range = mode.draft_range().filter(|r| r.anchor_line() == line && host.annotation_side(&spot.session, spot.surface, &spot.path, *r) == side)?;
     let draft = mode.draft()?;
     Some(if spot.surface == Surface::Narrow {
         editor_v1_with::<H>(HostRef { host: s, cast }, p, spot, draft, range.label(), opencode_i18n::t!("ui.lineComment.submit"), None)

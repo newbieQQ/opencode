@@ -339,6 +339,7 @@ pub fn decode(v: &Value) -> Vec<LineComment> {
                     end_side: side_of(&s["endSide"]),
                 },
                 comment: c["comment"].as_str()?.to_owned(),
+                preview_source: None,
                 time: c["time"].as_i64().unwrap_or(0),
             })
         })
@@ -403,6 +404,7 @@ strict_map!('de, WireComment, WireComment(None), |map| {
         file: file.into_owned(),
         selection,
         comment: comment.into_owned(),
+        preview_source: None,
         time,
     })))
 });

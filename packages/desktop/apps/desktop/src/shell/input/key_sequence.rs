@@ -150,10 +150,8 @@ fn prompt_blocked(s: &App) -> bool {
         || rune::Tracked::untracked(&s.plugins).overlay.is_open()
         || s.kernel.slots.untracked(&crate::add_menu::ADD_MENU).open()
         || s.composer_ext.pickers.open().is_some()
-        || (s.narrow() && {
-            let narrow = &rune::Tracked::untracked(&s.layout).narrow;
-            narrow.tabs.is_open() || narrow.more.is_open()
-        })
+        || s.navigation_overlay_open()
+        || !s.conversation_selected()
 }
 
 fn active_context(s: &App, in_prompt: bool) -> KeyContext {

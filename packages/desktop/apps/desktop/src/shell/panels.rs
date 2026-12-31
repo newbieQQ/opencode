@@ -163,11 +163,11 @@ impl PanelsHost for App {
     }
 
     fn panels_folded(&self) -> bool {
-        self.narrow() || crate::narrow::tabbed_panels(self)
+        App::panels_folded(self)
     }
 
     fn panel_tools(&self) -> &[String] {
-        if self.narrow() || crate::narrow::tabbed_panels(self) { return &[]; }
+        if self.panels_folded() { return &[]; }
         self.settings.new_navigation.panel_tools()
     }
 
@@ -220,7 +220,7 @@ impl PanelsHost for App {
             return false;
         }
         let narrow = &rune::Tracked::untracked(&self.layout).narrow;
-        if (!narrow.is_narrow() && !crate::narrow::tabbed_panels(self)) || narrow.tabs.is_open() || narrow.more.is_open() {
+        if !narrow.panels_folded() || narrow.tabs.is_open() || narrow.more.is_open() || narrow.compact_tree_open {
             return false;
         }
         let sid = match rune::Tracked::untracked(&self.route) {
@@ -777,7 +777,7 @@ impl Feature<App> for PanelsFeature {
                 |s, tx| s.toggle_side_region(tx),
             )
             .bind_id(Bind::SideToggle.id())
-            .when(|s| s.in_root_session() && !s.narrow()),
+            .when(|s| s.in_root_session() && !s.panels_folded()),
         );
         focus::register(builder);
         builder.schedule(

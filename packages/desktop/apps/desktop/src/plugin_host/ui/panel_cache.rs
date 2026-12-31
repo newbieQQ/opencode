@@ -341,9 +341,9 @@ fn panel_surface_is_active(
     panel_sid: Option<&str>,
 ) -> bool {
     use crate::panels::{SIDE, SessionPane, SessionTabs, peek_resolved_side_region};
-    let narrow = rune::Tracked::untracked(&app.layout).narrow.is_narrow()
+    let folded = rune::Tracked::untracked(&app.layout).narrow.panels_folded()
         && rune::Tracked::untracked(&app.fixture_run.stage).is_none();
-    if narrow || active_sid != shown_sid {
+    if folded || active_sid != shown_sid {
         return true;
     }
     let (Some(view_sid), Some(root_sid)) = (active_sid, panel_sid) else {

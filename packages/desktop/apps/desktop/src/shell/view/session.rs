@@ -32,6 +32,41 @@ use stamps::{fork_origin_stamp, running_shells_stamp, subagent_children_stamp, t
 // ---------------------------------------------------------------------------------------------
 // Session
 
+/// Whether the routed conversation is visible after accounting for Settings, panel tabs,
+/// and a held transition to a different session.
+pub(crate) fn session_timeline_visible(s: &App) -> bool {
+    if s.window.is_settings() || s.settings_open() {
+        return false;
+    }
+    let Route::Session { id, .. } = &*s.route else {
+        return false;
+    };
+    if !s.conversation_selected() {
+        return false;
+    }
+    !s.loading_session(id) && s.displayed_session(id) == Some(id.as_str())
+}
+
+/// A panel replaces the scrollport. Keep one detached reader's row relative to the
+/// content below the header, leaving a timeline that follows new messages pinned.
+pub(super) fn remember_reading(s: &App) {
+    let _paused = rune::tracked::Paused::new();
+    let reading = &s.layout.narrow.reading;
+    let Some(id) = s.active_session_id() else { return };
+    let ends = &s.timeline_fx.ends;
+    if reading.borrow().is_some() || ends.at_end(id) || ends.due(id) || s.settings_open()
+        || s.loading_session(id) || s.displayed_session(id) != Some(id)
+    {
+        return;
+    }
+    if let Some((row, y)) = ends.recall.place(id) {
+        let marks = ends.recall.marks(id);
+        reading.replace(Some(opencode_feature_narrow::ReadingPlace {
+            session: id.to_owned(), row, below_header: y - marks.header_inset(),
+        }));
+    }
+}
+
 pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
     // A session its server can't give: what Desktop's route shows instead (`session_state`).
     if let Some(panel) = crate::session_state::panel(s, p, id) {
@@ -40,13 +75,14 @@ pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
     }
     // A narrow window hides the header under its view switcher (`screen.tsx`'s `hideHeader`).
     // The 768–959 pt tabbed tier reuses that view switcher for the folded side region.
-    if s.narrow() || s.tabbed_panels() {
+    if s.panels_folded() {
         let mut showed_conversation = false;
         let page = crate::narrow::session::page(s, p, id, || {
             showed_conversation = true;
             session_body(s, p, id, "conversation", false)
         });
         if !showed_conversation {
+            remember_reading(s);
             super::clear_rendered_dock(s);
         }
         return page;
@@ -256,17 +292,19 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                         );
                         // Previous and Next message read the prompt in view from where it lies (`message_nav`).
                         session_view::jump::scroll_area(s, p, shown, scroll_fade, top)
-                            .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+                            .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
                                 let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
                                 if nav.view.get() != Some(r) {
                                     nav.view.set(Some(r));
                                 }
-                                if let Some((id, row, place_y)) = s.layout.narrow.reading.borrow_mut().take()
-                                    && s.narrow() && s.active_session_id() == Some(id.as_str()) && !s.timeline_fx.ends.due(&id)
+                                // The new scrollport can report its initial bottom before this
+                                // callback. Explicit jumps have already discarded the saved row.
+                                if let Some(place) = s.layout.narrow.reading.borrow_mut().take()
+                                    && s.active_session_id() == Some(place.session.as_str())
+                                    && !s.timeline_fx.ends.due(&place.session)
+                                    && s.displayed_session(&place.session) == Some(place.session.as_str()) && !s.loading_session(&place.session)
                                 {
-                                    // Official preserves `scrollTop` across the wide-to-narrow crossing while
-                                    // dropping the 48 pt wide header offset (`virtualizer.tsx:155,1206`: 64 -> 16).
-                                    tx.scroll_key_to(row, place_y - session_view::style::HEADER_H);
+                                    tx.scroll_key_to(place.row, place.below_header + top);
                                     return;
                                 }
                                 tx.live_only();
@@ -354,7 +392,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         .child(transcript_wrap.child(content));
     // In the narrow layout the wide sticky header (which hosts `find-bar`) is hidden, so mount
     // the Find bar as a full-width strip directly above the timeline (#2792).
-    let narrow_find = ((s.narrow() || s.tabbed_panels()) && !with_header)
+    let narrow_find = (s.panels_folded() && !with_header)
         .then(|| narrow_find_bar(s, p, chrome_now.hairline))
         .flatten()
         .map(|bar| if opening_inert { bar.inert() } else { bar });

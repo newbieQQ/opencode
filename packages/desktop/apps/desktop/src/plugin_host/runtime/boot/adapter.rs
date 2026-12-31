@@ -166,11 +166,8 @@ fn narrow_view_for_session<'a>(app: &'a App, session: &str) -> &'a str {
             )
     };
     match &app.layout.narrow.view {
-        View::Active {
-            server,
-            session: s,
-            view,
-        } if same(server) && s.as_str() == session => view.as_str(),
+        View::Active { server, session: s, view } | View::Measuring { server, session: s, view, .. }
+            if same(server) && s.as_str() == session => view.as_str(),
         View::Pending {
             server,
             session: s,
@@ -195,7 +192,7 @@ fn visible_session_tab_plugins(app: &App, session: &str) -> Vec<String> {
             file_instances.push(inst.to_owned());
         }
     };
-    if app.narrow() {
+    if app.panels_folded() {
         let view = narrow_view_for_session(app, session);
         if let Some((owner, inst)) = crate::panels::tabs::split_panel_key(view) {
             push_tab(owner, inst);
@@ -374,7 +371,7 @@ impl PluginBootHost for App {
             HostQuery::Headless => crate::headless(),
             HostQuery::Realtime => crate::realtime(),
             #[cfg(not(target_arch = "wasm32"))] HostQuery::CanPlanHeadless => headless::can_plan(self),
-            HostQuery::Narrow => self.narrow(),
+            HostQuery::PanelsFolded => self.panels_folded(),
             HostQuery::SettingsOpen => self.settings_open(),
             HostQuery::SwitcherOpen => self.kernel.slots.get(&crate::switcher::SWITCHER).is_open(),
             #[cfg(not(target_arch = "wasm32"))] HostQuery::AnyPickerOpen => self.composer_ext.pickers.open().is_some(),

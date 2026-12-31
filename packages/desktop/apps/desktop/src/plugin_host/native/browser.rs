@@ -195,7 +195,7 @@ impl binding::Service for BrowserServiceHost {
             let sid = scope.target_session(app, sid.as_deref())?;
             let open = app.kernel.slots.get(&crate::panels::SIDE).sessions.get(app.panel_root(&sid))
                 .is_some_and(|st| st.visibility.open())
-                && !app.narrow();
+                && !app.panels_folded();
             // An agent's tool hears of its own session's tab; the pane's chrome of the tab on the page,
             // whichever session of the family owns it (a subagent draws on its root's strip).
             let selected = if scope.tool_sid.is_some() {

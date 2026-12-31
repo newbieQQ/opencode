@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use opencode_kit::model::{CommentOrigin, PromptComment};
 use opencode_kit::servers::ServerKey;
 use rune::{Tx, WakeKey};
 use rune::machine::{Attempt, Effects, Seq};
@@ -44,8 +45,16 @@ impl ComposerStamp {
         if let Some(quotes) = s.kernel.slots.try_untracked(&crate::quote::QUOTE) {
             let snapshot = quotes.quotes();
             snapshot.len().hash(&mut qh);
-            for (item, comment) in quotes.items.iter().zip(&snapshot) {
+            for (item, mut comment) in quotes.items.iter().zip(snapshot) {
                 item.key.hash(&mut qh);
+                // A late source read fills the excerpt without changing the user's draft.
+                // Only normalize this snapshot. The submitted comment keeps its preview.
+                if let PromptComment::File(file) = &mut comment
+                    && file.origin == Some(CommentOrigin::Review) && file.id.is_some()
+                {
+                    file.id.hash(&mut qh);
+                    file.preview = None;
+                }
                 comment.json().hash(&mut qh);
             }
         }

@@ -153,7 +153,8 @@ fn tab_is_already_focused(
         return false;
     }
     if input.narrow {
-        return !host.is_window_blurred();
+        // Rune can focus the grid before this press. IME and paste also need panel focus.
+        return host.is_side_focused() && !host.is_window_blurred();
     }
     tab.focused.get()
         && host.is_side_focused()

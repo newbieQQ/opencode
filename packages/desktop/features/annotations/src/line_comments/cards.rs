@@ -5,6 +5,7 @@ use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use rune_kit::diff::Side;
 
+use super::machine::ReviewExcerpt;
 use super::{LineComment, LineComments, LineCommentsHost, Range, Spot, Surface, focus, resolve_bucket, session_bucket};
 
 fn ordered_selection(selection: Range) -> ((u32, u32), Option<DiffSide>, Option<DiffSide>) {
@@ -35,6 +36,17 @@ fn is_active_composer(host: &dyn LineCommentsHost, server: &ServerKey, sid: &str
 
 fn step_focus(lc: &mut LineComments, bucket: &ServerKey, sid: &str, event: focus::Event, tx: &mut Tx) {
     let session = lc.by_server.entry(bucket.clone()).or_default().entry(sid.to_owned()).or_default();
+    // An unmounted field misses its blur event. A later source read must not
+    // restore keyboard focus over the card the user just opened.
+    if let focus::Event::Opened(target, _) = &event
+        && let Some(modes) = session.modes.get_mut(&Surface::Narrow)
+    {
+        for mode in modes.values_mut() {
+            if !mode.opened(&target.id) && let Some(draft) = mode.draft_mut() {
+                draft.text.focused = false;
+            }
+        }
+    }
     drop(focus::step(&mut lc.focus_seq, &mut session.focus, event));
     lc.sync_focus_wake(tx);
 }
@@ -48,6 +60,11 @@ fn store_and_attach_comment(
     let (time, now) = (host.now_ms(), tx.clock());
     let bucket = resolve_bucket(host, server);
     let had_tombstones = host.line_comments_untracked().saved.has_deleted_ids();
+    let preview_source = if origin == Some(CommentOrigin::Review)
+        && preview.as_ref().is_none_or(|p| selection.start != selection.end && !p.contains('\n'))
+    {
+        host.review_preview_source(sid, &file, selection)
+    } else { None };
     {
         let lc = host.line_comments_mut();
         if had_tombstones {
@@ -57,7 +74,7 @@ fn store_and_attach_comment(
             }
         }
         lc.by_server.entry(bucket.clone()).or_default().entry(sid.to_owned()).or_default().push(LineComment {
-            id: id.clone(), file: file.clone(), selection, comment: comment.clone(), time,
+            id: id.clone(), file: file.clone(), selection, comment: comment.clone(), preview_source, time,
         });
         lc.saved.touch(&bucket, sid);
         step_focus(lc, &bucket, sid, focus::Event::Set(Some(focus::Target { file: file.clone(), id: id.clone() }), now), tx);
@@ -106,11 +123,27 @@ fn update_card_comment(host: &mut dyn LineCommentsHost, id: &str, selection: Ran
     key
 }
 
+// Both inline and plugin comments can be sent before the rest of the diff arrives.
+fn new_comment_preview(host: &dyn LineCommentsHost, spot: &Spot, selection: Range) -> Option<String> {
+    host.line_preview(spot, selection).or_else(|| {
+        if spot.surface == Surface::Files || selection.start == selection.end { return None; }
+        host.line_preview(spot, Range::line(selection.ordered().0, Some(selection.anchor_side())))
+    })
+}
+
 /// `comment.add` and `composer.attach`: the comment shows under its lines and waits in the
 /// composer as a card, and the view that wrote it reveals it (`focus.set`). When `send` is true
 /// (`Mod+Enter`, `UP-137`), sends it straight to the session and drops it once sent.
-pub(super) fn add_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, selection: Range, comment: String, send: bool, tx: &mut Tx) {
-    let preview = host.line_preview(spot, selection);
+pub(super) fn add_line_comment(
+    host: &mut dyn LineCommentsHost, spot: &Spot, selection: Range, comment: String, send: bool,
+    excerpt: Option<Box<ReviewExcerpt>>, tx: &mut Tx,
+) {
+    let preview = new_comment_preview(host, spot, selection);
+    let preview = match excerpt {
+        Some(e) if preview.as_deref().is_none_or(|line| e.text.split_once('\n').is_some_and(|(first, _)| first == line))
+            && host.review_preview_source(&spot.session, &spot.path, selection) == Some(e.source) => Some(e.text.into_string()),
+        _ => preview,
+    };
     let time = host.now_ms();
     let id = {
         let lc = host.line_comments_mut();
@@ -130,10 +163,41 @@ pub(super) fn add_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, sel
     }
 }
 
+impl super::SessionComments {
+    /// A later full read may replace a pending read or change the underlying file.
+    pub fn review_drafts(&self) -> impl Iterator<Item = (&str, Range, Option<u64>)> {
+        self.modes.get(&Surface::Review).into_iter().flatten().filter_map(|(path, mode)| {
+            let super::Mode::Drafting { range, draft } = mode else { return None };
+            if range.start == range.end { return None; }
+            let source = draft.excerpt.as_ref().filter(|e| e.range == *range).map(|e| e.source);
+            Some((path.as_str(), *range, source))
+        })
+    }
+
+    pub fn supply_review_excerpt(&mut self, path: &str, excerpt: Box<ReviewExcerpt>) {
+        if let Some(super::Mode::Drafting { range, draft }) = self.modes.get_mut(&Surface::Review).and_then(|m| m.get_mut(path))
+            && *range == excerpt.range
+        {
+            draft.excerpt = Some(excerpt);
+        }
+    }
+
+    /// Fill an incomplete excerpt only for the original, still attached review comment.
+    /// A trailing newline already represents a real, empty second line.
+    pub fn missing_review_preview(&self, file: &FileComment) -> Option<(Range, u64)> {
+        if file.origin != Some(CommentOrigin::Review) { return None; }
+        let (start, end) = file.lines?;
+        if file.preview.as_ref().is_some_and(|p| start == end || p.contains('\n')) { return None; }
+        let id = file.id.as_deref()?;
+        let comment = self.on_file(&file.path).find(|c| c.id == id)?;
+        (ordered_selection(comment.selection) == ((start, end), file.side, file.end_side))
+            .then_some((comment.selection, comment.preview_source?))
+    }
+}
+
 /// `comment.update` and `composer.update`; when `send` is true (`Mod+Enter`), sends the updated
 /// comment straight to the session and drops it once sent.
 pub(super) fn update_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, id: &str, selection: Range, comment: String, send: bool, tx: &mut Tx) {
-    let preview = host.line_preview(spot, selection);
     if let Some(bucket) = session_bucket(host, &spot.server, &spot.session) {
         let lc = host.line_comments_mut();
         if let Some(c) = lc.by_server.get_mut(&bucket).and_then(|m| m.get_mut(&spot.session)).and_then(|s| s.list.iter_mut().find(|c| c.id == id)) {
@@ -142,9 +206,7 @@ pub(super) fn update_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, 
             lc.saved.touch(&bucket, &spot.session);
         }
     }
-    let key = is_active_composer(host, &spot.server, &spot.session)
-        .then(|| update_card_comment(host, id, selection, &comment, preview.as_deref()))
-        .flatten();
+    let key = edit_card_comment(host, spot, id, selection, &comment);
     let from = spot.field_key();
     if send && let Some(key) = key && host.send_comment(key, Some(&from), tx).is_some() {
         remove_line_comment(host, &spot.server, &spot.session, id);
@@ -152,6 +214,20 @@ pub(super) fn update_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, 
             host.line_comments_untracked().sync_focus_wake(tx);
         }
     }
+}
+
+// A plugin can attach a Files card before the document opens. A later inline
+// or plugin edit may fill that empty excerpt from the already loaded file.
+fn edit_card_comment(host: &mut dyn LineCommentsHost, spot: &Spot, id: &str, selection: Range, comment: &str) -> Option<u64> {
+    if !is_active_composer(host, &spot.server, &spot.session) { return None; }
+    let preview = if spot.surface == Surface::Files && host.quotes().items.iter().any(|item| {
+        item.comment.file().is_some_and(|f| f.id.as_deref() == Some(id) && f.path == spot.path
+            && f.origin == Some(CommentOrigin::File) && f.preview.is_none()
+            && f.lines == Some(selection.ordered()) && f.side.is_none() && f.end_side.is_none())
+    }) {
+        host.line_preview(spot, selection)
+    } else { None };
+    update_card_comment(host, id, selection, comment, preview.as_deref())
 }
 
 /// Adds a draft line comment with caller-chosen `id` into the unified session store and (when
@@ -162,7 +238,8 @@ pub fn add_comment_with_id(
     selection: Range, comment: String, origin: Option<CommentOrigin>, tx: &mut Tx,
 ) {
     let surface = if origin == Some(CommentOrigin::Review) { Surface::Review } else { Surface::Files };
-    let preview = host.line_preview(
+    let preview = new_comment_preview(
+        host,
         &Spot { server: server.clone(), session: sid.to_owned(), surface, path: file.clone() },
         selection,
     );
@@ -175,7 +252,7 @@ pub fn update_comment_by_id(host: &mut dyn LineCommentsHost, server: &ServerKey,
     let Some(bucket) = session_bucket(host, server, sid) else {
         return false;
     };
-    let selection = {
+    let (selection, path) = {
         let lc = host.line_comments_mut();
         let Some(c) = lc.by_server.get_mut(&bucket).and_then(|m| m.get_mut(sid)).and_then(|s| s.list.iter_mut().find(|c| c.id == id)) else {
             return false;
@@ -183,11 +260,11 @@ pub fn update_comment_by_id(host: &mut dyn LineCommentsHost, server: &ServerKey,
         c.comment.clone_from(&comment);
         trim_comment_buf(&mut c.comment);
         lc.saved.touch(&bucket, sid);
-        c.selection
+        (c.selection, c.file.clone())
     };
-    if is_active_composer(host, server, sid) {
-        update_card_comment(host, id, selection, &comment, None);
-    }
+    let surface = if selection.side.is_some() { Surface::Review } else { Surface::Files };
+    let spot = Spot { server: server.clone(), session: sid.to_owned(), surface, path };
+    edit_card_comment(host, &spot, id, selection, &comment);
     true
 }
 

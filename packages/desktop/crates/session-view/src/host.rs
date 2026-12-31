@@ -254,6 +254,8 @@ pub trait TimelineHost: Sized + 'static {
 
     fn ends(&self) -> &jump::Ends;
     fn ends_mut(&mut self) -> &mut jump::Ends;
+    /// An explicit return to the end supersedes the host's place for an unmounted timeline.
+    fn forget_detached_place(&self, _id: &str) {}
     /// Invalidates the mounted jump-controls `RetainedRegion` for displayed session `id` when
     /// `jump-latest` visibility flips without affecting `at_end` or outer timeline state.
     fn invalidate_jump_controls(&self, _id: &str) -> bool { false }

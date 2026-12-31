@@ -5,7 +5,7 @@ pub use opencode_feature_history::message_nav::{Cursor, JUMP_OVERLAY_ID, JumpSta
 
 use std::rc::Rc;
 
-use opencode_feature_history::message_nav::{MessageNavHost, jump};
+use opencode_feature_history::message_nav::{MessageNavHost, NavigationView, jump};
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::model::Transcript;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -17,6 +17,7 @@ use session_view::timeline::Projection;
 use crate::fork::split::PendingAction;
 use crate::fork::split::{self, HISTORY_SPLIT, HistoryOverlay};
 use crate::keymap::Bind;
+use crate::narrow::machine::{View, ViewEvent};
 use crate::pickers::PickerHost as _;
 use crate::{App, Route, Source};
 
@@ -102,6 +103,47 @@ impl MessageNavHost for App {
         self.timeline_fx.ends.at_end(session)
     }
 
+    fn navigation_view(&self, session: &str) -> NavigationView {
+        if matches!(&self.layout.narrow.view, View::Measuring { session: id, .. } if id == session) {
+            return NavigationView::Remount;
+        }
+        if self.conversation_selected() || !self.is_session_open(session) || self.timeline_fx.ends.due(session) {
+            return NavigationView::Mounted;
+        }
+        let marks = self.timeline_fx.ends.recall.marks(session);
+        if self.timeline_fx.ends.at_end(session) && marks.view_drawn_rect().is_none() {
+            return NavigationView::Remount;
+        }
+        NavigationView::Detached(MessageNav::drawn_probe_row(&marks))
+    }
+
+    fn begin_navigation_probe(&mut self, offset: i32) -> bool {
+        let view = &mut self.layout.narrow.view;
+        let start = matches!(view, View::Active { .. });
+        *view = std::mem::take(view).step(ViewEvent::MeasureConversation(offset)).0;
+        start
+    }
+
+    fn finish_navigation_probe(&mut self, session: &str) -> Vec<i32> {
+        let view = &mut self.layout.narrow.view;
+        let View::Measuring { session: id, steps, .. } = view else { return Vec::new() };
+        if id != session { return Vec::new(); }
+        let steps = std::mem::take(steps);
+        *view = std::mem::take(view).step(ViewEvent::Measured).0;
+        if !self.is_session_open(session) || self.displayed_session_id() != Some(session)
+            || self.conversation_selected() || crate::keys::covers_input(self) {
+            return Vec::new();
+        }
+        steps
+    }
+
+    fn reveal_message_target(&mut self, session: &str, tx: &mut Tx) {
+        if self.is_session_open(session) {
+            self.layout.narrow.forget_reading(session);
+            super::reveal_timeline(self, session, tx);
+        }
+    }
+
     fn return_timeline_to_end(&mut self, session: &str) {
         session_view::jump::return_to_end(self, session);
     }
@@ -152,7 +194,7 @@ impl MessageNavHost for App {
     }
 
     fn is_narrow(&self) -> bool {
-        self.narrow()
+        self.panels_folded()
     }
 
     fn before_jump_open(&mut self) -> bool {

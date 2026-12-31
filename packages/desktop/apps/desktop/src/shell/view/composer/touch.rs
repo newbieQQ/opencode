@@ -22,7 +22,7 @@ pub(super) fn mounted(s: &App) -> bool {
     match &*s.route {
         Route::Home | Route::Automations => false,
         Route::Draft(_) => true,
-        Route::Session { id, .. } => (!s.narrow() || s.narrow_view() == crate::narrow::machine::CONVERSATION)
+        Route::Session { id, .. } => s.conversation_selected()
             && crate::session_state::view(s, id) == crate::session_state::View::Session
             && !s.dock_shown(),
     }

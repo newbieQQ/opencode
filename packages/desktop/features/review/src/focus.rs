@@ -68,9 +68,17 @@ pub fn locate(fd: &FileDiff, anchor: &Anchor) -> Option<Located> {
 
 /// Scrolls Changes to `path` and selects its change; returns `false` when Changes doesn't list it.
 pub fn focus_change(host: &mut dyn ReviewHost, sid: &str, path: &str, anchor: Option<&Anchor>, tx: &mut Tx) -> bool {
+    // A deferred focus can arrive after loading. Only expand the file in the visible accordion.
+    let narrow = host.narrow_review_visible(sid);
+    if narrow
+        && host.review().sessions.get(sid).is_some_and(|sr| !sr.narrow.is_open(path) && sr.diffs.file_index(path).is_some())
+    {
+        crate::mobile::toggle_file(host, sid, path, tx);
+    }
     {
         let Some(sr) = host.review_mut().sessions.get_mut(sid) else { return false };
         let Some(file) = sr.diffs.file_index(path) else { return false };
+        if narrow { sr.narrow.prioritize(path); }
         sr.show(path);
         if sr.tree.reveal(path, tx) {
             sr.bump_tree_rev();

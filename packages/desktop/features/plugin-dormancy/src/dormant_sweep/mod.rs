@@ -357,23 +357,23 @@ fn shown_in_window(host: &dyn PluginDormancyHost, i: usize, id: &str, record: &R
             })
         }
         ActiveRoute::Session(session) => {
+            let folded = host.query(HostQuery::PanelsFolded);
             // `code_block_actions` buttons render statically from recorded contributions
             // and wake their owner on click, so only matching `code_blocks` need a live VM.
             if host.query(HostQuery::HasVisibleComposerPill { index: i, id, session, record })
                 || session_has_code_block(host, id, session, record)
-                || (!host.query(HostQuery::Narrow)
+                || (!folded
                     && host.query(HostQuery::ShowsLaunchers(session))
                     && host.query(HostQuery::LauncherNeeds {
                         id,
                         bundled: host.plugin_slot(i, ReadMode::Untracked).tier == Tier::Bundled,
                         record,
                     }))
-                || (host.query(HostQuery::Narrow) && has_shown_mobile_panel(host, record))
+                || (folded && has_shown_mobile_panel(host, record))
             {
                 return true;
             }
-            let narrow_tab = host
-                .query(HostQuery::Narrow)
+            let narrow_tab = folded
                 .then(|| host.text(HostText::NarrowView).and_then(split_panel_key))
                 .flatten();
             let mut file_instances: Vec<&str> = Vec::new();

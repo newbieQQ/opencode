@@ -155,7 +155,7 @@ pub(in crate::shell::view) fn composer_snapshot(s: &App) -> Option<ContextSnapsh
         return None;
     }
     let _paused = rune::tracked::Paused::new();
-    snap.open = !s.narrow() && s.side_tab_visible("context:main");
+    snap.open = !s.panels_folded() && s.side_tab_visible("context:main");
     let mut h = std::hash::DefaultHasher::new();
     (snap.stamp, snap.open, crate::plugin_host::contrib::epoch()).hash(&mut h);
     snap.stamp = h.finish();
@@ -395,8 +395,7 @@ fn toggle_context_panel(app: &mut App, tx: &mut Tx) {
             let pane = crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, key);
             crate::panels::state::shown_new_tab(app, &root, pane, Some(key)).is_some()
         });
-    let narrow_composer = !cfg!(target_arch = "wasm32") && app.settings.new_navigation.composer_usage() && app.narrow();
-    if !narrow_composer && app.tab_state(&session, key) == 3 && !covered_by_new_tab {
+    if !app.panels_folded() && app.tab_state(&session, key) == 3 && !covered_by_new_tab {
         app.close_side_tab(key, tx);
     } else {
         if !crate::plugin_host::ensure_plugin_running(app, "context") {

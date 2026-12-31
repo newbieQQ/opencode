@@ -8,6 +8,7 @@ use std::sync::Arc;
 const NONE: u32 = u32::MAX;
 
 /// Line-indexed view over the exact `Arc<str>` shared with `rune_kit::diff::DiffState` (1x text RAM).
+#[derive(Clone)]
 pub(crate) struct SharedLines {
     pub(crate) text: Arc<str>,
     starts: Box<[u32]>,
@@ -296,10 +297,11 @@ fn evict_over_budget(
     deferred: &mut SourceLru<Arc<str>>,
     max_bytes: usize,
     skip: (usize, Option<usize>),
+    protected: &[usize],
     evicted: &mut Vec<(usize, SharedLines)>,
     evicted_deferred: &mut Vec<Arc<str>>,
 ) {
-    let can_evict = |f: usize| f != skip.0 && skip.1 != Some(f);
+    let can_evict = |f: usize| f != skip.0 && skip.1 != Some(f) && !protected.contains(&f);
     while attached.bytes().saturating_add(deferred.bytes()) > max_bytes {
         if let Some((_, text)) = deferred.pop_oldest_where(can_evict) {
             evicted_deferred.push(text);
@@ -317,15 +319,34 @@ pub(super) fn attach_source(
     src: SharedLines,
     active: Option<usize>,
     max_bytes: usize,
+    protected: &[usize],
 ) -> (Vec<(usize, SharedLines)>, Vec<Arc<str>>) {
     let mut evicted = Vec::new();
     let mut evicted_deferred = Vec::new();
     if let Some(old_def) = deferred.remove(file) { evicted_deferred.push(old_def); }
     let bytes = src.bytes();
     if let Some(old_src) = attached.insert(file, src, bytes) { evicted.push((file, old_src)); }
-    evict_over_budget(attached, deferred, max_bytes, (file, active), &mut evicted, &mut evicted_deferred);
+    evict_over_budget(attached, deferred, max_bytes, (file, active), protected, &mut evicted, &mut evicted_deferred);
     deferred.shrink_if_empty();
     (evicted, evicted_deferred)
+}
+
+impl super::DiffSyntaxData {
+    /// The full reply already indexed this exact source on the worker. Admit it only
+    /// if the visible file and all existing drafts can stay within the same budget.
+    pub(crate) fn attach_draft(
+        &mut self, file: usize, src: &SharedLines, active: usize, protected: &[usize], budget: usize,
+    ) -> Option<(super::EvictedLines, Vec<Arc<str>>)> {
+        #[cfg(target_arch = "wasm32")]
+        super::super::split_bridge::materialize_pending_impl(self);
+        if self.attached_bytes_impl().saturating_add(src.bytes()) > budget {
+            let keep = |f: usize| f == active || protected.contains(&f);
+            let indexed = self.attached.iter().filter(|&(f, _)| keep(*f)).map(|(_, s)| s.bytes());
+            let raw = self.deferred.iter().filter(|&(f, _)| keep(*f)).map(|(_, s)| s.len());
+            if indexed.chain(raw).fold(src.bytes(), usize::saturating_add) > budget { return None; }
+        }
+        Some(attach_source(&mut self.attached, &mut self.deferred, file, src.clone(), Some(active), budget, protected))
+    }
 }
 
 pub(super) fn trim_inactive_sources(
@@ -338,7 +359,7 @@ pub(super) fn trim_inactive_sources(
     let mut detached = Vec::new();
     let mut evicted_deferred = Vec::new();
     if strip_sources {
-        evict_over_budget(attached, deferred, max_bytes, (active, None), &mut detached, &mut evicted_deferred);
+        evict_over_budget(attached, deferred, max_bytes, (active, None), &[], &mut detached, &mut evicted_deferred);
     } else if attached.len() > 1 || (attached.len() == 1 && !attached.contains(active)) {
         let mut keep = SourceLru::new();
         for (f, src) in std::mem::take(attached).into_vec() {

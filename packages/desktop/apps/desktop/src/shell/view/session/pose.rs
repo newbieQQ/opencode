@@ -24,7 +24,7 @@ pub(crate) fn timeline_owns_pose(app: &App) -> Option<&str> {
     let Route::Session { id, .. } = rune::Tracked::untracked(&app.route) else {
         return None;
     };
-    if (app.narrow() || app.tabbed_panels()) && app.narrow_view() != crate::narrow::CONVERSATION {
+    if !app.conversation_selected() {
         return None;
     }
     let shown = app.displayed_session(id)?;

@@ -56,7 +56,8 @@ fn point_in_panel_regions(s: &App, at: [f32; 2]) -> bool {
 /// (matching Desktop's capture-phase `pointerdown` in `closed-tabs.ts:146-153,186-195`).
 pub(crate) fn on_window_press(s: &mut App, at: [f32; 2]) -> bool {
     let mut changed = disarm_close_guard(s);
-    if s.narrow() {
+    // A folded panel occupies the session page, outside both wide pane rectangles.
+    if s.panels_folded() {
         return changed | sync_main_focus(s);
     }
     let side_focused = s.kernel.slots.untracked(&SIDE).focus.is_focused();

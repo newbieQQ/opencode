@@ -651,7 +651,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             if !current_server_session(app, &target.server, &target.session) {
                 return clear_nav(app);
             }
-            let top = if app.narrow() {
+            let top = if app.panels_folded() {
                 0.0
             } else {
                 session_view::style::HEADER_H + session_view::style::timeline_top()

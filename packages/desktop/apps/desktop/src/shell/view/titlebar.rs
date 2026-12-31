@@ -246,27 +246,33 @@ pub(super) fn rail_width(open: bool) -> f32 {
 
 /// Outside window-main so the dock and its resize handles share the remaining width.
 pub(super) fn rail(s: &App, p: &Pal) -> El {
-    let settings = s.settings_open();
-    let auto = *s.route == Route::Automations && !settings;
     let button = |item: El| item.h(36.0).radius(9.0);
     let mut rail = col().key("navigation-rail").role("navigation").label_static(t!("rune.a11y.sidebar"))
         .w(RAIL_W).mt(chrome().top()).ml(5.0).mb(5.0).pt(5.0).pb(8.0).gap(5.0)
         .items_center().radius(14.0).fill(p.bg_base).border(1.0, p.border_muted);
     for action in s.settings.new_navigation.rail() {
-        if *action == RailAction::Settings && let Some((label, glyph)) = pills::rail_pairing(s) {
-            rail = rail.child(button(nav_button(p, "rail-pairing", &label, glyph, false))
-                .help(label).on_press(pills::open_pairing));
+        if *action == RailAction::Settings {
+            rail = rail.children(pairing_button(s, p).map(button));
         }
-        rail = rail.child(match action {
-            RailAction::Home => button(home_button(p, s.home_shown())),
-            RailAction::Search => button(search_button(p, s.search_label())),
-            RailAction::Automations => button(automations_button(p, auto)),
-            RailAction::Spacer => spacer(),
-            RailAction::Settings => button(nav_button(p, "rail-settings", t!("sidebar.settings"), &ic::SETTINGS_GEAR, settings))
-                .help(t!("sidebar.settings")).on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)),
-        });
+        rail = rail.child(if *action == RailAction::Spacer { spacer() } else { button(rail_action(s, p, action)) });
     }
     rail
+}
+
+pub(super) fn pairing_button(s: &App, p: &Pal) -> Option<El> {
+    let (label, glyph) = pills::rail_pairing(s)?;
+    Some(nav_button(p, "rail-pairing", &label, glyph, false).help(label).on_press(pills::open_pairing))
+}
+
+pub(super) fn rail_action(s: &App, p: &Pal, action: &RailAction) -> El {
+    match action {
+        RailAction::Home => home_button(p, s.home_shown()),
+        RailAction::Search => search_button(p, s.search_label()),
+        RailAction::Automations => automations_button(p, *s.route == Route::Automations && !s.settings_open()),
+        RailAction::Spacer => spacer(),
+        RailAction::Settings => nav_button(p, "rail-settings", t!("sidebar.settings"), &ic::SETTINGS_GEAR, s.settings_open())
+            .help(t!("sidebar.settings")).on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)),
+    }
 }
 
 fn automations_button(p: &Pal, open: bool) -> El {

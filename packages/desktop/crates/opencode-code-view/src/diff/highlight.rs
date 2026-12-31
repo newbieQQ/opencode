@@ -85,7 +85,7 @@ impl SeenChunks {
 
 #[cfg(target_arch = "wasm32")]
 pub(super) fn attach_pending_source(d: &mut DiffSyntaxData, f: usize, src: SharedLines, ea: &mut Vec<(usize, SharedLines)>, ed: &mut Vec<Arc<str>>) {
-    let (a, b) = attach_source(&mut d.attached, &mut d.deferred, f, src, None, MAX_FULL_TEXT_BYTES);
+    let (a, b) = attach_source(&mut d.attached, &mut d.deferred, f, src, None, MAX_FULL_TEXT_BYTES, &[]);
     ea.extend(a); ed.extend(b);
 }
 
@@ -170,6 +170,11 @@ impl DiffSyntaxData {
     }
 
     pub(crate) fn attached_src(&self, f: usize) -> Option<&SharedLines> { self.attached.get(f) }
+    pub(crate) fn fingerprint(&self, file: usize) -> Option<(u64, usize)> {
+        let i = self.source_fingerprints.binary_search_by_key(&file, |&(f, _, _)| f).ok()?;
+        let (_, hash, len) = self.source_fingerprints[i];
+        Some((hash, len))
+    }
     #[cfg(target_arch = "wasm32")] pub(crate) fn source_text(&self, f: usize) -> Option<&Arc<str>> { super::split_bridge::data_source_text(self, f) }
     #[cfg(not(target_arch = "wasm32"))] pub(crate) fn source_text(&self, f: usize) -> Option<&Arc<str>> { self.source_text_impl(f) }
     pub(super) fn source_text_impl(&self, f: usize) -> Option<&Arc<str>> { self.attached.get(f).map(|s| &s.text).or_else(|| self.deferred.get(f)) }
@@ -274,7 +279,14 @@ impl DiffSyntax {
         #[cfg(target_arch = "wasm32")] super::split_bridge::syntax_materialize(&syntax);
         syntax
     }
-    pub(crate) fn clear_files(&self) { let mut g = self.0.borrow_mut(); g.0 = empty_shared_files(); g.1.recent = [None, None]; }
+    pub(crate) fn clear_files(&self) {
+        let mut g = self.0.borrow_mut();
+        g.0 = empty_shared_files();
+        g.1.recent = [None, None];
+        // A background tab can drop its texts while still showing the same hunks.
+        // Keep their versions until the file list itself is replaced.
+        g.1.source_fingerprints = Vec::new();
+    }
     pub(crate) fn set_files(&self, files: SharedFileDiffs) { let mut g = self.0.borrow_mut(); g.0 = files; g.1.recent = [None, None]; }
     pub(crate) fn attached_bytes(&self) -> usize { self.0.borrow().1.attached_bytes() }
     #[cfg(target_arch = "wasm32")] pub(crate) fn has_pending(&self) -> bool { super::split_bridge::syntax_has_pending(self) }
@@ -357,7 +369,7 @@ impl DiffSyntax {
             let (hash, len) = source_fingerprint(&src.text);
             d.source_fingerprints[pos] = (file, hash, len);
         }
-        Some(attach_source(&mut d.attached, &mut d.deferred, file, src, active, max_bytes))
+        Some(attach_source(&mut d.attached, &mut d.deferred, file, src, active, max_bytes, &[]))
     }
 
     /// Trims non-active caches for single-file preview while always preserving `active`.
@@ -411,8 +423,6 @@ impl DiffSyntax {
         let d = &mut self.0.borrow_mut().1;
         let out = std::mem::take(&mut d.attached).into_values();
         let def = std::mem::take(&mut d.deferred).into_values();
-        d.source_fingerprints.clear();
-        d.source_fingerprints.shrink_to_fit();
         (out, def)
     }
 
@@ -431,13 +441,16 @@ impl DiffSyntax {
         }
         let cur_bytes = d.attached_bytes_impl();
         let budget = if reloadable && only.is_some() { ACTIVE_FULL_TEXT_BYTES } else { MAX_FULL_TEXT_BYTES };
+        // A Git reply can index the previously selected file. If it no longer fits
+        // the deferred cache, keep the verified active text and its local folds.
+        let live_git = reloadable && only.is_some_and(|f| d.attached.contains(f) && other.fingerprint(f).is_some());
         let check = |f: usize, want: &Arc<str>, want_bytes: usize, deferred: bool| -> bool {
             if only == Some(f) {
                 return d.attached_src(f).is_some_and(|c| c.text == *want);
             }
             match d.source_text_impl(f) {
                 Some(cur) => *cur == *want,
-                None => deferred || cur_bytes.saturating_add(want_bytes) > budget,
+                None => deferred || live_git || cur_bytes.saturating_add(want_bytes) > budget,
             }
         };
         other.attached.iter().all(|(f, s)| check(*f, &s.text, s.bytes(), false))
@@ -746,12 +759,39 @@ fn binary_search_side(lines: &[Line], side: Side, n: u32) -> Option<&str> {
     found
 }
 
-fn file_side_line<'a>(file: &'a FileDiff, full: Option<&'a SharedLines>, side: Side, n: u32) -> Option<&'a str> {
-    if let Some(s) = file.side_text_line(side, n) { return Some(s); }
+pub(crate) fn file_side_line<'a>(file: &'a FileDiff, full: Option<&'a SharedLines>, side: Side, n: u32) -> Option<&'a str> {
+    match line_source(file, side, n)? {
+        LineSource::Text(text) => Some(text),
+        LineSource::Context(line) => full?.line(line),
+    }
+}
+
+#[derive(Hash)]
+enum LineSource<'a> {
+    Text(&'a str),
+    Context(u32),
+}
+
+fn line_source<'a>(file: &'a FileDiff, side: Side, n: u32) -> Option<LineSource<'a>> {
+    if let Some(s) = file.side_text_line(side, n) { return Some(LineSource::Text(s)); }
     let (n64, h) = (u64::from(n), file.hunks.partition_point(|hk| hk.end_u64(side) <= u64::from(n)));
     let in_hk = |hk: &'a rune_kit::diff::Hunk| binary_search_side(&hk.lines, side, n);
-    if let Some(s) = file.hunks.get(h).filter(|hk| hk.first_u64(side) <= n64).and_then(in_hk) { return Some(s); }
-    if let Some(s) = file.hunks.iter().filter(|hk| hk.first_u64(side) <= n64 && n64 < hk.end_u64(side)).find_map(in_hk) { return Some(s); }
+    if let Some(s) = file.hunks.get(h).filter(|hk| hk.first_u64(side) <= n64).and_then(in_hk) { return Some(LineSource::Text(s)); }
+    if let Some(s) = file.hunks.iter().filter(|hk| hk.first_u64(side) <= n64 && n64 < hk.end_u64(side)).find_map(in_hk) { return Some(LineSource::Text(s)); }
     let (go, gn) = h.checked_sub(1).and_then(|i| file.hunks.get(i)).map_or((1, 1), |p| (p.end_u64(Side::Old) as u32, p.end_u64(Side::New) as u32));
-    full?.line(gn.saturating_add(n.checked_sub(if side == Side::Old { go } else { gn })?))
+    Some(LineSource::Context(gn.saturating_add(n.checked_sub(if side == Side::Old { go } else { gn })?)))
+}
+
+/// The base can change without a working file change. Bind each old-side line to
+/// its original patch text or its position in the fingerprinted new file.
+pub(crate) fn preview_fingerprint(diff: &FileDiff, source: (u64, usize), range: crate::LineRange) -> Option<u64> {
+    let mut hash = DefaultHasher::new();
+    source.hash(&mut hash);
+    if range.anchor_side() == Side::Old {
+        diff.old_path.hash(&mut hash);
+        for at in range.preview_lines() {
+            line_source(diff, at.side, at.line)?.hash(&mut hash);
+        }
+    }
+    Some(hash.finish())
 }

@@ -543,11 +543,7 @@ impl App {
         let prepare_diff_now = match (&*self.source, mode) {
             (Source::Fixture, _) => true,
             (_, OpenMode::RapidRepeat) => false,
-            (_, OpenMode::Immediate) => {
-                self.side_tab_visible(crate::review::REVIEW_KEY)
-                    || (self.side_open() && self.is_review_active())
-                    || (self.narrow() && self.narrow_view().starts_with("review"))
-            }
+            (_, OpenMode::Immediate) => self.builtin_review_visible(),
         };
         if prepare_diff_now {
             crate::plugin_host::native::diff::prepare_route(self, id);

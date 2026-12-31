@@ -29,6 +29,7 @@ use rune::{El, KeyEvent, Tx};
 use session_view::disclosure::Disclosures;
 use session_view::palette::Pal;
 
+use super::reveal_timeline;
 use crate::keymap::Bind;
 use crate::pickers::PickerHost;
 use crate::{App, Route};
@@ -37,22 +38,7 @@ use split::FIND_SPLIT;
 pub(crate) static FIND: Slot<Find> = Slot::new();
 
 fn timeline_visible(s: &App) -> bool {
-    !s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION
-}
-
-fn reveal_timeline(s: &mut App, session: &str, tx: &mut Tx) {
-    if !s.narrow() {
-        return;
-    }
-    if s.layout.narrow.tabs.is_open() {
-        s.tabs_drawer(crate::narrow::TabsEvent::Changed { open: false }, tx);
-    }
-    if s.layout.narrow.more.is_open() {
-        s.more_drawer(crate::narrow::MoreEvent::Close, tx);
-    }
-    if s.narrow_view() != crate::narrow::CONVERSATION {
-        s.select_narrow_view(session, crate::narrow::CONVERSATION, tx);
-    }
+    s.conversation_selected()
 }
 
 fn close_picker(s: &mut App) {

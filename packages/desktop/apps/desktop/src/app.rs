@@ -213,8 +213,6 @@ pub(crate) fn auto_focus_composer(tx: &Tx) -> bool {
 
 fn clamp_zoom(z: f32) -> f32 { z.clamp(shortcuts::ZOOM_MIN, shortcuts::ZOOM_MAX) }
 
-fn inbox_active(i: &Inbox) -> bool { stop::resuming(i) }
-
 /// As in Desktop: the server's image for a project or its letter, never a file found in its
 /// folder (a repo may hold another app's icon, `~/code` every app's).
 fn desktop_icons() -> project_icon::Icons {
@@ -647,7 +645,7 @@ impl App {
     /// Parked `Delivery::Queue` items sit in the queue tray without keeping the session or
     /// timeline busy (`packages/app/src/session/composer/adapter.ts:38`,
     /// `packages/app/src/session/timeline/controller.tsx:217`).
-    pub(crate) fn inbox_busy(&self, id: &str) -> bool { self.inboxes.get(id).is_some_and(inbox_active) }
+    pub(crate) fn inbox_busy(&self, id: &str) -> bool { self.inboxes.get(id).is_some_and(stop::resuming) }
 
     fn active_unsynced(&self) -> bool { !self.live() || !self.stops.active_sync.synced() }
 
@@ -726,7 +724,7 @@ impl App {
         if self.session_busy(id) { return true; }
         if self.stops.pending(id) { return false; }
         if self.running.iter().any(|x| x != id && self.descends(x, id))
-            || self.inboxes.iter().any(|(x, inbox)| x != id && inbox_active(inbox) && self.descends(x, id))
+            || self.inboxes.iter().any(|(x, inbox)| x != id && stop::resuming(inbox) && self.descends(x, id))
         {
             return true;
         }

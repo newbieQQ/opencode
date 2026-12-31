@@ -28,6 +28,25 @@ pub struct Draft {
     /// The narrow field's height once its grip has been dragged (`resize: vertical`).
     pub height: Option<f32>,
     pub grip: Grip,
+    /// Last focus revision in the shared Changes scrollport, retained across layout changes.
+    pub(super) focus_order: u64,
+    pub(super) excerpt: Option<Box<ReviewExcerpt>>,
+}
+
+/// The two selected lines can outlive the indexed file. Keep one complete excerpt
+/// per open draft, never a reference to the whole source or a truncated line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewExcerpt {
+    pub(super) range: Range,
+    pub(super) source: u64,
+    pub(super) text: Box<str>,
+}
+
+impl ReviewExcerpt {
+    pub fn capture(range: Range, source: u64, text: String) -> Option<Box<Self>> {
+        if text.len() > 64 * 1024 || !text.contains('\n') { return None; }
+        Some(Box::new(Self { range, source, text: text.into_boxed_str() }))
+    }
 }
 
 /// The narrow field's resize grip: Chromium's textarea resizer, which follows the pointer from
@@ -51,7 +70,7 @@ impl Draft {
     fn new(original: &str) -> Draft {
         let mut text = TextEdit::new(original);
         text.focused = true;
-        Draft { text, original: original.to_owned(), field: Field::default(), height: None, grip: Grip::Idle }
+        Draft { text, original: original.to_owned(), field: Field::default(), height: None, grip: Grip::Idle, focus_order: 0, excerpt: None }
     }
 
     /// Words typed that closing the box would throw away: changed from what it opened with,
@@ -96,6 +115,8 @@ pub enum Event {
     SelectionEnded(Option<Range>),
     /// The gutter's `+` (`draft.opened`).
     DraftOpened(Range),
+    /// Undo may arrive after another editor has taken this spot.
+    DraftRestored { range: Range, text: String },
     DraftCancelled,
     DraftSubmitted { send: bool },
     CommentHovered(Range),
@@ -114,7 +135,7 @@ pub enum Event {
 pub enum Effect {
     /// The view shows these lines selected (`sync-selected`).
     Sync(Option<Range>),
-    SubmitDraft { comment: String, selection: Range, send: bool },
+    SubmitDraft { comment: String, selection: Range, send: bool, excerpt: Option<Box<ReviewExcerpt>> },
     SubmitEdit { id: String, comment: String, selection: Range, send: bool },
     Delete { id: String },
     /// Beyond Desktop: a box closed with `comment` typed in it (the edit of `edit`, or a new
@@ -212,10 +233,21 @@ pub fn step(mode: &mut Mode, event: Event) -> Step {
         Event::LineSelected(Some(r)) if mode.selected().is_some_and(|s| s.same(r)) => stay(),
         Event::LineSelected(Some(r)) | Event::SelectionEnded(Some(r)) if matches!(mode, Mode::Editing { .. }) => restore(mode, Some(r)),
         Event::LineSelected(Some(r)) => match std::mem::take(mode) {
-            Mode::Drafting { draft, .. } => enter(mode, Mode::Drafting { range: r, draft }),
+            Mode::Drafting { mut draft, .. } => {
+                draft.excerpt = None;
+                enter(mode, Mode::Drafting { range: r, draft })
+            }
             _ => enter(mode, Mode::Selecting { range: r }),
         },
         Event::SelectionEnded(Some(r)) | Event::DraftOpened(r) => open_draft(mode, r),
+        Event::DraftRestored { range, text } => {
+            if mode.holds_text() { return stay(); }
+            let mut draft = Draft::new("");
+            let end = text.len();
+            draft.text.replace_text(text);
+            draft.text.set_caret(end);
+            enter(mode, Mode::Drafting { range, draft })
+        }
         Event::DraftCancelled => {
             let Mode::Drafting { range, draft } = &*mode else { return stay() };
             let discarded = draft.discards().map(|comment| Effect::Discarded { comment, selection: *range, edit: None });
@@ -224,14 +256,15 @@ pub fn step(mode: &mut Mode, event: Event) -> Step {
             s
         }
         Event::DraftSubmitted { send } => {
-            let Mode::Drafting { range, draft } = &*mode else { return stay() };
+            let Mode::Drafting { range, draft } = mode else { return stay() };
             let comment = draft.text.text.trim().to_owned();
             if comment.is_empty() {
                 return stay();
             }
             let selection = *range;
+            let excerpt = draft.excerpt.take().filter(|e| e.range == selection);
             let mut s = enter(mode, Mode::Idle);
-            s.effects.push(Effect::SubmitDraft { comment, selection, send });
+            s.effects.push(Effect::SubmitDraft { comment, selection, send, excerpt });
             s
         }
         Event::CommentHovered(r) => match mode {
@@ -297,7 +330,8 @@ fn open_draft(mode: &mut Mode, r: Range) -> Step {
     match mode {
         Mode::Editing { .. } => stay(),
         Mode::Drafting { range, .. } if range.same(r) => stay(),
-        Mode::Drafting { range, .. } => {
+        Mode::Drafting { range, draft } => {
+            draft.excerpt = None;
             *range = r;
             Step { effects: Effects::one(Effect::Sync(Some(r))), changed: true }
         }

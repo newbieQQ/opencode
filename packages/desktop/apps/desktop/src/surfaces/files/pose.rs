@@ -18,7 +18,7 @@ pub(super) fn html_owns_pose(app: &App, sid: &str, path: &str) -> bool {
         return false;
     };
     if let Some(plugin) = crate::plugin_host::cx::rendering() {
-        if plugin.as_ref() != "file" || app.narrow() {
+        if plugin.as_ref() != "file" || app.panels_folded() {
             return false;
         }
         let pane_name = match owner_slot {
@@ -205,7 +205,7 @@ fn designated_html_pose_slot(
     if reg.view_session != sid {
         return None;
     }
-    if app.narrow() {
+    if app.panels_folded() {
         let selected = narrow_files_selected(app, sid)?;
         return (selected == path).then_some((7, doc_rev, page));
     }
@@ -239,15 +239,11 @@ fn designated_html_pose_slot(
 
 /// The narrow Files view's selected concrete file in `sid` (its file route, never Browse), as
 /// `features/files/src/narrow.rs` picks it: the active `file:` tab, else the first one.
-fn narrow_files_selected(app: &App, sid: &str) -> Option<String> {
-    if !app.narrow() || !app.narrow_view().starts_with("file") {
+pub(crate) fn narrow_files_selected(app: &App, sid: &str) -> Option<String> {
+    if !app.panels_folded() || app.active_session_id() != Some(sid) || !app.narrow_view().starts_with("file:") {
         return None;
     }
     let side = app.kernel.slots.untracked(&crate::panels::SIDE);
-    let reg = crate::panels::peek_resolved_side_region(side)?;
-    if reg.view_session != sid {
-        return None;
-    }
     let files = app.kernel.slots.untracked(&FILES);
     if files
         .sessions
@@ -256,7 +252,7 @@ fn narrow_files_selected(app: &App, sid: &str) -> Option<String> {
     {
         return None;
     }
-    let tabs = &side.sessions.get(&reg.session_id)?.tab_state.tabs;
+    let tabs = &side.sessions.get(app.panel_root(sid))?.tab_state.tabs;
     let is_concrete = |k: &str| k.strip_prefix("file:").and_then(data::file_tab_path);
     tabs.active
         .as_deref()
@@ -306,7 +302,7 @@ pub(crate) fn narrow_owns_pose(app: &App) -> bool {
 }
 
 pub(crate) fn narrow_owns_pose_impl(app: &App) -> bool {
-    if !app.narrow() || app.settings_open() || !app.narrow_view().starts_with("file") {
+    if !app.panels_folded() || app.settings_open() || !app.narrow_view().starts_with("file") {
         return false;
     }
     if !rune::Tracked::untracked(&app.plugins).is_builtin_plugin("file") {

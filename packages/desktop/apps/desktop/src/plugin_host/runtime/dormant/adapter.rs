@@ -269,7 +269,8 @@ fn capture_zero_vm_stamp(app: &App, tx: &Tx, has_dormant_due: bool) -> ZeroVmSta
         | (u8::from(crate::menubar::is_active()) << 3)
         | (u8::from(crate::updater::shared_enabled()) << 4)
         | (u8::from(crate::launch::trace::held().is_some()) << 5)
-        | (u8::from(has_dormant_due && tx.input_waiting()) << 6);
+        | (u8::from(has_dormant_due && tx.input_waiting()) << 6)
+        | (u8::from(app.panels_folded()) << 7);
     ZeroVmStamp {
         plugins: cell_tv(&app.plugins), route: cell_tv(&app.route), tabs: cell_tv(&app.tabs),
         settings: cell_tv(&app.settings), sessions: cell_tv(&app.sessions),
@@ -302,7 +303,8 @@ fn capture_quiescent_clean_key(app: &App, tx: &Tx, has_dormant_due: bool) -> Qui
         | (u16::from(crate::launch::trace::held().is_some()) << 5)
         | (u16::from(has_dormant_due && tx.input_waiting()) << 6)
         | (u16::from(App::settings_open(app)) << 7)
-        | (u16::from(App::narrow(app)) << 8);
+        | (u16::from(App::narrow(app)) << 8)
+        | (u16::from(app.panels_folded()) << 9);
     QuiescentCleanKey {
         wake_seq: plugins.wake_seq.load(Ordering::Acquire),
         media_wake_seq: plugins.media_wake_seq.load(Ordering::Acquire),
@@ -412,7 +414,7 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::FlagPluginsEager => crate::flag("--plugins-eager"),
         Q::StorageReady => crate::storage::is_ready(),
         Q::SettingsOpen => App::settings_open(app),
-        Q::Narrow => App::narrow(app),
+        Q::PanelsFolded => app.panels_folded(),
         Q::MoreDrawerOpen => app.layout.narrow.more.is_open(),
         Q::AnyOtherLiveWindow => App::any_other_live_window(app),
         Q::HasReadyAsked => boot::has_ready_asked(app),

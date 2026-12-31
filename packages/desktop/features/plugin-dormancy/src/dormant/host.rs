@@ -284,7 +284,7 @@ pub enum HostQuery<'a> {
     FlagPluginsEager,
     StorageReady,
     SettingsOpen,
-    Narrow,
+    PanelsFolded,
     MoreDrawerOpen,
     AnyOtherLiveWindow,
     HasReadyAsked,

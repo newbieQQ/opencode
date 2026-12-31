@@ -1,9 +1,7 @@
 //! The narrow window's machines, each one `enum` and a `step` that returns its effects:
 //!
-//! - [`Mode`]: wide or narrow, from the shell's viewport against Desktop's 768 px width
-//!   breakpoint (`(max-width: 767px)`, `shell.tsx:44`, `session/model.ts:28`) plus touch
-//!   phone-landscape retention below 500 CSS px height. Desktop has no machine of its own here,
-//!   only the media query; leaving narrow closes both drawers, as unmounting them does.
+//! - [`Mode`]: panels fold into session tabs below 960 px. Below 768 px or on a short touch
+//!   viewport the titlebar also switches to the narrow tabs drawer.
 //! - [`View`]: which view the routed session shows while narrow: the conversation or a panel's
 //!   (`host-layout-machine.ts` `MobileViewState`, `transitionMobileView`).
 //! - [`TabsDrawer`]: the titlebar's tabs drawer (`mobile-tabs-machine.ts`).
@@ -44,7 +42,7 @@ pub fn layout_width(width: f32) -> f32 {
 /// Touch phone-landscape height breakpoint: touch viewports shorter than 500 CSS px (such as a
 /// rotated phone at `932×430`) stay in [`Mode::Narrow`] instead of breaking into cramped desktop
 /// chrome, leaving short desktop windows (`touch == false`) and tablets (`height >= 500`, e.g.
-/// iPad landscape `>= 768 × >= 700`) strictly in [`Mode::Wide`].
+/// iPad landscape `>= 768 × >= 700`) on desktop chrome.
 pub const LANDSCAPE_HEIGHT_BREAKPOINT: f32 = 500.0;
 
 /// How long a view picked for a session that isn't routed waits for its visit
@@ -65,6 +63,7 @@ pub const SLIDE_OUT: f64 = opencode_ui::sheet::SLIDE_OUT as f64;
 pub enum Mode {
     #[default]
     Wide,
+    Tabbed,
     Narrow,
 }
 
@@ -77,8 +76,8 @@ pub enum ModeEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModeEffect {
-    /// The window became narrow or wide: the drawers hear it (`viewport.changed`).
-    Crossed { narrow: bool },
+    /// The titlebar drawer and the panel switcher have different breakpoints.
+    Crossed { from: Mode, to: Mode },
 }
 
 /// Classifies a viewport (`width` × `height` view points, with `touch` indicating touch controls)
@@ -92,12 +91,18 @@ impl Mode {
         let ModeEvent::Measured { width, height, touch } = event;
         // No fractional width is both narrow and wide (`host-apis.tsx:135`).
         // Short touch viewports (`height > 0 && height < 500`) stay narrow when a phone rotates
-        // to landscape (`932×430`), leaving short desktop windows and tablets strictly wide.
-        let next = if is_narrow_viewport(width, height, touch) { Mode::Narrow } else { Mode::Wide };
+        // to landscape (`932×430`), even when their width would otherwise select desktop chrome.
+        let next = if is_narrow_viewport(width, height, touch) {
+            Mode::Narrow
+        } else if width < TABBED_BREAKPOINT {
+            Mode::Tabbed
+        } else {
+            Mode::Wide
+        };
         if next == self {
             return (self, None);
         }
-        (next, Some(ModeEffect::Crossed { narrow: next == Mode::Narrow }))
+        (next, Some(ModeEffect::Crossed { from: self, to: next }))
     }
 }
 
@@ -112,11 +117,15 @@ pub enum View {
     #[default]
     Conversation,
     Active { server: String, session: String, view: String },
+    /// Keep the selected panel visible while a message shortcut measures the conversation.
+    Measuring { server: String, session: String, view: String, steps: Vec<i32> },
     Pending { server: String, session: String, view: String, due_at: f64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
+    MeasureConversation(i32),
+    Measured,
     /// `view` picked for `(server, session)` ("session" is the conversation), with `(routed_server, routed)` routed now.
     Select { server: String, session: String, view: String, routed_server: String, routed: Option<String>, now: f64 },
     RouteChanged { server: String, routed: Option<String> },
@@ -140,6 +149,18 @@ impl View {
 
     pub fn step_with(self, event: ViewEvent, same_server: &dyn Fn(&str, &str) -> bool) -> (View, Option<ViewEffect>) {
         match event {
+            ViewEvent::MeasureConversation(offset) => match self {
+                View::Active { server, session, view } => (View::Measuring { server, session, view, steps: vec![offset] }, None),
+                View::Measuring { server, session, view, mut steps } => {
+                    steps.push(offset);
+                    (View::Measuring { server, session, view, steps }, None)
+                }
+                other => (other, None),
+            },
+            ViewEvent::Measured => match self {
+                View::Measuring { server, session, view, .. } => (View::Active { server, session, view }, None),
+                other => (other, None),
+            },
             ViewEvent::Select { view, .. } if view == CONVERSATION => (View::Conversation, None),
             ViewEvent::Select { server, session, view, routed_server, routed, .. }
                 if same_server(&server, &routed_server) && routed.as_deref() == Some(session.as_str()) =>
@@ -155,7 +176,7 @@ impl View {
                 other => (other, None),
             },
             ViewEvent::RouteChanged { server: next_server, routed } => match self {
-                View::Active { ref server, ref session, .. }
+                View::Active { ref server, ref session, .. } | View::Measuring { ref server, ref session, .. }
                     if same_server(server, &next_server) && routed.as_deref() == Some(session.as_str()) =>
                 {
                     (self, None)
@@ -176,7 +197,8 @@ impl View {
     /// that only know the routed session ID.
     pub fn shown(&self, routed: Option<&str>) -> &str {
         match self {
-            View::Active { session, view, .. } if Some(session.as_str()) == routed => view,
+            View::Active { session, view, .. } | View::Measuring { session, view, .. }
+                if Some(session.as_str()) == routed => view,
             _ => CONVERSATION,
         }
     }
@@ -184,7 +206,7 @@ impl View {
     /// The view the routed `(server, routed)` session shows (`selectMobileView`).
     pub fn shown_on(&self, server: &str, routed: Option<&str>, same_server: &dyn Fn(&str, &str) -> bool) -> &str {
         match self {
-            View::Active { server: active_server, session, view }
+            View::Active { server: active_server, session, view } | View::Measuring { server: active_server, session, view, .. }
                 if same_server(active_server, server) && Some(session.as_str()) == routed =>
             {
                 view

@@ -257,7 +257,7 @@ impl App {
             // Clear detached/returning scroll state before `merge_joined` so it cannot settle or
             // land against an evicted row.
             let was_far = rune::Tracked::untracked(&self.timeline_fx.ends).is_far_untracked(&id);
-            self.timeline_fx.ends.forget(&id);
+            self.forget_timeline_place(&id);
             if was_far {
                 let _ = session_view::TimelineHost::invalidate_jump_controls(self, &id);
             }

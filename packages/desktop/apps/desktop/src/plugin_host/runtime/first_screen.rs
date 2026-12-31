@@ -133,7 +133,7 @@ pub(super) fn dormant_route_slots(host: &dyn PluginLifecycleHost) -> Vec<String>
 }
 
 /// Stored `(plugin, instance)` tabs in `session`'s currently visible desktop side/split or bottom
-/// panes (`Vec::new()` on narrow windows, where desktop panes are unmounted).
+/// panes (empty when the session switcher replaces desktop panes).
 ///
 /// Every tab in an open desktop pane is included (not only the selected tab) because
 /// `ui::panels::list` queries only running plugins, `select_side_tab` does not synchronously wake
@@ -420,7 +420,7 @@ pub(super) fn plan(host: &dyn PluginLifecycleHost, builtins: &[Found], layout: O
     let file_instances: Vec<&str> =
         shown_tabs.iter().filter_map(|&(plugin, inst)| (plugin == "file").then_some(inst)).collect();
     let has_file_path = file_instances.iter().any(|inst| inst.starts_with("//") && inst.len() > 2);
-    let empty_side = !panes.narrow && panes.side_open && !panes.has_side_tab;
+    let empty_side = !panes.folded && panes.side_open && !panes.has_side_tab;
     if !with_tabs.is_empty() || empty_side {
         let launcher = |id: &str| {
             has(id, &["Panel", "MenuItem", "Slot"])

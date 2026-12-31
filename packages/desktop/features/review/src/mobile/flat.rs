@@ -19,7 +19,7 @@ use self::plan::{
     FlatEntry, NarrowMode, diff_viewer_key, encode_file_key,
     extract_narrow_selection, finish_virtual_list, on_expand_unwrapped, prepare_unwrapped_list,
     read_narrow_diff, read_narrow_diff_mut, unwrapped_diff_container, unwrapped_item_frame,
-    unwrapped_more_button_face, unwrapped_open_button_face, unwrapped_row_limit,
+    unwrapped_more_button_face, unwrapped_open_button_face,
     unwrapped_rows_base, unwrapped_window_footer, virtual_list_base, with_row_key,
     wrap_unwrapped_content,
 };
@@ -415,28 +415,39 @@ fn unwrapped_diff<H: ReviewHost + 'static>(
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
     let live_base = s.live_server().map(|srv| srv.base.as_str());
-    let doc = s.review().session_for(id, live_base).and_then(|sr| sr.narrow.diff(path));
-    let body = doc.map(|d| {
-        let total = row_count(d);
-        let shown = unwrapped_row_limit(id, path).min(total);
+    let file = s.review().session_for(id, live_base).and_then(|sr| sr.narrow.file(path));
+    let body = file.map(|file| {
+        let total = row_count(&file.doc);
+        let window = file.rows(total);
         let encoded = encode_file_key(path);
         let renderer =
             make_row_renderer::<H>(p, Rc::clone(look), id, path, &encoded, notes.clone());
-        let rows = unwrapped_rows_base().children((0..shown).map(|i| renderer.row(s, i)));
+        let rows = unwrapped_rows_base().children(window.clone().map(|i| renderer.row(s, i)));
         let rows = match notes {
             Some(n) => observe_narrow_selection(rows, format!("narrow-review-scroll-{id}"), n),
             None => rows,
         };
-        let content = wrap_unwrapped_content(path, d.wrap(), rows);
-        let remaining = total.saturating_sub(shown);
+        let content = wrap_unwrapped_content(path, file.doc.wrap(), rows);
+        let content = if window.start == 0 {
+            content
+        } else {
+            let step = window.start.min(MAX_WHOLE_ROWS);
+            let expanded = (window.start - step)..window.end;
+            let (sid, file) = (id.to_owned(), path.to_owned());
+            let above = unwrapped_more_button_face(p, step, touch, true).on_press(move |s: &mut H, tx: &mut Tx| {
+                on_expand_unwrapped(s, &sid, &file, expanded.clone(), tx)
+            });
+            col().w_full().child(above).child(content)
+        };
+        let remaining = total - window.end;
         if remaining == 0 {
             return content;
         }
         let step = remaining.min(MAX_WHOLE_ROWS);
         let (sid_more, path_more, path_open) = (id.to_owned(), path.to_owned(), path.to_owned());
         let more_btn =
-            unwrapped_more_button_face(p, step, touch).on_press(move |s: &mut H, tx: &mut Tx| {
-                on_expand_unwrapped(s, &sid_more, &path_more, total, tx)
+            unwrapped_more_button_face(p, step, touch, false).on_press(move |s: &mut H, tx: &mut Tx| {
+                on_expand_unwrapped(s, &sid_more, &path_more, window.start..(window.end + step), tx)
             });
         let open_btn = unwrapped_open_button_face(p, touch)
             .on_press(move |s: &mut H, tx: &mut Tx| super::open_file(s, &path_open, tx));

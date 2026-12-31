@@ -325,7 +325,8 @@ impl ReviewPane {
     ) -> Option<ReviewCacheKey> {
         let server_matches = |sb: &str| ctx.active_server.is_none_or(|act| act == sb);
         let tier = |k: &ReviewCacheKey, entry: &CachedReview| -> u8 {
-            if !entry.files.is_empty() && active_files_ptr == Some(Rc::as_ptr(&entry.files).addr()) {
+            let files = entry.snapshot.files();
+            if !files.is_empty() && active_files_ptr == Some(Rc::as_ptr(files).addr()) {
                 return 3;
             }
             match (active_mode, k) {
@@ -736,10 +737,12 @@ pub(crate) fn cache_entry_bytes(key: &ReviewCacheKey, entry: &CachedReview, seen
             server_base.capacity().saturating_add(session_id.capacity())
         }
     };
-    let files = if !entry.files.is_empty() && seen.insert(Rc::as_ptr(&entry.files).addr()) {
+    // The hunk list can be shared with a live document. Its version table is a separate copy.
+    let files = entry.snapshot.files();
+    let bytes = if !files.is_empty() && seen.insert(Rc::as_ptr(files).addr()) {
         entry.bytes
     } else {
-        0
+        entry.snapshot.fingerprint_bytes()
     };
     let folders = entry
         .folders
@@ -748,7 +751,7 @@ pub(crate) fn cache_entry_bytes(key: &ReviewCacheKey, entry: &CachedReview, seen
             b.saturating_add(s.capacity())
         });
     key_bytes
-        .saturating_add(files)
+        .saturating_add(bytes)
         .saturating_add(meta_slice_bytes(&entry.meta, seen))
         .saturating_add(string_slice_bytes(&entry.listed, seen))
         .saturating_add(folders)

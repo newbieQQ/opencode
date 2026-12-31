@@ -59,8 +59,8 @@ impl ModalOrigin {
         if !self.origin.matches_server(s) || !same_route || nav_index != self.nav_index || settings_open != self.settings_open { return false; }
         if let Some(sid) = self.origin.session.as_deref() && !self.origin.matches_target_session(s, sid) { return false; }
         let check_narrow = || match &self.narrow_view {
-            Some(v) => s.narrow() && s.narrow_view() == v,
-            None => !s.narrow(),
+            Some(v) => s.panels_folded() && s.narrow_view() == v,
+            None => !s.panels_folded(),
         };
         let same_narrow = if tracked { check_narrow() } else { let _paused = rune::tracked::Paused::new(); check_narrow() };
         if !same_narrow { return false; }
@@ -76,8 +76,7 @@ impl ModalOrigin {
 }
 
 pub(crate) fn composer_dock_visible(s: &App, tracked: bool) -> bool {
-    let check = || s.composer_mounted() && (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION);
-    if tracked { check() } else { let _paused = rune::tracked::Paused::new(); check() }
+    if tracked { s.composer_mounted() } else { let _paused = rune::tracked::Paused::new(); s.composer_mounted() }
 }
 
 pub(crate) fn begin_modal_origin(s: &mut App, requires_composer: bool, tx: &mut Option<&mut Tx>) -> Option<ModalOrigin> {
@@ -97,7 +96,7 @@ pub(crate) fn begin_modal_origin(s: &mut App, requires_composer: bool, tx: &mut 
     let origin = { let _paused = rune::tracked::Paused::new(); ActionOrigin::capture(s) };
     let (route, nav_index) = (Tracked::untracked(&s.route).clone(), Tracked::untracked(&s.nav).index());
     let settings_open = s.kernel.slots.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some_and(|st| st.is_open());
-    let narrow_view = { let _paused = rune::tracked::Paused::new(); s.narrow().then(|| s.narrow_view().to_owned()) };
+    let narrow_view = { let _paused = rune::tracked::Paused::new(); s.panels_folded().then(|| s.narrow_view().to_owned()) };
     Some(ModalOrigin { origin, route, nav_index, settings_open, requires_composer, narrow_view, restore_composer, restore_focus })
 }
 

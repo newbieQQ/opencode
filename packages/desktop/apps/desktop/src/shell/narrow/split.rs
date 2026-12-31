@@ -274,8 +274,7 @@ fn drive_requested(st: &mut NarrowSplit, tx: &mut Tx) -> bool {
     false
 }
 
-/// Registers the stale-build waker at window setup and pre-starts loading when `seed_narrow`
-/// already classified the initial viewport as narrow. Leaves `NARROW_SPLIT` unallocated when wide.
+/// Preload the switcher when `seed_narrow` already measured a folded panel layout.
 pub(super) fn setup_waker(s: &mut App, waker: Waker) {
     rune::split::set_stale_build_waker(waker);
     let has_slot = slot_mut(s).is_some_and(|st| {
@@ -283,7 +282,7 @@ pub(super) fn setup_waker(s: &mut App, waker: Waker) {
         true
     });
     if has_slot { ensure_waker(s); }
-    if super::is_narrow_untracked(s) { let _changed = request_load(s, None, false); }
+    if super::panels_folded_untracked(s) { let _changed = request_load(s, None, false); }
 }
 
 /// Drops pending narrow demand, disarms `WakeGate`, clears the `SplitSlot` waker, and schedules a
@@ -319,7 +318,7 @@ fn replay_pending(s: &mut App, module: NarrowModule, pending: Pending, tx: &mut 
         Some(_) | None => {}
     }
     match pending.drawer {
-        Some(PendingDrawer::Tabs { origin }) if origin.matches_foreground(s) => {
+        Some(PendingDrawer::Tabs { origin }) if s.narrow() && origin.matches_foreground(s) => {
             (module.tabs_drawer)(s, TabsEvent::Changed { open: true }, tx);
         }
         Some(PendingDrawer::More { origin }) if origin.matches_foreground(s) => {
@@ -418,7 +417,7 @@ fn request_load(s: &mut App, mut tx: Option<&mut Tx>, explicit: bool) -> bool {
 fn poll_slot(s: &mut App, tx: &mut Tx) -> bool {
     drain_cancel_wake(s, tx);
     if slot_ref(s).is_some_and(|st| st.flags.closed) { return false; }
-    if !super::is_narrow_untracked(s) { on_wide(s, tx); return false; }
+    if !super::panels_folded_untracked(s) { on_wide(s, tx); return false; }
     let now = tx.clock();
     let Some((needs_step, needs_waker, retry_due)) = slot_ref(s).map(|st| {
         st.flags.queued_view_poll.set(false);
@@ -512,7 +511,7 @@ fn poll_slot(s: &mut App, tx: &mut Tx) -> bool {
             if let Some(module) = step.module {
                 if became_ready {
                     tx.cancel_wake(NARROW_WAKE_KEY);
-                    // Reconcile buffered breakpoint crossings (`on_narrow_entered`), narrow review wrap,
+                    // Reconcile buffered breakpoint crossings, narrow review wrap,
                     // and the current active route/server before replaying pending actions so initial
                     // route sync does not close a freshly queued drawer or reset a pending view.
                     let _polled = (module.poll)(s, *s.clock, tx);
@@ -525,7 +524,7 @@ fn poll_slot(s: &mut App, tx: &mut Tx) -> bool {
     }
 }
 
-/// Starts or advances the `narrow` split chunk load while the viewport is narrow.
+/// Starts or advances the `narrow` split chunk load while panels are folded.
 pub(super) fn drive(s: &mut App, tx: &mut Tx) -> bool {
     drain_cancel_wake(s, tx);
     if slot_ref(s).is_some_and(|st| st.flags.closed) { return false; }
@@ -542,7 +541,7 @@ pub(super) fn drive(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 /// Drops pending narrow load demand and cancels `NARROW_WAKE_KEY` when the viewport widens above
-/// `BREAKPOINT` while `narrow` is still unloaded. Leaves `NARROW_SPLIT` unallocated when absent.
+/// `TABBED_BREAKPOINT` while `narrow` is still unloaded. Leaves `NARROW_SPLIT` unallocated when absent.
 pub(super) fn on_wide(s: &mut App, tx: &mut Tx) {
     drain_cancel_wake(s, tx);
     if slot_ref(s).is_none_or(|st| st.phase == LoadPhase::Initialized) { return; }
@@ -580,14 +579,14 @@ pub(super) fn follow_route(s: &mut App, tx: &mut Tx) -> bool {
         st.pending.drawer = None;
         if drop_view { st.pending.view = None; }
     }
-    if super::is_narrow_untracked(s) { return drive(s, tx); }
+    if super::panels_folded_untracked(s) { return drive(s, tx); }
     on_wide(s, tx);
     false
 }
 
 /// Cancels a queued drawer open on `Escape` while unloaded.
 pub(super) fn key(s: &mut App, ev: &KeyEvent) -> bool {
-    if ev.key != Key::Escape || !super::narrow(s) { return false; }
+    if ev.key != Key::Escape || !super::panels_folded_untracked(s) { return false; }
     slot_mut(s).is_some_and(|st| st.pending.drawer.take().is_some())
 }
 
@@ -600,7 +599,7 @@ pub(super) fn enqueue_select_view(s: &mut App, session: &str, view: &str, tx: &m
         if let Some(st) = slot_mut(s) { st.pending.view = None; }
         return;
     }
-    if !super::is_narrow_untracked(s) { return; }
+    if !super::panels_folded_untracked(s) { return; }
     if can_enqueue(s) {
         let origin = StampedOrigin::capture_for_session(s, Some(session));
         slot_init(s).pending.view = Some(PendingView::Select { origin, session: session.to_owned(), view: view.to_owned() });
@@ -619,7 +618,7 @@ pub(super) fn enqueue_place_narrow(s: &mut App, session: &str, key: &str) {
 pub(super) fn enqueue_tabs(s: &mut App, event: TabsEvent, tx: &mut Tx) {
     match event {
         TabsEvent::Changed { open: true } => {
-            if !super::is_narrow_untracked(s) { return; }
+            if !s.narrow() { return; }
             if can_enqueue(s) {
                 let origin = StampedOrigin::capture(s);
                 slot_init(s).pending.drawer = Some(PendingDrawer::Tabs { origin });
@@ -632,7 +631,7 @@ pub(super) fn enqueue_tabs(s: &mut App, event: TabsEvent, tx: &mut Tx) {
                 st.pending.drawer = None;
             }
         }
-        TabsEvent::ViewportChanged { narrow: true } if super::is_narrow_untracked(s) => {
+        TabsEvent::ViewportChanged { narrow: true } if s.narrow() => {
             let _changed = drive(s, tx);
         }
         TabsEvent::ViewportChanged { .. } | TabsEvent::SettingsRequested { .. }
@@ -643,7 +642,7 @@ pub(super) fn enqueue_tabs(s: &mut App, event: TabsEvent, tx: &mut Tx) {
 pub(super) fn enqueue_more(s: &mut App, event: MoreEvent, tx: &mut Tx) {
     match event {
         MoreEvent::Open => {
-            if !super::is_narrow_untracked(s) { return; }
+            if !super::panels_folded_untracked(s) { return; }
             if can_enqueue(s) {
                 let origin = StampedOrigin::capture(s);
                 slot_init(s).pending.drawer = Some(PendingDrawer::More { origin });
@@ -661,7 +660,7 @@ pub(super) fn enqueue_more(s: &mut App, event: MoreEvent, tx: &mut Tx) {
 
 fn retry_load(s: &mut App, tx: &mut Tx) {
     tx.instant();
-    if !super::is_narrow_untracked(s) { on_wide(s, tx); return; }
+    if !super::panels_folded_untracked(s) { on_wide(s, tx); return; }
     if slot_ref(s).is_some_and(is_slot_stale) { reload_or_toast(s, tx); return; }
     let _changed = request_load(s, Some(tx), true);
 }
@@ -677,16 +676,16 @@ fn failure_stale(split: Option<&NarrowSplit>) -> Option<bool> {
     (!st.phase.is_requested()).then(|| slot_failed_stale(&st.slot)).flatten()
 }
 
-fn drive_if_narrow(app: &mut App, tx: &mut Tx) {
-    if super::is_narrow_untracked(app) { let _changed = drive(app, tx); }
+fn drive_if_folded(app: &mut App, tx: &mut Tx) {
+    if super::panels_folded_untracked(app) { let _changed = drive(app, tx); }
 }
 
 fn request_from_slot(s: &App, split: Option<&NarrowSplit>) {
     match split {
-        None => schedule_later(s, drive_if_narrow),
+        None => schedule_later(s, drive_if_folded),
         Some(st) if st.flags.closed => {}
         Some(st) if st.phase == LoadPhase::Idle => {
-            if !st.flags.queued_view_poll.replace(true) { schedule_later(s, drive_if_narrow); }
+            if !st.flags.queued_view_poll.replace(true) { schedule_later(s, drive_if_folded); }
         }
         Some(st) if st.phase != LoadPhase::Initialized && st.slot.value().is_some() => schedule_poll_now(s),
         Some(_) => {}
@@ -695,13 +694,13 @@ fn request_from_slot(s: &App, split: Option<&NarrowSplit>) {
 
 pub(super) fn render_sheet_layer(s: &App) -> Vec<El> {
     let split = slot_tracked(s);
-    if super::is_narrow_untracked(s) { request_from_slot(s, split); }
+    if super::panels_folded_untracked(s) { request_from_slot(s, split); }
     Vec::new()
 }
 
 pub(super) fn render_tabs_trigger(s: &App, p: &Pal) -> El {
     let split = slot_tracked(s);
-    if super::is_narrow_untracked(s) { request_from_slot(s, split); }
+    if s.narrow() { request_from_slot(s, split); }
     let base = row().key("narrow-tabs-trigger").role("button").h(28.0).grow(1.0).shrink().min_w(0.0)
         .px(8.0).gap(8.0).center_y().radius(6.0).focus_inset(p).no_window_drag();
     if let Some(is_stale) = failure_stale(split) {
@@ -744,7 +743,7 @@ fn session_switcher_placeholder(p: &Pal, bottom: bool, stale: Option<bool>) -> E
 
 pub(super) fn render_session_page(s: &App, p: &Pal, conversation: impl FnOnce() -> El) -> El {
     let split = slot_tracked(s);
-    if super::is_narrow_untracked(s) { request_from_slot(s, split); }
+    if super::panels_folded_untracked(s) { request_from_slot(s, split); }
     let chrome = crate::view::chrome();
     let hide_bottom = chrome.bottom
         && (opencode_ui::style::keyboard_inset() > 0.0 || opencode_ui::style::keyboard_resizes_viewport());

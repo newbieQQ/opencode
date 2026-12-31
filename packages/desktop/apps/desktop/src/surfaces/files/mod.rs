@@ -308,7 +308,7 @@ impl FilesHost for App {
                 out.push((view_sid.to_owned(), path));
             }
         };
-        if self.narrow() {
+        if self.panels_folded() {
             if self.narrow_view().starts_with("file") {
                 let browsing = self
                     .kernel
@@ -596,11 +596,6 @@ pub(crate) fn settings_open_untracked(app: &App) -> bool {
     app.kernel.slots.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some_and(|st| st.is_open())
 }
 
-fn narrow_untracked(app: &App) -> bool {
-    rune::Tracked::untracked(&app.layout).narrow.is_narrow()
-        && rune::Tracked::untracked(&app.fixture_run.stage).is_none()
-}
-
 pub(crate) fn sidebar_slots_visible(app: &App) -> bool {
     let layout = rune::Tracked::untracked(&app.layout);
     !settings_open_untracked(app)
@@ -628,7 +623,7 @@ pub(crate) fn plugin_files_tree_stamp(app: &App) -> Option<u64> {
 }
 
 fn builtin_files_tree_shown_session(s: &App) -> Option<String> {
-    if s.narrow() {
+    if s.panels_folded() {
         if !s.narrow_view().starts_with("file") { return None; }
         let sid = s.active_session_id()?;
         let ws = s.kernel.slots.get(&FILES).sessions.get(sid);
@@ -658,8 +653,9 @@ fn plugin_tree_shown_session(s: &App) -> Option<String> {
 
 fn visit_plugin_tree_sessions(s: &App, filter: Option<&str>, mut visit: impl FnMut(&str) -> bool) -> bool {
     let plugins = rune::Tracked::untracked(&s.plugins);
-    let (settings_open, sidebar_visible, narrow) = (settings_open_untracked(s), sidebar_slots_visible(s), narrow_untracked(s));
-    let more_view = narrow.then(|| rune::Tracked::untracked(&s.layout).narrow.more.drawn_view()).flatten();
+    let (settings_open, sidebar_visible) = (settings_open_untracked(s), sidebar_slots_visible(s));
+    let folded = crate::narrow::panels_folded_untracked(s);
+    let more_view = folded.then(|| rune::Tracked::untracked(&s.layout).narrow.more.drawn_view()).flatten();
     let route = rune::Tracked::untracked(&s.route);
     let (on_home, on_draft, popup_open) = (matches!(route, Route::Home), matches!(route, Route::Draft(_)), rune::Tracked::untracked(&s.popup).is_open());
     let active_sid = s.active_session_id();
@@ -691,9 +687,9 @@ fn visit_plugin_tree_sessions(s: &App, filter: Option<&str>, mut visit: impl FnM
                 let (spec_id, _, instance) = (parts.next().unwrap_or(""), parts.next(), parts.next().unwrap_or(""));
                 let tab_key = crate::panels::panel_key(&p.half.id, if instance.is_empty() || is_mobile { spec_id } else { instance });
                 !settings_open && session_active() && if is_mobile {
-                    narrow && (s.narrow_view() == tab_key || more_view == Some(tab_key.as_str()))
+                    folded && (s.narrow_view() == tab_key || more_view == Some(tab_key.as_str()))
                 } else {
-                    !narrow && s.side_tab_visible(&tab_key)
+                    !folded && s.side_tab_visible(&tab_key)
                 }
             } else if surface.starts_with("slot:window.") {
                 true
