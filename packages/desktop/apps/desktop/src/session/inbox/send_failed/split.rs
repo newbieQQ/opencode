@@ -382,6 +382,7 @@ pub(crate) fn admit_with(s: &mut App, sid: &str, mut prompt: Prompt, delivery: D
     s.clear_line_comments(sid);
     s.inboxes.entry(sid.to_owned()).or_default().upsert(item);
     s.composer.clear();
+    crate::attachments::undo::track_pills(s);
     if delivery == Delivery::Steer { s.steered(sid, &id); }
     else if first && !journaled { first_queued(s, sid, machine::First::new(id, Vec::new()), false); }
     else if delivery == Delivery::Queue { request_load(s, false, false, None); }

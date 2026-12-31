@@ -293,17 +293,18 @@ pub fn view(s: &App, p: &Pal) -> El {
     let auto_active = *rune::Tracked::untracked(&s.route) == Route::Automations && !s.settings_open();
     let home_active = s.home_shown();
     let search_label = s.search_label();
+    let new_state = settings.project_sidebar().then(|| super::new_session::state(s));
     let actions_ver = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),
         home_active, auto_active, search_label,
-        settings.project_sidebar(), settings.rail(),
+        settings.project_sidebar(), settings.rail(), &new_state,
     );
     let actions = rune::memo(if settings.project_sidebar() { "nav-new" } else { "nav-sessions-actions" }, actions_ver, || {
-        let new_btn = action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false);
-        if settings.project_sidebar() {
-            return new_btn.h(36.0).radius(9.0).on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx));
+        if let Some(state) = &new_state {
+            return super::new_session::button(s, p, state);
         }
+        let new_btn = action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false);
         let home = action_btn(p, "nav-home", &crate::view::sidebar::pinned_area::SESSIONS_STACK, t!("home.title"), home_active);
         let search = action_btn(p, "nav-search", &ic::MAGNIFYING_GLASS, search_label, false);
         let automations = action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active);

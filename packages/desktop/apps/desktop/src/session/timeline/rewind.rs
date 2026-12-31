@@ -332,6 +332,7 @@ impl App {
         let _cleared = self.kernel.slots.get_mut(&crate::quote::QUOTE).take();
         for q in draft.quotes { self.kernel.slots.get_mut(&crate::quote::QUOTE).push(q); }
         if !draft.dehydrated.is_empty() { crate::restore::hydrate_draft_files(self, session, draft.dehydrated); }
+        crate::attachments::undo::track_pills(self);
     }
 
     pub fn visible_user_ids(&self, session: &str) -> Vec<String> {

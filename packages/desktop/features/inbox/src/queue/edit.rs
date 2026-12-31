@@ -388,6 +388,7 @@ fn put_draft(host: &mut dyn QueueHost, draft: Draft, focus: bool) {
     host.set_composer_attachments(draft.files, draft.paths);
     host.set_composer_context(draft.context);
     host.set_composer_quotes(draft.quotes);
+    host.composer_reset();
     if focus && !opencode_ui::style::touch_controls() {
         host.composer_mut().focused = true;
     }
@@ -461,6 +462,7 @@ pub(super) fn apply_draft_effect(host: &mut dyn QueueHost, session: &str, effect
                 }
                 host.set_composer_quotes(existing);
             }
+            host.composer_reset();
         }
         Effect::Merge { text, files, paths, quotes } => {
             host.merge_parked_draft(session, text, files, paths, quotes);

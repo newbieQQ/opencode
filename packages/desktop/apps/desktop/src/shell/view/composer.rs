@@ -148,6 +148,7 @@ fn insert_pasted_image_mention(s: &mut App, key: &str) {
         let at = s.composer.range().1.min(s.composer.text.len());
         crate::mentions::insert_attachment_mention(&mut s.composer, key, label, Some(at..at));
     }
+    crate::attachments::undo::track_pills(s);
 }
 
 /// Checks whether `id` is currently editing a queued prompt without reading `&*app.route`.
@@ -362,6 +363,7 @@ impl ComposerHost for App {
         let range = crate::mentions::query(self)
             .and_then(|q| crate::mentions::active_mention_range(&self.composer, &q));
         crate::mentions::insert_attachment_mention(&mut self.composer, key, label, range);
+        crate::attachments::undo::track_pills(self);
         self.suggest(crate::suggestions::machine::Event::Close, tx);
         self.suggest_edited();
         self.composer.focused = true;
@@ -616,9 +618,12 @@ impl ComposerHost for App {
         // shell mode); instant commits such as suggestion toggles ignore `follow_edge`.
         tx.follow_edge();
         let before = composer_on_change_guards(self);
+        let undo_or_redo = matches!(tx.input_cause(), Some(rune::InputCause::Undo | rune::InputCause::Redo));
         if let Some(cause @ (rune::InputCause::Undo | rune::InputCause::Redo)) = tx.input_cause() {
             crate::attachments::undo::sync(self, cause);
+            crate::attachments::undo::track_pills(self);
         }
+        let removed_pills = !undo_or_redo && crate::attachments::undo::sync_tracked_pills(self);
         crate::dictation::dismiss_error(self);
         crate::plugin_host::services::composer_state::on_composer_edit(self);
         crate::tab_hints::cancel(self, tx);
@@ -638,6 +643,7 @@ impl ComposerHost for App {
         self.suggest_input(tx);
         if !self.composer_docked_actions()
             && !self.settings_open()
+            && !removed_pills
             && composer_on_change_guards(self) == before
             && !self.kernel.slots.untracked(&crate::suggestions::SUGGEST).state.is_open()
             && let Some((editor, submit, sidebar)) = self

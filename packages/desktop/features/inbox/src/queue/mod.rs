@@ -186,6 +186,8 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         false
     }
 
+    /// Called after the host replaces or clears the composer editor outside a key edit.
+    fn composer_reset(&mut self) {}
     /// Notified when a steer prompt or steered edit is admitted for `session`.
     fn on_steered(&mut self, session: &str, id: &str) {
         let _ = (session, id);
@@ -289,6 +291,7 @@ pub fn admit_with(host: &mut dyn QueueHost, session: &str, mut prompt: Prompt, d
         host.inboxes_mut().entry(session.to_owned()).or_default().upsert(item);
     }
     host.composer_mut().clear();
+    host.composer_reset();
     if delivery == Delivery::Steer {
         host.on_steered(session, &id);
     } else if first && !journaled {

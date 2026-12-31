@@ -110,6 +110,7 @@ impl AttachmentsHost for App {
         }
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
         self.suggest_edited();
+        crate::attachments::undo::track_pills(self);
     }
 
     fn on_uploads_shown(&mut self) {
@@ -353,7 +354,7 @@ impl Feature<App> for ComposerInputFeature {
         builder.register_slot(&split::COMPOSER_INPUT_SPLIT);
         builder.register_slot(&SHIFT_HELD);
         builder.register_slot(&ALT_HELD);
-        builder.register_slot(&undo::REMOVALS);
+        builder.register_slot(&undo::REMOVALS).register_slot(&undo::TRACKED_PILLS);
         // The composer's commands, after the session's, as Desktop registers them (`composer/commands.tsx:111-161`,
         // mounted after `use-session-commands.tsx`): a palette query lists them in that order.
         builder.add_command(

@@ -250,6 +250,7 @@ impl SendFailedHost for App {
         self.composer_ext.attach.files.clear();
         self.composer_ext.attach.paths.clear();
         let _ = self.kernel.slots.get_mut(&crate::quote::QUOTE).take();
+        crate::attachments::undo::track_pills(self);
     }
 
     fn add_composer_file(&mut self, file: Attachment) { self.composer_ext.attach.add(file); }

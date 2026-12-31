@@ -624,6 +624,7 @@ impl App {
             tx.settle();
         }
         self.composer.clear();
+        crate::attachments::undo::track_pills(self);
         if clear_draft {
             if let Some(prev) = prev_key.as_deref().filter(|p| *p != id) {
                 self.cancel_pending_draft_blobs(prev);

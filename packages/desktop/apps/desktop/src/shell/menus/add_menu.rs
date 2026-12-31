@@ -303,7 +303,10 @@ impl App {
                     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
                     split::discard_pending_open(self);
                 }
-                Effect::ClearDraft => self.composer.clear(),
+                Effect::ClearDraft => {
+                    self.composer.clear();
+                    crate::attachments::undo::track_pills(self);
+                }
             }
         }
         // The suggestion lists hear the mode when it changes (`mode.shell`, `mode.normal`), not
@@ -469,6 +472,7 @@ impl App {
         let sub_mode = if alternate { "alternate" } else { "default" };
         crate::plugin_host::composer_submitted(self, sub_sid, sub_dir, sub_mode);
         self.composer.clear();
+        crate::attachments::undo::track_pills(self);
         let files = std::mem::take(&mut self.composer_ext.attach.files);
         if self.fixture_run.stage.is_some() {
             if !target.is_empty() {
@@ -523,6 +527,7 @@ impl App {
                 self.push_pending_exec(req_id, PendingExec { server, target, draft, files: Vec::new(), shell: true });
             }
             self.composer.clear();
+            crate::attachments::undo::track_pills(self);
             self.exit_shell();
         }
     }

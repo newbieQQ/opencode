@@ -686,16 +686,19 @@ impl App {
         self.kernel.slots.untracked(&RESTORE).invalidate_cached_stamps();
     }
 
-    pub fn restore_ui(&mut self, doc: &WindowDoc, server: &str) { restore_ui(self, doc, server); self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
+    pub fn restore_ui(&mut self, doc: &WindowDoc, server: &str) { restore_ui(self, doc, server); self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); crate::attachments::undo::track_pills(self); }
     pub fn tell_storage_notice(&mut self) -> bool { tell_storage_notice(self) }
-    pub fn hydrate_restore(&mut self) -> bool { let c = !self.window.is_settings() && hydrate_restore(self); if c { self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); } c }
+    pub fn hydrate_restore(&mut self) -> bool { let c = !self.window.is_settings() && hydrate_restore(self); if c { self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); crate::attachments::undo::track_pills(self); } c }
     pub fn resume_settings_page(&mut self) { resume_settings_page(self); }
 
     pub(crate) fn show_draft(&mut self) -> bool {
         let flush = !self.stage_active() && self.persists() && { let r = self.kernel.slots.untracked(&RESTORE); r.has_pending_draft_debounce() && (r.shown != draft_key(&self.route) || r.pending_draft_server_differs(crate::servers::runtime::active(self))) };
         if flush { persist::flush_pending_active_draft(self); }
         let changed = show_draft(self);
-        if changed { self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
+        if changed {
+            self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed();
+            crate::attachments::undo::track_pills(self);
+        }
         changed
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -733,8 +736,9 @@ impl App {
         if self.persists() && self.kernel.slots.untracked(&RESTORE).has_pending_draft_debounce() { persist::flush_pending_active_draft(self); }
         park_shown_draft(self);
         self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed();
+        crate::attachments::undo::track_pills(self);
     }
-    pub(crate) fn drop_shown_draft(&mut self) { self.kernel.slots.untracked(&RESTORE).reset_draft_debounce(); drop_shown_draft(self); self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
+    pub(crate) fn drop_shown_draft(&mut self) { self.kernel.slots.untracked(&RESTORE).reset_draft_debounce(); drop_shown_draft(self); self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); crate::attachments::undo::track_pills(self); }
     pub(crate) fn land_inline(&mut self, server: &ServerKey, key: Option<&str>, file: Attachment) -> bool { land_inline(self, server, key, file) }
     pub(crate) fn land_upload(&mut self, server: &ServerKey, key: Option<&str>, r: PathAttachment) { land_upload(self, server, key, r); }
     pub(crate) fn land_place(&mut self, id: &str, tx: &mut Tx) -> bool { land_place(self, id, tx) }

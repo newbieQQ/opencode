@@ -382,6 +382,7 @@ fn put_composer_draft(app: &mut App, draft: machine::Draft, write_text: bool, re
     if replace {
         QueueHost::set_composer_quotes(app, draft.quotes);
     }
+    crate::attachments::undo::track_pills(app);
 }
 
 fn take_alias_resume_skip(app: &App, server: &ServerKey, session: &str) -> bool {

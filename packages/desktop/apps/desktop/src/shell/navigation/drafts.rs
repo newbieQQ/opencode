@@ -151,7 +151,7 @@ fn draft_has_content_with(
         || opencode_feature_restore::parked::has_staged_for_draft(s, key)
 }
 
-fn draft_has_content_untracked(s: &App, key: &str) -> bool {
+pub(super) fn draft_has_content_untracked(s: &App, key: &str) -> bool {
     let r = s.kernel.slots.untracked(&crate::restore::RESTORE);
     let held = composer_holds_untracked(s, r, key);
     draft_has_content_with(s, r, key, held, || composer_first_line_hash(s).is_some())
@@ -272,14 +272,27 @@ pub(crate) fn drafts_restore_stamp(s: &App) -> u64 {
 }
 
 /// The Sidebar lists sessions, not tabs, so drafts get their own section (`inbox.tsx` `drafts`,
-/// opencode#65525). A project sidebar already has a New action and a separate tab strip.
+/// opencode#65525). A project sidebar already has a New action, so its draft section stays empty
+/// and `content_draft_ids` feeds the New action's draft states instead.
 pub(crate) fn draft_ids(s: &App) -> Vec<String> {
-    let show_empty = !s.settings.new_navigation.project_sidebar();
+    if s.settings.new_navigation.project_sidebar() {
+        return Vec::new();
+    }
     s.tabs
         .iter()
         .rev()
         .filter(|t| t.is_draft() && s.tab_visible(t))
-        .filter(|t| (show_empty && matches!(&*s.route, Route::Draft(id) if *id == t.id)) || draft_has_content_untracked(s, &t.id))
+        .filter(|t| matches!(&*s.route, Route::Draft(id) if *id == t.id) || draft_has_content_untracked(s, &t.id))
+        .map(|t| t.id.clone())
+        .collect()
+}
+
+/// Visible drafts that hold text, attachments, or quotes, newest tab first.
+pub(crate) fn content_draft_ids(s: &App) -> Vec<String> {
+    rune::Tracked::untracked(&s.tabs)
+        .iter()
+        .rev()
+        .filter(|t| t.is_draft() && s.tab_visible(t) && draft_has_content_untracked(s, &t.id))
         .map(|t| t.id.clone())
         .collect()
 }

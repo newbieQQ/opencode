@@ -11,6 +11,7 @@ use rune::{InputCause, Mark};
 use crate::App;
 
 pub(crate) static REMOVALS: Slot<Vec<Removal>> = Slot::new();
+pub(crate) static TRACKED_PILLS: Slot<Vec<String>> = Slot::new();
 
 pub(crate) enum File {
     Inline(Attachment),
@@ -42,6 +43,77 @@ impl Removal {
     }
 }
 
+fn pill_keys(edit: &rune::TextEdit) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for (_, id) in edit.pills() {
+        let Some(key) = id.strip_prefix("attachment:") else { continue };
+        if !keys.iter().any(|k| k == key) {
+            keys.push(key.to_owned());
+        }
+    }
+    keys
+}
+
+/// Aligns the tracked attachment-pill keys with the editor's current pills.
+pub(crate) fn track_pills(s: &mut App) {
+    let keys = pill_keys(&s.composer);
+    if s.kernel.slots.untracked(&TRACKED_PILLS).as_slice() == keys.as_slice() {
+        return;
+    }
+    let slot = s.kernel.slots.get_mut(&TRACKED_PILLS);
+    slot.clear();
+    slot.extend(keys);
+}
+
+/// Removes attachments whose pill was present in the previous editor state and is gone now,
+/// keeping each removal undoable through `sync`. Returns whether any attachment was removed.
+pub(crate) fn sync_tracked_pills(s: &mut App) -> bool {
+    let now = pill_keys(&s.composer);
+    let removed: Vec<String> = {
+        let tracked = s.kernel.slots.untracked(&TRACKED_PILLS);
+        tracked.iter().filter(|key| !now.iter().any(|k| k == *key)).cloned().collect()
+    };
+    if removed.is_empty() {
+        track_pills(s);
+        return false;
+    }
+    let mut changed = false;
+    {
+        let edit = &mut *s.composer;
+        let queue = &mut s.composer_ext.attach;
+        let history = s.kernel.slots.get_mut(&REMOVALS);
+        for key in removed {
+            let (index, file) = if let Some(index) = queue.files.iter().position(|f| inline_attachment_key(f) == key) {
+                let file = queue.files.remove(index);
+                (index, File::Inline(file))
+            } else if let Some(index) = queue.paths.iter().position(|p| path_attachment_key(&p.path) == key) {
+                let file = queue.paths.remove(index);
+                (index, File::Path(file))
+            } else {
+                continue;
+            };
+            history.retain(|r| !edit.matches_history(&r.draft) || r.key != key);
+            push_removal(history, Removal { draft: edit.weak_history(), index, key, file, redo_depth: None });
+            changed = true;
+        }
+    }
+    if changed {
+        s.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
+        s.suggest_edited();
+    }
+    track_pills(s);
+    changed
+}
+
+fn push_removal(history: &mut Vec<Removal>, removal: Removal) {
+    history.push(removal);
+    // The queue and history share inline bytes. Bound what history alone can keep alive.
+    let mut bytes = history.iter().map(Removal::bytes).sum::<usize>();
+    while history.len() > 32 || bytes > 2 * super::MAX_BYTES {
+        bytes -= history.remove(0).bytes();
+    }
+}
+
 pub(crate) fn remove(s: &mut App, index: usize, file: File) {
     let key = match &file {
         File::Inline(f) => inline_attachment_key(f),
@@ -51,15 +123,11 @@ pub(crate) fn remove(s: &mut App, index: usize, file: File) {
     let history = s.kernel.slots.get_mut(&REMOVALS);
     history.retain(|r| !edit.matches_history(&r.draft) || r.key != key);
     if crate::mentions::remove_attachment_pills(edit, &key) {
-        history.push(Removal { draft: edit.weak_history(), index, key, file, redo_depth: None });
-        // The queue and history share inline bytes. Bound what history alone can keep alive.
-        let mut bytes = history.iter().map(Removal::bytes).sum::<usize>();
-        while history.len() > 32 || bytes > 2 * super::MAX_BYTES {
-            bytes -= history.remove(0).bytes();
-        }
+        push_removal(history, Removal { draft: edit.weak_history(), index, key, file, redo_depth: None });
     }
     s.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
     s.suggest_edited();
+    track_pills(s);
 }
 
 pub(crate) fn trim(s: &mut App) {
@@ -81,7 +149,7 @@ pub(crate) fn sync(s: &mut App, cause: InputCause) {
     } else if let Some(r) = history.iter_mut().find(|r| {
         edit.matches_history(&r.draft) && r.redo_depth == Some(depth + 1)
     }) {
-        // Only redo of × detaches a file. Deleting a mention by hand leaves it attached.
+        // Redo of a removal detaches the file again; undo restores it through the marks below.
         match &r.file {
             File::Inline(_) => queue.files.retain(|f| inline_attachment_key(f) != r.key),
             File::Path(p) => queue.paths.retain(|f| f.path != p.path),

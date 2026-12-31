@@ -321,6 +321,7 @@ impl QueueHost for App {
     fn send_write(&self, session: &str, prompt: Prompt) -> Write { App::send_write(self, session, prompt) }
     fn composer(&self) -> &TextEdit { &self.composer }
     fn composer_mut(&mut self) -> &mut TextEdit { &mut self.composer }
+    fn composer_reset(&mut self) { crate::attachments::undo::track_pills(self); }
     fn has_pending_draft_blobs(&self, session: &str) -> bool { self.kernel.slots.untracked(&crate::restore::RESTORE).has_pending_draft_blobs(session) }
     fn composer_files(&self) -> &[Attachment] { &self.composer_ext.attach.files }
     fn take_composer_files(&mut self) -> Vec<Attachment> { std::mem::take(&mut self.composer_ext.attach.files) }

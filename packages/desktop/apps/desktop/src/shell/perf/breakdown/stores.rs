@@ -213,6 +213,8 @@ fn composer_attachments_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usi
         .saturating_add(vec_bytes(&queue.echoes));
     let removed = app.kernel.slots.untracked(&crate::attachments::undo::REMOVALS);
     total += vec_bytes(removed);
+    let tracked = app.kernel.slots.untracked(&crate::attachments::undo::TRACKED_PILLS);
+    total = total.saturating_add(vec_bytes(tracked)).saturating_add(sat_sum(tracked.iter().map(String::capacity)));
     for r in removed {
         total += r.key.capacity();
         if let crate::attachments::undo::File::Inline(f) = &r.file {

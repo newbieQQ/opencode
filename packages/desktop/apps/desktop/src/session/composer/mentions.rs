@@ -569,6 +569,7 @@ impl MentionsHost for App {
     fn plugin_mention_items(&self, query: &str) -> Vec<Item> { crate::plugin_host::services::mentions::query_items(self, query) }
 
     fn on_mention_inserted(&mut self, item: &Item) {
+        crate::attachments::undo::track_pills(self);
         if item.key.starts_with("plugin:")
             && let Some(note) = crate::plugin_host::services::mentions::take_note(self, &item.key)
         {
