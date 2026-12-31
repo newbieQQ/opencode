@@ -1724,6 +1724,41 @@ describe("Vcs history", () => {
     ),
   )
 
+  it.live("returns merge commit files and patches against the first parent", () =>
+    withGit((directory) =>
+      Effect.gen(function* () {
+        const hashes = yield* Effect.promise(async () => {
+          await fs.writeFile(path.join(directory, "base.txt"), "base\n")
+          await commitAll(directory, "initial")
+          await $`git checkout -b feature main`.cwd(directory).quiet()
+          await fs.writeFile(path.join(directory, "feature.txt"), "feature\n")
+          await commitAll(directory, "feature")
+          const feature = (await $`git rev-parse HEAD`.cwd(directory).text()).trim()
+          await $`git checkout main`.cwd(directory).quiet()
+          await fs.writeFile(path.join(directory, "main.txt"), "main\n")
+          await commitAll(directory, "main work")
+          const main = (await $`git rev-parse HEAD`.cwd(directory).text()).trim()
+          await $`git merge --no-ff feature -m "merge feature"`.cwd(directory).quiet()
+          const merge = (await $`git rev-parse HEAD`.cwd(directory).text()).trim()
+          return { feature, main, merge }
+        })
+        const vcs = yield* Vcs.Service
+        const detail = yield* vcs.commit(hashes.merge)
+        expect(detail.parents).toEqual([hashes.main, hashes.feature])
+        expect(detail.subject).toBe("merge feature")
+        expect(detail.files).toEqual([
+          expect.objectContaining({
+            path: "feature.txt",
+            status: "A",
+            additions: 1,
+            deletions: 0,
+            patch: expect.stringContaining("+feature"),
+          }),
+        ])
+      }),
+    ),
+  )
+
   it.live("caps oversized commit file patches", () =>
     withGit((directory) =>
       Effect.gen(function* () {
@@ -1742,6 +1777,30 @@ describe("Vcs history", () => {
         expect(big?.patch).toBeUndefined()
       }),
     ),
+  )
+
+  it.live(
+    "fetches later small commit patches when an earlier file truncates the batch patch",
+    () =>
+      withGit((directory) =>
+        Effect.gen(function* () {
+          const hash = yield* Effect.promise(async () => {
+            await fs.writeFile(path.join(directory, "a-big.txt"), `${"x".repeat(10_100_000)}\n`)
+            await fs.writeFile(path.join(directory, "z-small.txt"), "hello\n")
+            await commitAll(directory, "large early")
+            return (await $`git rev-parse HEAD`.cwd(directory).text()).trim()
+          })
+          const vcs = yield* Vcs.Service
+          const detail = yield* vcs.commit(hash)
+          const big = detail.files.find((file) => file.path === "a-big.txt")
+          const small = detail.files.find((file) => file.path === "z-small.txt")
+          expect(big).toMatchObject({ status: "A", additions: 1, deletions: 0 })
+          expect(big?.patch).toBeUndefined()
+          expect(small).toMatchObject({ status: "A", additions: 1, deletions: 0 })
+          expect(small?.patch).toContain("+hello")
+        }),
+      ),
+    30_000,
   )
 
   it.live("rejects invalid and unknown commit hashes", () =>

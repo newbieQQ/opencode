@@ -1093,13 +1093,23 @@ const parseNumstat = (text: string) => {
   return out
 }
 
+const commitPatch = Effect.fnUntraced(function* (ctx: Ctx, hash: string, path: string) {
+  const result = yield* ctx.git.show(
+    ctx.worktree,
+    ["-m", "--first-parent", "--format=", "--patch", "-U3", hash, "--", path],
+    { maxOutputBytes: MAX_PATCH_BYTES },
+  )
+  if (result.exitCode !== 0 || result.truncated) return
+  return chunksByFile({ text: result.text(), truncated: result.truncated }, () => path).get(path)
+})
+
 const readCommit = Effect.fnUntraced(function* (ctx: Ctx, hash: string) {
   if (!COMMIT_HASH.test(hash)) return yield* new DiffError({ message: "Invalid commit hash" })
   const [meta, numstat, patch] = yield* Effect.all(
     [
-      ctx.git.show(ctx.worktree, [`--format=${COMMIT_FORMAT}`, "--name-status", hash, "--"]),
-      ctx.git.show(ctx.worktree, ["--format=", "--numstat", "-z", hash, "--"]),
-      ctx.git.show(ctx.worktree, ["--format=", "--patch", "-U3", hash, "--"], {
+      ctx.git.show(ctx.worktree, ["-m", "--first-parent", `--format=${COMMIT_FORMAT}`, "--name-status", hash, "--"]),
+      ctx.git.show(ctx.worktree, ["-m", "--first-parent", "--format=", "--numstat", "-z", hash, "--"]),
+      ctx.git.show(ctx.worktree, ["-m", "--first-parent", "--format=", "--patch", "-U3", hash, "--"], {
         maxOutputBytes: MAX_TOTAL_PATCH_BYTES,
       }),
     ],
@@ -1115,14 +1125,19 @@ const readCommit = Effect.fnUntraced(function* (ctx: Ctx, hash: string) {
   let capped = false
   for (const row of parsed.files.toSorted((a, b) => a.path.localeCompare(b.path))) {
     const stat = stats.get(row.path)
-    const chunk = patches.get(row.path)
     const base = {
       path: row.path,
       status: row.status,
       additions: stat?.additions ?? 0,
       deletions: stat?.deletions ?? 0,
     }
-    if (capped || chunk === undefined) {
+    if (capped) {
+      files.push(base)
+      continue
+    }
+    const batched = patches.get(row.path)
+    const chunk = batched ?? (patch.truncated ? yield* commitPatch(ctx, hash, row.path) : undefined)
+    if (chunk === undefined) {
       files.push(base)
       continue
     }
