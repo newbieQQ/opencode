@@ -31,7 +31,7 @@ pub(super) enum NewSessionButtonState {
 pub(super) fn state(s: &App) -> NewSessionButtonState {
     let route = rune::Tracked::untracked(&s.route);
     if !s.settings_open()
-        && let Route::Draft(id) = &*route
+        && let Route::Draft(id) = route
     {
         if drafts::draft_has_content_untracked(s, id) {
             return NewSessionButtonState::OnDraft { preview: drafts::preview(s, id) };
@@ -50,7 +50,7 @@ pub(super) fn state(s: &App) -> NewSessionButtonState {
 pub(super) fn button(s: &App, p: &Pal, state: &NewSessionButtonState) -> El {
     if matches!(state, NewSessionButtonState::OnDraft { .. }) {
         let route = rune::Tracked::untracked(&s.route);
-        if let Route::Draft(id) = &*route {
+        if let Route::Draft(id) = route {
             crate::view::note_draft_title_rendered(s, id);
         }
     }
@@ -128,7 +128,7 @@ pub(super) fn button(s: &App, p: &Pal, state: &NewSessionButtonState) -> El {
 }
 
 fn focus_or_new(s: &mut App, tx: &mut Tx) {
-    if matches!(&*rune::Tracked::untracked(&s.route), Route::Draft(_)) && !s.settings_open() {
+    if matches!(rune::Tracked::untracked(&s.route), Route::Draft(_)) && !s.settings_open() {
         let _ = s.focus_composer(tx);
         return;
     }
