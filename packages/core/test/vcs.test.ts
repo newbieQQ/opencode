@@ -136,6 +136,8 @@ describe.concurrent("Vcs", () => {
         expect(yield* vcs.status()).toEqual([])
         expect(yield* vcs.diff("working")).toEqual([])
         expect(yield* vcs.diff("branch")).toEqual([])
+        expect(yield* vcs.log()).toEqual({ commits: [], worktrees: [] })
+        expect(yield* vcs.commit("abcd1234").pipe(Effect.flip)).toMatchObject({ _tag: "Vcs.DiffError" })
       }).pipe(provide(directory)),
     ),
   )
@@ -156,6 +158,8 @@ describe.concurrent("Vcs", () => {
         expect(yield* vcs.diff("working")).toEqual([
           { file: "file.txt", patch: "+hello", additions: 1, deletions: 0, status: "added" },
         ])
+        expect(yield* vcs.log()).toEqual({ commits: [], worktrees: [] })
+        expect(yield* vcs.commit("abcd1234").pipe(Effect.flip)).toMatchObject({ _tag: "Vcs.DiffError" })
 
         yield* registration.dispose
         expect(yield* vcs.info()).toEqual({ branch: {} })
@@ -1496,5 +1500,337 @@ describe.concurrent("Vcs", () => {
         expect(yield* vcs.initialize("remote-custom").pipe(Effect.flip)).toMatchObject({ kind: "conflict" })
       }).pipe(Effect.provide(layer))
     }),
+  )
+})
+
+describe("Vcs history", () => {
+  it.live("lists multi-branch history with refs and cursor pagination", () =>
+    withGit((directory) =>
+      Effect.gen(function* () {
+        const initialHash = yield* Effect.promise(async () => {
+          const dated = async (message: string, date: string) => {
+            await $`git add -A`.cwd(directory).quiet()
+            await $`git commit -m ${message}`
+              .cwd(directory)
+              .env({ ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })
+              .quiet()
+          }
+          await fs.writeFile(path.join(directory, "base.txt"), "base\n")
+          await dated("initial", "2020-01-01T00:00:00Z")
+          const root = (await $`git rev-parse HEAD`.cwd(directory).text()).trim()
+          await $`git checkout -b feature main`.cwd(directory).quiet()
+          await fs.writeFile(path.join(directory, "feature.txt"), "feature\n")
+          await dated("feature", "2020-01-02T00:00:00Z")
+          await $`git checkout main`.cwd(directory).quiet()
+          await fs.writeFile(path.join(directory, "main.txt"), "main\n")
+          await dated("main work", "2020-01-03T00:00:00Z")
+          await $`git merge --no-ff feature -m "merge feature"`
+            .cwd(directory)
+            .env({
+              ...process.env,
+              GIT_AUTHOR_DATE: "2020-01-04T00:00:00Z",
+              GIT_COMMITTER_DATE: "2020-01-04T00:00:00Z",
+            })
+            .quiet()
+          await $`git tag v1.0 ${root}`.cwd(directory).quiet()
+          await $`git remote add origin https://example.com/repo.git`.cwd(directory).quiet()
+          await $`git update-ref refs/remotes/origin/main HEAD`.cwd(directory).quiet()
+          await $`git checkout -b unmerged main`.cwd(directory).quiet()
+          await fs.writeFile(path.join(directory, "unmerged.txt"), "unmerged\n")
+          await dated("unmerged work", "2020-01-05T00:00:00Z")
+          await $`git checkout main`.cwd(directory).quiet()
+          return root
+        })
+        const vcs = yield* Vcs.Service
+        const all = yield* vcs.log()
+        expect(all.commits.map((commit) => commit.subject)).toEqual([
+          "unmerged work",
+          "merge feature",
+          "main work",
+          "feature",
+          "initial",
+        ])
+        const merge = all.commits[1]
+        expect(merge.parents).toHaveLength(2)
+        expect(merge.parents.map((hash) => all.commits.find((commit) => commit.hash === hash)?.subject)).toEqual([
+          "main work",
+          "feature",
+        ])
+        expect(merge.refs).toEqual(
+          expect.arrayContaining([
+            { name: "main", kind: "head" },
+            { name: "origin/main", kind: "remote" },
+          ]),
+        )
+        expect(merge.authorName).toBe("Test")
+        expect(merge.authorEmail).toBe("test@opencode.test")
+        expect(merge.timestamp).toBe(Math.floor(Date.parse("2020-01-04T00:00:00Z") / 1000))
+        expect(all.commits.find((commit) => commit.subject === "feature")?.refs).toEqual([
+          { name: "feature", kind: "local" },
+        ])
+        const initial = all.commits.find((commit) => commit.subject === "initial")
+        expect(initial?.hash).toBe(initialHash)
+        expect(initial?.parents).toEqual([])
+        expect(initial?.refs).toEqual([{ name: "v1.0", kind: "tag" }])
+
+        const current = yield* vcs.log({ branches: "current" })
+        expect(current.commits.map((commit) => commit.subject)).toEqual([
+          "merge feature",
+          "main work",
+          "feature",
+          "initial",
+        ])
+        const local = yield* vcs.log({ branches: "local" })
+        expect(local.commits.map((commit) => commit.subject)).toEqual(all.commits.map((commit) => commit.subject))
+        expect((yield* vcs.log({ search: "MERGE FEATURE" })).commits.map((commit) => commit.subject)).toEqual([
+          "merge feature",
+        ])
+        expect((yield* vcs.log({ search: merge.hash.slice(0, 8) })).commits.map((commit) => commit.subject)).toEqual([
+          "merge feature",
+        ])
+
+        const page1 = yield* vcs.log({ limit: 2 })
+        expect(page1.commits.map((commit) => commit.subject)).toEqual(["unmerged work", "merge feature"])
+        expect(page1.nextCursor).toBe("2")
+        const page2 = yield* vcs.log({ limit: 2, cursor: page1.nextCursor })
+        expect(page2.commits.map((commit) => commit.subject)).toEqual(["main work", "feature"])
+        expect(page2.nextCursor).toBe("4")
+        const page3 = yield* vcs.log({ limit: 2, cursor: page2.nextCursor })
+        expect(page3.commits.map((commit) => commit.subject)).toEqual(["initial"])
+        expect(page3.nextCursor).toBeUndefined()
+      }),
+    ),
+  )
+
+  it.live("lists linked and detached worktrees with dirty counts", () =>
+    withTmp((root) =>
+      Effect.gen(function* () {
+        const repo = path.join(root, "repo")
+        const linked = path.join(root, "linked")
+        const detached = path.join(root, "detached")
+        const initialHash = yield* Effect.promise(async () => {
+          await fs.mkdir(repo)
+          await initGit(repo, "-b", "main")
+          await fs.writeFile(path.join(repo, "file.txt"), "one\ntwo\n")
+          await commitAll(repo, "initial")
+          const hash = (await $`git rev-parse HEAD`.cwd(repo).text()).trim()
+          await $`git worktree add -b linked ${linked} main`.cwd(repo).quiet()
+          await $`git worktree add --detach ${detached} main`.cwd(repo).quiet()
+          await fs.writeFile(path.join(linked, "file.txt"), "one\nthree\n")
+          await fs.writeFile(path.join(linked, "new.txt"), "untracked\n")
+          return hash
+        })
+        const vcs = yield* Vcs.Service
+        const context = host()
+        yield* VcsGitPlugin.Plugin.effect({
+          ...context,
+          vcs: { ...context.vcs, transform: vcs.transform, reload: vcs.reload },
+        })
+        const result = yield* vcs.log()
+        expect(result.worktrees).toHaveLength(3)
+        expect(result.worktrees.find((entry) => entry.directory === repo)).toMatchObject({
+          directory: repo,
+          branch: "main",
+          head: initialHash,
+          isMain: true,
+          dirtyCount: 0,
+          additions: 0,
+          deletions: 0,
+        })
+        expect(result.worktrees.find((entry) => entry.directory === linked)).toMatchObject({
+          directory: linked,
+          branch: "linked",
+          head: initialHash,
+          isMain: false,
+          dirtyCount: 2,
+          additions: 1,
+          deletions: 1,
+        })
+        const detachedEntry = result.worktrees.find((entry) => entry.directory === detached)
+        expect(detachedEntry).toMatchObject({
+          directory: detached,
+          head: initialHash,
+          isMain: false,
+          dirtyCount: 0,
+          additions: 0,
+          deletions: 0,
+        })
+        expect(detachedEntry?.branch).toBeUndefined()
+        expect("branch" in (detachedEntry ?? {})).toBeFalse()
+      }).pipe(provide(path.join(root, "repo"), { git: true, worktree: path.join(root, "repo") })),
+    ),
+  )
+
+  it.live("returns an empty log for an unborn repository", () =>
+    withGit((directory) =>
+      Effect.gen(function* () {
+        const vcs = yield* Vcs.Service
+        const result = yield* vcs.log()
+        expect(result.commits).toEqual([])
+        expect(result.nextCursor).toBeUndefined()
+        expect(result.worktrees).toHaveLength(1)
+        expect(result.worktrees[0]).toMatchObject({
+          directory,
+          branch: "main",
+          isMain: true,
+          dirtyCount: 0,
+          additions: 0,
+          deletions: 0,
+        })
+        expect(result.worktrees[0].head).toBeUndefined()
+      }),
+    ),
+  )
+
+  it.live("returns commit metadata, changed files, and patches", () =>
+    withGit((directory) =>
+      Effect.gen(function* () {
+        const hashes = yield* Effect.promise(async () => {
+          await fs.writeFile(path.join(directory, "modify.txt"), "one\ntwo\nthree\n")
+          await fs.writeFile(path.join(directory, "remove.txt"), "gone\n")
+          await commitAll(directory, "initial")
+          const root = (await $`git rev-parse HEAD`.cwd(directory).text()).trim()
+          await fs.writeFile(path.join(directory, "modify.txt"), "one\nchanged\nthree\n")
+          await fs.rm(path.join(directory, "remove.txt"))
+          await fs.writeFile(path.join(directory, "added.txt"), "hello\nworld\n")
+          await $`git add -A`.cwd(directory).quiet()
+          await $`git commit -m "second" -m "details"`.cwd(directory).quiet()
+          const head = (await $`git rev-parse HEAD`.cwd(directory).text()).trim()
+          return { root, head }
+        })
+        const vcs = yield* Vcs.Service
+        const detail = yield* vcs.commit(hashes.head)
+        expect(detail).toMatchObject({
+          hash: hashes.head,
+          parents: [hashes.root],
+          subject: "second",
+          body: "details",
+          authorName: "Test",
+        })
+        expect(detail.timestamp).toBeGreaterThan(0)
+        expect(detail.files.map((file) => file.path)).toEqual(["added.txt", "modify.txt", "remove.txt"])
+        const added = detail.files.find((file) => file.path === "added.txt")
+        expect(added).toMatchObject({ status: "A", additions: 2, deletions: 0 })
+        expect(added?.patch).toContain("+hello")
+        const modified = detail.files.find((file) => file.path === "modify.txt")
+        expect(modified).toMatchObject({ status: "M", additions: 1, deletions: 1 })
+        expect(modified?.patch).toContain("-two")
+        expect(modified?.patch).toContain("+changed")
+        const removed = detail.files.find((file) => file.path === "remove.txt")
+        expect(removed).toMatchObject({ status: "D", additions: 0, deletions: 1 })
+        expect(removed?.patch).toContain("-gone")
+        expect((yield* vcs.commit(hashes.head.slice(0, 8))).hash).toBe(hashes.head)
+      }),
+    ),
+  )
+
+  it.live("caps oversized commit file patches", () =>
+    withGit((directory) =>
+      Effect.gen(function* () {
+        const hash = yield* Effect.promise(async () => {
+          await fs.writeFile(path.join(directory, "a-small.txt"), "hello\n")
+          await fs.writeFile(path.join(directory, "big.txt"), `${"x".repeat(10_100_000)}\n`)
+          await commitAll(directory, "large")
+          return (await $`git rev-parse HEAD`.cwd(directory).text()).trim()
+        })
+        const vcs = yield* Vcs.Service
+        const detail = yield* vcs.commit(hash)
+        const small = detail.files.find((file) => file.path === "a-small.txt")
+        const big = detail.files.find((file) => file.path === "big.txt")
+        expect(small?.patch).toContain("+hello")
+        expect(big).toMatchObject({ status: "A", additions: 1, deletions: 0 })
+        expect(big?.patch).toBeUndefined()
+      }),
+    ),
+  )
+
+  it.live("rejects invalid and unknown commit hashes", () =>
+    withGit((directory) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(async () => {
+          await fs.writeFile(path.join(directory, "file.txt"), "one\n")
+          await commitAll(directory, "initial")
+        })
+        const vcs = yield* Vcs.Service
+        for (const hash of ["--all", "HEAD", "xyz", "abc"]) {
+          expect(yield* vcs.commit(hash).pipe(Effect.flip)).toMatchObject({ _tag: "Vcs.DiffError" })
+        }
+        expect(yield* vcs.commit("deadbeef").pipe(Effect.flip)).toMatchObject({ _tag: "Vcs.DiffError" })
+      }),
+    ),
+  )
+
+  it.live("forwards log and commit options to providers and validates their results", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const vcs = yield* Vcs.Service
+        const observed: { log: unknown; commit: string | undefined } = { log: undefined, commit: undefined }
+        yield* vcs.transform((editor) => {
+          editor.add(
+            provider({
+              log: (input) =>
+                Effect.sync(() => {
+                  observed.log = input
+                  return {
+                    commits: [
+                      {
+                        hash: "a".repeat(40),
+                        shortHash: "aaaaaaa",
+                        parents: [],
+                        subject: "subject",
+                        authorName: "Author",
+                        authorEmail: "author@example.com",
+                        timestamp: 1,
+                        refs: [{ name: "main", kind: "head" as const }],
+                      },
+                    ],
+                    worktrees: [],
+                    nextCursor: "next",
+                  }
+                }),
+              commit: (input) =>
+                Effect.sync(() => {
+                  observed.commit = input.hash
+                  return {
+                    hash: input.hash,
+                    parents: [],
+                    subject: "subject",
+                    authorName: "Author",
+                    timestamp: 1,
+                    files: [{ path: "file.txt", status: "M" as const, additions: 1, deletions: 0, patch: "+hi" }],
+                  }
+                }),
+            }),
+          )
+          editor.default.set("custom")
+        })
+        const log = yield* vcs.log({ limit: 5, cursor: "2", search: "sub", branches: "local" })
+        expect(log.nextCursor).toBe("next")
+        expect(observed.log).toEqual({
+          directory,
+          worktree: directory,
+          canonical: directory,
+          limit: 5,
+          cursor: "2",
+          search: "sub",
+          branches: "local",
+        })
+        const commit = yield* vcs.commit("abcd1234")
+        expect(commit.files[0]).toMatchObject({ path: "file.txt", status: "M", patch: "+hi" })
+        expect(observed.commit).toBe("abcd1234")
+
+        yield* vcs.transform((editor) => {
+          editor.add(
+            provider({
+              log: () => Effect.succeed({ commits: "invalid", worktrees: [] } as never),
+              commit: () => Effect.succeed({ hash: "x" } as never),
+            }),
+          )
+          editor.default.set("custom")
+        })
+        expect(yield* vcs.log().pipe(Effect.flip)).toMatchObject({ _tag: "Vcs.DiffError" })
+        expect(yield* vcs.commit("abcd1234").pipe(Effect.flip)).toMatchObject({ _tag: "Vcs.DiffError" })
+      }).pipe(provide(directory)),
+    ),
   )
 })

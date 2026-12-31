@@ -333,6 +333,76 @@ it.live("maps a failing base provider to HTTP 503 instead of null metadata", () 
   }),
 )
 
+it.live(
+  "serves experimental commit log and commit detail routes",
+  () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-log-")))
+      yield* Effect.promise(async () => {
+        await initGit(tmp.path, "-b", "main")
+        await Bun.write(path.join(tmp.path, "hello.txt"), "hello\n")
+        await $`git add .`.cwd(tmp.path).quiet()
+        await $`git commit -m initial`.cwd(tmp.path).quiet()
+        await Bun.write(path.join(tmp.path, "hello.txt"), "changed\n")
+        await $`git commit -am second`.cwd(tmp.path).quiet()
+      })
+      const server = yield* serveRoutes({
+        database: { path: ":memory:" },
+        config: { directory: path.join(tmp.path, "config") },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      yield* server.pluginsLoaded(tmp.path)
+      const url = new URL("/api/experimental/vcs/log", "http://opencode.local")
+      url.searchParams.set("location[directory]", tmp.path)
+      url.searchParams.set("limit", "1")
+      const logResponse = yield* Effect.promise(() => server.fetch(url))
+      expect(logResponse.status).toBe(200)
+      const log = yield* Effect.promise(() => logResponse.json())
+      expect(log).toMatchObject({
+        data: {
+          commits: [
+            expect.objectContaining({
+              subject: "second",
+              refs: expect.arrayContaining([expect.objectContaining({ name: "main", kind: "head" })]),
+            }),
+          ],
+          worktrees: [expect.objectContaining({ directory: tmp.path, branch: "main", isMain: true })],
+        },
+      })
+      expect(log.data.nextCursor).toBe("1")
+      const hash = log.data.commits[0].hash
+      const commitUrl = new URL("/api/experimental/vcs/commit", "http://opencode.local")
+      commitUrl.searchParams.set("location[directory]", tmp.path)
+      commitUrl.searchParams.set("hash", hash)
+      const commitResponse = yield* Effect.promise(() => server.fetch(commitUrl))
+      expect(commitResponse.status).toBe(200)
+      expect(yield* Effect.promise(() => commitResponse.json())).toMatchObject({
+        data: {
+          hash,
+          subject: "second",
+          files: [
+            {
+              path: "hello.txt",
+              status: "M",
+              additions: 1,
+              deletions: 1,
+              patch: expect.stringContaining("-hello\n+changed"),
+            },
+          ],
+        },
+      })
+      commitUrl.searchParams.set("hash", "--all")
+      const invalid = yield* Effect.promise(() => server.fetch(commitUrl))
+      expect(invalid.status).toBe(400)
+      expect(yield* Effect.promise(() => invalid.json())).toMatchObject({
+        _tag: "InvalidRequestError",
+        field: "hash",
+      })
+    }),
+  15_000,
+)
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }

@@ -8,11 +8,25 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
 import { ChildProcess } from "effect/process"
 import { FileDiff } from "@opencode/schema/file-diff"
-import { Base, BranchList, FileStatus, Info, Mode } from "@opencode/schema/vcs"
+import {
+  Base,
+  BranchList,
+  CommitDetail,
+  CommitFile,
+  CommitFileStatus,
+  CommitLog,
+  CommitRef,
+  CommitSummary,
+  FileStatus,
+  Info,
+  LogBranches,
+  Mode,
+  WorktreeHead,
+} from "@opencode/schema/vcs"
 import { AppProcess } from "@opencode/util/process"
 import { Environment } from "../../environment/index.js"
 import { Location } from "../../location.js"
-import type { Adapter, BranchOptions, DiffOptions, Untracked } from "../../vcs.js"
+import type { Adapter, BranchOptions, DiffOptions, LogOptions, Untracked } from "../../vcs.js"
 import { DiffError } from "../../vcs.js"
 import { gitExecutable } from "../../util/git-executable.js"
 import {
@@ -57,6 +71,14 @@ export const Plugin = define({
         status: () => adapter.status(),
         diff: (input) =>
           adapter.diff(input.mode, { context: input.context, base: input.base, untracked: input.untracked }),
+        log: (input) =>
+          adapter.log({
+            limit: input.limit,
+            cursor: input.cursor,
+            search: input.search,
+            branches: input.branches,
+          }),
+        commit: (input) => adapter.commit(input.hash),
       })
     })
   }),
@@ -133,6 +155,19 @@ function make(proc: AppProcess.Interface, input: { directory: string; worktree: 
         })
       }
       return yield* diffAgainstRef(ctx, ref, { ...options, target: mode === "committed" ? "HEAD" : undefined })
+    }),
+    log: Effect.fn("VcsGit.log")(function* (options?: LogOptions) {
+      const [history, worktrees] = yield* Effect.all([readLog(ctx, options), readWorktrees(ctx)], {
+        concurrency: 2,
+      })
+      return {
+        commits: history.commits,
+        worktrees,
+        ...(history.nextCursor !== undefined ? { nextCursor: history.nextCursor } : {}),
+      } satisfies CommitLog
+    }),
+    commit: Effect.fn("VcsGit.commit")(function* (hash: string) {
+      return yield* readCommit(ctx, hash)
     }),
   } satisfies Adapter
 }
@@ -504,6 +539,22 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
     return yield* diffPatch(cwd, [], options, { dropTruncated: false })
   })
 
+  const log = Effect.fnUntraced(function* (cwd: string, args: string[]) {
+    return yield* run(["log", ...args], { cwd })
+  })
+
+  const show = Effect.fnUntraced(function* (cwd: string, args: string[], options?: { maxOutputBytes?: number }) {
+    return yield* run(["show", ...args], { cwd, maxOutputBytes: options?.maxOutputBytes })
+  })
+
+  const remotes = Effect.fnUntraced(function* (cwd: string) {
+    return yield* lines(["remote"], { cwd })
+  })
+
+  const worktreeList = Effect.fnUntraced(function* (cwd: string) {
+    return yield* run(["worktree", "list", "--porcelain"], { cwd })
+  })
+
   return {
     branch,
     branches,
@@ -521,6 +572,10 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
     intentToAdd,
     worktreeStats,
     worktreePatch,
+    log,
+    show,
+    remotes,
+    worktreeList,
   }
 }
 
@@ -802,4 +857,295 @@ const track = Effect.fnUntraced(function* (ctx: Ctx, ref: string | undefined, op
     return withMore(yield* files(ctx, ref, status.list, new Map(), emptyBatch(), options), status.more)
   }
   return yield* diffAgainstRef(ctx, ref, options)
+})
+
+const LOG_FORMAT = "%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%ct%x1f%D%x1f%s%x1e"
+const LOG_LIMIT_DEFAULT = 100
+const LOG_LIMIT_MAX = 200
+const COMMIT_HASH = /^[0-9a-f]{4,40}$/i
+const COMMIT_FORMAT = "%H%x1f%P%x1f%an%x1f%ct%x1f%s%x1f%b%x1e"
+
+const clampLogLimit = (value: number | undefined) => {
+  if (value === undefined || !Number.isFinite(value)) return LOG_LIMIT_DEFAULT
+  return Math.min(LOG_LIMIT_MAX, Math.max(1, Math.trunc(value)))
+}
+
+const parseLogCursor = (value: string | undefined) => {
+  if (!value || !/^\d+$/.test(value)) return 0
+  const parsed = Number.parseInt(value, 10)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0
+}
+
+const logScope = (branches: LogBranches | undefined): string[] => {
+  if (branches === "current") return ["HEAD"]
+  if (branches === "local") return ["--branches"]
+  return ["--all"]
+}
+
+const parseLogRefs = (decorations: string, remotes: readonly string[]): CommitRef[] => {
+  if (!decorations.trim()) return []
+  return decorations.split(",").flatMap((raw): CommitRef[] => {
+    const item = raw.trim()
+    if (!item) return []
+    if (item.startsWith("HEAD -> ")) {
+      const name = item.slice("HEAD -> ".length)
+      return name ? [{ name, kind: "head" as const }] : []
+    }
+    if (item === "HEAD") return [{ name: "HEAD", kind: "head" as const }]
+    if (item.startsWith("tag: ")) {
+      const name = item.slice("tag: ".length)
+      return name ? [{ name, kind: "tag" as const }] : []
+    }
+    if (item.includes(" -> ")) return []
+    const remote = remotes.find((name) => item.startsWith(`${name}/`))
+    return [{ name: item, kind: remote ? ("remote" as const) : ("local" as const) }]
+  })
+}
+
+const parseLogCommits = (text: string, remotes: readonly string[]): CommitSummary[] =>
+  text.split("\x1e").flatMap((record) => {
+    const line = record.replace(/^\r?\n/, "").replace(/\r?\n$/, "")
+    if (!line) return []
+    const [hash, shortHash, parents, authorName, authorEmail, timestamp, decorations, subject] = line.split("\x1f")
+    if (!hash || !shortHash) return []
+    const parsed = Number.parseInt(timestamp ?? "", 10)
+    return [
+      {
+        hash,
+        shortHash,
+        parents: (parents ?? "").split(/\s+/).filter(Boolean),
+        subject: subject ?? "",
+        authorName: authorName ?? "",
+        authorEmail: authorEmail ?? "",
+        timestamp: Number.isFinite(parsed) ? parsed : 0,
+        refs: parseLogRefs(decorations ?? "", remotes),
+      } satisfies CommitSummary,
+    ]
+  })
+
+const matchesSearch = (commit: CommitSummary, search: string) =>
+  commit.subject.toLowerCase().includes(search) ||
+  commit.hash.toLowerCase().includes(search) ||
+  commit.shortHash.toLowerCase().includes(search) ||
+  commit.authorName.toLowerCase().includes(search) ||
+  commit.authorEmail.toLowerCase().includes(search)
+
+const readLog = Effect.fnUntraced(function* (ctx: Ctx, options?: LogOptions) {
+  const limit = clampLogLimit(options?.limit)
+  const search = options?.search?.trim().toLowerCase() || undefined
+  const scope = logScope(options?.branches)
+  const remotes = yield* ctx.git.remotes(ctx.worktree)
+  const batch = limit + 1
+  const commits: CommitSummary[] = []
+  let offset = parseLogCursor(options?.cursor)
+  let nextCursor: string | undefined
+  while (nextCursor === undefined) {
+    const result = yield* ctx.git.log(ctx.worktree, [
+      "--date-order",
+      ...scope,
+      `--format=${LOG_FORMAT}`,
+      "-n",
+      String(batch),
+      `--skip=${offset}`,
+    ])
+    if (result.exitCode !== 0) break
+    const rows = parseLogCommits(result.text(), remotes)
+    if (rows.length === 0) break
+    let done = false
+    for (const [index, row] of rows.entries()) {
+      if (search && !matchesSearch(row, search)) continue
+      if (commits.length === limit) {
+        nextCursor = String(offset + index)
+        done = true
+        break
+      }
+      commits.push(row)
+    }
+    if (done) break
+    if (rows.length < batch) break
+    offset += rows.length
+  }
+  return { commits, nextCursor }
+})
+
+interface WorktreeEntry {
+  readonly directory: string
+  readonly head?: string
+  readonly branch?: string
+  readonly isMain: boolean
+}
+
+const parseWorktrees = (text: string): WorktreeEntry[] =>
+  text.split(/\r?\n\r?\n/).flatMap((block, index) => {
+    const lines = block
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    if (lines.length === 0) return []
+    let directory: string | undefined
+    let head: string | undefined
+    let branch: string | undefined
+    let detached = false
+    let bare = false
+    for (const line of lines) {
+      if (line.startsWith("worktree ")) directory = path.resolve(line.slice("worktree ".length))
+      if (line.startsWith("HEAD ")) {
+        const value = line.slice("HEAD ".length)
+        if (!/^0+$/.test(value)) head = value
+      }
+      if (line.startsWith("branch ")) branch = line.slice("branch ".length).replace(/^refs\/heads\//, "")
+      if (line === "detached") detached = true
+      if (line === "bare") bare = true
+    }
+    if (!directory || bare) return []
+    return [
+      {
+        directory,
+        ...(head !== undefined ? { head } : {}),
+        ...(branch !== undefined && !detached ? { branch } : {}),
+        isMain: index === 0,
+      },
+    ]
+  })
+
+const readWorktrees = Effect.fnUntraced(function* (ctx: Ctx) {
+  const result = yield* ctx.git.worktreeList(ctx.worktree)
+  if (result.exitCode !== 0) return [] as WorktreeHead[]
+  return yield* Effect.forEach(
+    parseWorktrees(result.text()),
+    (entry) =>
+      Effect.gen(function* () {
+        const [status, stats] = yield* Effect.all(
+          [ctx.git.status(entry.directory), ctx.git.worktreeStats(entry.directory)],
+          { concurrency: 2 },
+        )
+        const additions = stats.reduce((sum, item) => sum + item.additions, 0)
+        const deletions = stats.reduce((sum, item) => sum + item.deletions, 0)
+        return {
+          directory: entry.directory,
+          ...(entry.branch !== undefined ? { branch: entry.branch } : {}),
+          ...(entry.head !== undefined ? { head: entry.head } : {}),
+          isMain: entry.isMain,
+          dirtyCount: status.length,
+          additions,
+          deletions,
+        } satisfies WorktreeHead
+      }),
+    { concurrency: 4 },
+  )
+})
+
+const commitFileStatus = (code: string): CommitFileStatus => {
+  const kind = code.charAt(0).toUpperCase()
+  if (kind === "A") return "A"
+  if (kind === "D") return "D"
+  if (kind === "R") return "R"
+  return "M"
+}
+
+const parseCommit = (text: string) => {
+  const sep = text.indexOf("\x1e")
+  const header = sep === -1 ? text : text.slice(0, sep)
+  const fields = header.split("\x1f")
+  const hash = fields[0]
+  if (!hash) return
+  const parsed = Number.parseInt(fields[3] ?? "", 10)
+  const body = fields.slice(5).join("\x1f").trim()
+  const files = (sep === -1 ? "" : text.slice(sep + 1))
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .flatMap((line) => {
+      const parts = line.split("\t")
+      const code = parts[0]
+      const file = parts.at(-1)
+      if (!code || !file || parts.length < 2) return []
+      return [{ path: file, status: commitFileStatus(code) }]
+    })
+  return {
+    hash,
+    parents: (fields[1] ?? "").split(/\s+/).filter(Boolean),
+    subject: fields[4] ?? "",
+    body,
+    authorName: fields[2] ?? "",
+    timestamp: Number.isFinite(parsed) ? parsed : 0,
+    files,
+  }
+}
+
+const parseNumstat = (text: string) => {
+  const tokens = text.split("\0")
+  const out = new Map<string, { additions: number; deletions: number }>()
+  let index = 0
+  while (index < tokens.length) {
+    const token = tokens[index++]
+    if (!token) continue
+    const parts = token.split("\t")
+    if (parts.length < 3) continue
+    let file = parts.slice(2).join("\t")
+    if (!file) {
+      index++
+      file = tokens[index++] ?? ""
+    }
+    if (!file) continue
+    out.set(file, { additions: count(parts[0]), deletions: count(parts[1]) })
+  }
+  return out
+}
+
+const readCommit = Effect.fnUntraced(function* (ctx: Ctx, hash: string) {
+  if (!COMMIT_HASH.test(hash)) return yield* new DiffError({ message: "Invalid commit hash" })
+  const [meta, numstat, patch] = yield* Effect.all(
+    [
+      ctx.git.show(ctx.worktree, [`--format=${COMMIT_FORMAT}`, "--name-status", hash, "--"]),
+      ctx.git.show(ctx.worktree, ["--format=", "--numstat", "-z", hash, "--"]),
+      ctx.git.show(ctx.worktree, ["--format=", "--patch", "-U3", hash, "--"], {
+        maxOutputBytes: MAX_TOTAL_PATCH_BYTES,
+      }),
+    ],
+    { concurrency: 3 },
+  )
+  if (meta.exitCode !== 0) return yield* new DiffError({ message: `Commit not found: ${hash}` })
+  const parsed = parseCommit(meta.text())
+  if (!parsed) return yield* new DiffError({ message: `Commit not found: ${hash}` })
+  const stats = parseNumstat(numstat.text())
+  const patches = chunksByFile({ text: patch.text(), truncated: patch.truncated }, () => undefined)
+  const files: CommitFile[] = []
+  let total = 0
+  let capped = false
+  for (const row of parsed.files.toSorted((a, b) => a.path.localeCompare(b.path))) {
+    const stat = stats.get(row.path)
+    const chunk = patches.get(row.path)
+    const base = {
+      path: row.path,
+      status: row.status,
+      additions: stat?.additions ?? 0,
+      deletions: stat?.deletions ?? 0,
+    }
+    if (capped || chunk === undefined) {
+      files.push(base)
+      continue
+    }
+    const bytes = Buffer.byteLength(chunk)
+    if (bytes > MAX_PATCH_BYTES) {
+      files.push(base)
+      continue
+    }
+    if (total + bytes > MAX_TOTAL_PATCH_BYTES) {
+      capped = true
+      files.push(base)
+      continue
+    }
+    total += bytes
+    files.push({ ...base, patch: chunk })
+  }
+  return {
+    hash: parsed.hash,
+    parents: parsed.parents,
+    subject: parsed.subject,
+    ...(parsed.body ? { body: parsed.body } : {}),
+    authorName: parsed.authorName,
+    timestamp: parsed.timestamp,
+    files,
+  } satisfies CommitDetail
 })

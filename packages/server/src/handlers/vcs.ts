@@ -103,5 +103,33 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
           }),
         ),
       )
+      .handle("vcs.log", (ctx) =>
+        response(
+          Effect.gen(function* () {
+            const vcs = yield* Vcs.Service
+            return yield* vcs
+              .log({
+                limit: ctx.query.limit,
+                cursor: ctx.query.cursor,
+                search: ctx.query.search,
+                branches: ctx.query.branches,
+              })
+              .pipe(Effect.mapError((error) => new ServiceUnavailableError({ service: "vcs", message: error.message })))
+          }),
+        ),
+      )
+      .handle("vcs.commit", (ctx) =>
+        response(
+          Effect.gen(function* () {
+            const hash = ctx.query.hash
+            if (!/^[0-9a-f]{4,40}$/i.test(hash))
+              return yield* new InvalidRequestError({ message: "Invalid commit hash", field: "hash" })
+            const vcs = yield* Vcs.Service
+            return yield* vcs
+              .commit(hash)
+              .pipe(Effect.mapError((error) => new ServiceUnavailableError({ service: "vcs", message: error.message })))
+          }),
+        ),
+      )
   }),
 )

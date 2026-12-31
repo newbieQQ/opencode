@@ -5,7 +5,23 @@ import { Cause, Context, Effect, FiberSet, Layer, Schema, Semaphore, Stream } fr
 import type { VcsDefinition, VcsEditor } from "@opencode/plugin/effect/vcs"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { FileSystem } from "@opencode/schema/filesystem"
-import { Base, BranchList, FileStatus, Info, Mode, Untracked } from "@opencode/schema/vcs"
+import {
+  Base,
+  BranchList,
+  CommitDetail,
+  CommitFile,
+  CommitFileStatus,
+  CommitLog,
+  CommitRef,
+  CommitRefKind,
+  CommitSummary,
+  FileStatus,
+  Info,
+  LogBranches,
+  Mode,
+  Untracked,
+  WorktreeHead,
+} from "@opencode/schema/vcs"
 import { VcsEvent } from "@opencode/schema/vcs-event"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -16,7 +32,23 @@ import { Bus } from "./bus.js"
 import { State } from "./state.js"
 import { emptyPatch, MAX_TOTAL_PATCH_BYTES, PATCH_CONTEXT_LINES } from "./vcs/patch.js"
 
-export { Base, BranchList, FileStatus, Info, Mode, Untracked }
+export {
+  Base,
+  BranchList,
+  CommitDetail,
+  CommitFile,
+  CommitFileStatus,
+  CommitLog,
+  CommitRef,
+  CommitRefKind,
+  CommitSummary,
+  FileStatus,
+  Info,
+  LogBranches,
+  Mode,
+  Untracked,
+  WorktreeHead,
+}
 
 export class DiffError extends Schema.TaggedError<DiffError>()("Vcs.DiffError", {
   message: Schema.String,
@@ -37,16 +69,27 @@ export interface BranchOptions {
   readonly limit?: number
 }
 
+export interface LogOptions {
+  readonly limit?: number
+  readonly cursor?: string
+  readonly search?: string
+  readonly branches?: LogBranches
+}
+
 export interface Adapter {
   readonly info: () => Effect.Effect<Info>
   readonly base?: () => Effect.Effect<Base | null, DiffError>
   readonly branches: (options?: BranchOptions) => Effect.Effect<BranchList>
   readonly status: () => Effect.Effect<FileStatus[]>
   readonly diff: (mode: Mode, options?: DiffOptions) => Effect.Effect<FileDiff.Info[], DiffError>
+  readonly log?: (options?: LogOptions) => Effect.Effect<CommitLog, DiffError>
+  readonly commit?: (hash: string) => Effect.Effect<CommitDetail, DiffError>
 }
 
 export interface Interface extends Adapter, State.Transformable<VcsEditor> {
   readonly base: () => Effect.Effect<Base | null, DiffError>
+  readonly log: (options?: LogOptions) => Effect.Effect<CommitLog, DiffError>
+  readonly commit: (hash: string) => Effect.Effect<CommitDetail, DiffError>
   readonly initialize: (providerID: string) => Effect.Effect<void, InitializeError>
 }
 
@@ -80,6 +123,8 @@ const layer = Layer.effect(
     const decodeBranches = Schema.decodeUnknownEffect(BranchList)
     const decodeStatus = Schema.decodeUnknownEffect(Schema.mutable(Schema.Array(FileStatus)))
     const decodeDiff = Schema.decodeUnknownEffect(Schema.Array(FileDiff.Info))
+    const decodeLog = Schema.decodeUnknownEffect(Schema.toType(CommitLog))
+    const decodeCommit = Schema.decodeUnknownEffect(Schema.toType(CommitDetail))
     const state: State.Interface<Data, VcsEditor> = State.create<Data, VcsEditor>({
       name: "vcs",
       initial: () => ({ providers: new Map() }),
@@ -107,7 +152,17 @@ const layer = Layer.effect(
               ),
         ),
       )
-    const review = <A>(provider: VcsDefinition, operation: "base" | "diff", effect: Effect.Effect<A, unknown>) =>
+    const reviewFailure = (operation: "base" | "diff" | "log" | "commit") => {
+      if (operation === "base") return "VCS provider could not resolve a review base"
+      if (operation === "diff") return "VCS provider could not produce a diff"
+      if (operation === "log") return "VCS provider could not read the commit log"
+      return "VCS provider could not read the commit"
+    }
+    const review = <A>(
+      provider: VcsDefinition,
+      operation: "base" | "diff" | "log" | "commit",
+      effect: Effect.Effect<A, unknown>,
+    ) =>
       effect.pipe(
         Effect.catchCause((cause) => {
           if (Cause.hasInterrupts(cause)) return Effect.failCause(cause).pipe(Effect.orDie)
@@ -115,14 +170,7 @@ const layer = Layer.effect(
           return Effect.logWarning("vcs provider failed", { provider: provider.id, operation, cause }).pipe(
             Effect.andThen(
               Effect.fail(
-                error instanceof DiffError
-                  ? error
-                  : new DiffError({
-                      message:
-                        operation === "base"
-                          ? "VCS provider could not resolve a review base"
-                          : "VCS provider could not produce a diff",
-                    }),
+                error instanceof DiffError ? error : new DiffError({ message: reviewFailure(operation) }),
               ),
             ),
           )
@@ -261,6 +309,32 @@ const layer = Layer.effect(
           total += bytes
           return row
         })
+      }),
+      log: Effect.fn("Vcs.log")(function* (options?: LogOptions) {
+        const provider = selected()
+        if (!provider?.log) return { commits: [], worktrees: [] }
+        return yield* review(
+          provider,
+          "log",
+          provider
+            .log({
+              ...scope,
+              ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+              ...(options?.cursor !== undefined ? { cursor: options.cursor } : {}),
+              ...(options?.search !== undefined ? { search: options.search } : {}),
+              ...(options?.branches !== undefined ? { branches: options.branches } : {}),
+            })
+            .pipe(Effect.flatMap(decodeLog)),
+        )
+      }),
+      commit: Effect.fn("Vcs.commit")(function* (hash: string) {
+        const provider = selected()
+        if (!provider?.commit) return yield* new DiffError({ message: "VCS provider does not support commit details" })
+        return yield* review(
+          provider,
+          "commit",
+          provider.commit({ ...scope, hash }).pipe(Effect.flatMap(decodeCommit)),
+        )
       }),
     })
   }),
