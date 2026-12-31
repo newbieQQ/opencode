@@ -24,12 +24,22 @@ const STYLE_FILTER_ROW = Object.freeze({ w: "full", gap: 4, align: "center", wra
 const STYLE_LIST = Object.freeze({ w: "full", grow: 1, minH: 0, scrollY: true });
 const STYLE_ROWS = Object.freeze({ w: "full", py: 4 });
 const STYLE_FOOTER = Object.freeze({ w: "full", shrink: false, py: 8, align: "center" });
-const STYLE_ROW = Object.freeze({ w: "full", h: graph.ROW_HEIGHT, gap: 8, align: "center", px: 8, hover: "surface-hover" });
-const STYLE_SUBJECT = Object.freeze({ size: 13, lineHeight: 18, color: "text-base", truncate: true, shrink: true, minW: 0 });
+const STYLE_ROW = Object.freeze({ w: "full", h: graph.ROW_HEIGHT, gap: 6, align: "center", px: 8, hover: "surface-hover" });
+const STYLE_SUBJECT = Object.freeze({
+    size: 13,
+    lineHeight: 18,
+    color: "text-base",
+    noWrap: true,
+    truncate: true,
+    grow: 1,
+    shrink: true,
+    minW: 0,
+});
 const STYLE_META = Object.freeze({ size: 11, lineHeight: 14, color: "text-weak", truncate: true, shrink: true, minW: 0 });
-const STYLE_HASH = Object.freeze({ size: 11, lineHeight: 14, color: "text-weaker", mono: true, shrink: false });
-const STYLE_PILL = Object.freeze({ px: 5, py: 1, radius: 4, align: "center", shrink: false, gap: 4 });
-const STYLE_PILL_TEXT = Object.freeze({ size: 10, lineHeight: 13, color: "text-weak", truncate: true, shrink: true, minW: 0 });
+const STYLE_HASH = Object.freeze({ size: 11, lineHeight: 14, color: "text-weaker", mono: true, noWrap: true, shrink: false });
+const STYLE_TIME = Object.freeze({ size: 11, lineHeight: 14, color: "text-weaker", tabular: true, noWrap: true, shrink: false });
+const STYLE_PILL = Object.freeze({ px: 5, py: 1, radius: 4, align: "center", shrink: true, minW: 0, maxW: 120, gap: 4 });
+const STYLE_PILL_TEXT = Object.freeze({ size: 10, lineHeight: 13, color: "text-weak", noWrap: true, truncate: true, shrink: true, minW: 0 });
 const STYLE_INSPECTOR = Object.freeze({ w: "full", shrink: false, gap: 6, px: 10, py: 8, fill: "surface-1" });
 const STYLE_INSPECTOR_TITLE = Object.freeze({
     size: 13,
@@ -291,13 +301,14 @@ module.exports = plugin.defineWindow((ctx) => {
             return { ok: false, error: why };
         }
         const body = res.json && typeof res.json === "object" ? res.json : {};
-        const commits = Array.isArray(body.commits)
-            ? body.commits.filter((commit) => commit && typeof commit.hash === "string" && commit.hash !== "")
+        const payload = body && body.data && typeof body.data === "object" ? body.data : body;
+        const commits = Array.isArray(payload.commits)
+            ? payload.commits.filter((commit) => commit && typeof commit.hash === "string" && commit.hash !== "")
             : [];
-        const worktrees = Array.isArray(body.worktrees)
-            ? body.worktrees.filter((wt) => wt && typeof wt.directory === "string")
+        const worktrees = Array.isArray(payload.worktrees)
+            ? payload.worktrees.filter((wt) => wt && typeof wt.directory === "string")
             : [];
-        const nextCursor = typeof body.nextCursor === "string" && body.nextCursor !== "" ? body.nextCursor : null;
+        const nextCursor = typeof payload.nextCursor === "string" && payload.nextCursor !== "" ? payload.nextCursor : null;
         return { ok: true, commits, worktrees, nextCursor };
     }
 
@@ -338,13 +349,14 @@ module.exports = plugin.defineWindow((ctx) => {
 
     function dispatch(event) {
         if (disposed) return;
+        const prevSearchEmpty = state.search === "";
         const [next, effects] = machine.step(state, event);
         if (next === state && effects.length === 0) return;
         state = next;
         for (const effect of effects) runEffect(effect);
-        // Typing only changes the query; the host-owned field and the debounced fetch need no
-        // immediate redraw of the commit rows.
-        if (event.type !== "search.changed") changed.Fire();
+        // Typing only changes the query; avoid redrawing commit rows on every keystroke, except
+        // when crossing empty/non-empty so `clearable` updates immediately.
+        if (event.type !== "search.changed" || prevSearchEmpty !== (state.search === "")) changed.Fire();
     }
 
     function ensureShown(directory) {
@@ -402,8 +414,20 @@ module.exports = plugin.defineWindow((ctx) => {
         return basename(wt.directory) || I18n.T("worktree.label");
     }
 
+    function formatRelativeTime(timestamp) {
+        if (typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp <= 0) return "";
+        const diffSec = Math.max(0, Math.floor(Date.now() / 1000 - timestamp));
+        if (diffSec < 60) return I18n.RelativeTime(-diffSec, "second");
+        if (diffSec < 3600) return I18n.RelativeTime(-Math.floor(diffSec / 60), "minute");
+        if (diffSec < 86400) return I18n.RelativeTime(-Math.floor(diffSec / 3600), "hour");
+        if (diffSec < 604800) return I18n.RelativeTime(-Math.floor(diffSec / 86400), "day");
+        if (diffSec < 2592000) return I18n.RelativeTime(-Math.floor(diffSec / 604800), "week");
+        if (diffSec < 31536000) return I18n.RelativeTime(-Math.floor(diffSec / 2592000), "month");
+        return I18n.RelativeTime(-Math.floor(diffSec / 31536000), "year");
+    }
+
     function renderRefs(row, refs) {
-        const shown = refs.slice(0, 3);
+        const shown = refs.slice(0, 2);
         const nodes = shown.map((ref, index) => {
             const kind = ref && typeof ref.kind === "string" ? ref.kind : "local";
             const fill = kind === "head" ? "accent-subtle" : kind === "tag" ? "status-warning-bg" : "surface-2";
@@ -422,7 +446,7 @@ module.exports = plugin.defineWindow((ctx) => {
     function renderWorktreeChip(row, wt) {
         const st = worktreeState(wt);
         const children = [
-            ui.box({ key: `git-graph-wt-dot-${row.hash}`, w: 6, h: 6, radius: 3, fill: graph.worktreeColor(st) }),
+            ui.box({ key: `git-graph-wt-dot-${row.hash}`, w: 6, h: 6, radius: 3, fill: graph.worktreeColor(st), shrink: false }),
             ui.text(worktreeLabel(wt), STYLE_PILL_TEXT, { key: `git-graph-wt-label-${row.hash}`, color: "text-strong" }),
         ];
         if (typeof wt.dirtyCount === "number" && wt.dirtyCount > 0) {
@@ -448,25 +472,24 @@ module.exports = plugin.defineWindow((ctx) => {
             key: `git-graph-canvas-${row.hash}`,
             w: width,
             h: graph.ROW_HEIGHT,
+            shrink: false,
             viewBox: [0, 0, width, graph.ROW_HEIGHT],
             shapes: graph.buildRowCanvasOps(rowView, layout, wtState),
         });
         const subject = typeof row.subject === "string" && row.subject !== "" ? row.subject : row.shortHash || row.hash;
         const refs = Array.isArray(row.refs) ? row.refs : [];
-        const meta = [ui.text(row.shortHash || "", STYLE_HASH, { key: `git-graph-hash-${row.hash}` })];
-        if (refs.length > 0) meta.push(renderRefs(row, refs));
-        if (worktree) meta.push(renderWorktreeChip(row, worktree));
+        const relTime = formatRelativeTime(row.timestamp);
+        const rowChildren = [graphNode];
+        if (worktree) rowChildren.push(renderWorktreeChip(row, worktree));
+        if (refs.length > 0) rowChildren.push(renderRefs(row, refs));
+        rowChildren.push(ui.text(subject, STYLE_SUBJECT, { key: `git-graph-subject-${row.hash}` }));
+        if (row.shortHash) rowChildren.push(ui.text(row.shortHash, STYLE_HASH, { key: `git-graph-hash-${row.hash}` }));
+        if (relTime) rowChildren.push(ui.text(relTime, STYLE_TIME, { key: `git-graph-time-${row.hash}` }));
         return ui.row(STYLE_ROW, {
             key: `git-graph-row-${row.hash}`,
             selected,
             onPress: () => dispatch({ type: "select", hash: row.hash }),
-        }, [
-            graphNode,
-            ui.col({ key: `git-graph-body-${row.hash}`, grow: 1, minW: 0, gap: 1 }, [
-                ui.text(subject, STYLE_SUBJECT, { key: `git-graph-subject-${row.hash}` }),
-                ui.row({ key: `git-graph-meta-${row.hash}`, w: "full", gap: 6, align: "center", shrink: true, minW: 0 }, meta),
-            ]),
-        ]);
+        }, rowChildren);
     }
 
     function renderToolbar() {
@@ -483,9 +506,10 @@ module.exports = plugin.defineWindow((ctx) => {
                 ui.field({
                     key: "git-graph-search",
                     editor: searchEditor,
-                    variant: "filter",
+                    variant: "default",
                     placeholder: I18n.T("toolbar.searchPlaceholder"),
                     icon: "magnifying-glass",
+                    clearable: state.search !== "",
                     grow: 1,
                     minW: 0,
                 }),

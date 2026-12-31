@@ -9,7 +9,7 @@
 //
 // Only SemanticToken colors are emitted, so light, dark and custom themes apply automatically.
 
-const ROW_HEIGHT = 28;
+const ROW_HEIGHT = 32;
 const LANE_WIDTH = 18;
 const PAD_X = 8;
 const NODE_RADIUS = 4;
