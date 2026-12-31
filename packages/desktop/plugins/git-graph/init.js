@@ -1,19 +1,26 @@
 // Official built-in Git Graph plugin: a read-only observability and navigation board for the
-// workspace's commit history. This half ships the side-panel tab (`git-graph:main`), the
-// `session.panel` `+` menu row, the `git-graph.open` command and the pure single-line commit
-// graph drawn through `ui.canvas`. It stays dormant while the tab is hidden and revalidates on
-// server events with a debounce that preserves selection and scroll offset.
+// workspace's commit history and live Worktrees. Ships the side-panel tab (`git-graph:main`), the
+// `session.panel` `+` menu row, the `git-graph.open` command, pure single-line `ui.canvas` graph
+// rows with Worktree pills + hoverable agent chips, hover agent popover, and the read-only bottom
+// inspector (Worktree Summary Card, expandable subagent rows, changed files & `ui.diffView` preview).
+// Stays dormant while hidden and revalidates on server events while preserving selection & scroll.
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 const graph = require("./graph-layout");
+const worktreeModel = require("./worktree-model");
+const inspector = require("./inspector");
 
 const TAB = "main";
+const POPOVER_AGENTS = "worktree-agents";
 const SCROLL_KEY = "git-graph:scroll";
 const PAGE_SIZE = 100;
 const REQUEST_TIMEOUT_S = 15;
 const REVALIDATE_DELAY_S = 0.6;
 const QUERY_DELAY_S = 0.25;
+const HOVER_POPOVER_DELAY_S = 0.16;
+const MAX_COMMIT_CACHE = 32;
+const MAX_DIFF_DOC_CACHE = 8;
 const BRANCH_FILTERS = Object.freeze(["all", "current", "local"]);
 
 // Frozen styles are decoded once by the host and shared by every node built from them.
@@ -39,26 +46,26 @@ const STYLE_META = Object.freeze({ size: 11, lineHeight: 14, color: "text-weak",
 const STYLE_HASH = Object.freeze({ size: 11, lineHeight: 14, color: "text-weaker", mono: true, noWrap: true, shrink: false });
 const STYLE_TIME = Object.freeze({ size: 11, lineHeight: 14, color: "text-weaker", tabular: true, noWrap: true, shrink: false });
 const STYLE_PILL = Object.freeze({ px: 5, py: 1, radius: 4, align: "center", shrink: true, minW: 0, maxW: 120, gap: 4 });
-const STYLE_PILL_TEXT = Object.freeze({ size: 10, lineHeight: 13, color: "text-weak", noWrap: true, truncate: true, shrink: true, minW: 0 });
-const STYLE_INSPECTOR = Object.freeze({ w: "full", shrink: false, gap: 6, px: 10, py: 8, fill: "surface-1" });
-const STYLE_INSPECTOR_TITLE = Object.freeze({
-    size: 13,
-    weight: "medium",
-    lineHeight: 18,
-    color: "text-strong",
-    truncate: true,
-    shrink: true,
-    minW: 0,
-    grow: 1,
+const STYLE_AGENT_CHIP = Object.freeze({
+    px: 5,
+    py: 1,
+    radius: 4,
+    align: "center",
+    shrink: false,
+    maxW: 128,
+    gap: 4,
+    hover: "surface-hover",
+    press: "surface-press",
 });
+const STYLE_PILL_TEXT = Object.freeze({ size: 10, lineHeight: 13, color: "text-weak", noWrap: true, truncate: true, shrink: true, minW: 0 });
 const STYLE_STATE = Object.freeze({ w: "full", grow: 1, center: true, gap: 8, px: 16, py: 24 });
 const STYLE_STATE_TEXT = Object.freeze({ size: 13, lineHeight: 18, color: "text-weak", wrap: true, textAlign: "center" });
 const STYLE_STATE_DETAIL = Object.freeze({ size: 11, lineHeight: 15, color: "text-weaker", wrap: true, textAlign: "center" });
 const STYLE_BANNER = Object.freeze({ w: "full", shrink: false, gap: 6, px: 10, py: 6, align: "center", fill: "status-warning-bg" });
 
-// The data lifecycle state machine. Every transition returns `[nextState, effects]`; effects are
-// run by the plugin outside the transition. `requestSeq` is monotonic so a late answer from an
-// older request or directory is dropped.
+// The data & inspector lifecycle state machine. Every transition returns `[nextState, effects]`;
+// effects are run by the plugin outside the transition. `requestSeq` is monotonic so a late answer
+// from an older request or directory is dropped.
 const machine = Object.freeze({
     initial() {
         return {
@@ -71,6 +78,12 @@ const machine = Object.freeze({
             search: "",
             branchesFilter: "all",
             inspectorOpen: false,
+            agentsFoldOpen: true,
+            filesFoldOpen: true,
+            expandedAgentIds: {},
+            hoveredCommitHash: null,
+            activeDiffFile: null,
+            diffMode: "unified",
             requestSeq: 0,
             error: null,
         };
@@ -86,20 +99,19 @@ const machine = Object.freeze({
             const base = sameDirectory
                 ? state
                 : { ...machine.initial(), search: state.search, branchesFilter: state.branchesFilter };
-            return [
-                { ...base, status: "loading", directory, requestSeq: seq, error: null },
-                [
-                    {
-                        type: "fetch",
-                        seq,
-                        directory,
-                        search: state.search,
-                        branchesFilter: state.branchesFilter,
-                        cursor: null,
-                        append: false,
-                    },
-                ],
+            const effects = [
+                {
+                    type: "fetch",
+                    seq,
+                    directory,
+                    search: state.search,
+                    branchesFilter: state.branchesFilter,
+                    cursor: null,
+                    append: false,
+                },
             ];
+            if (!sameDirectory) effects.unshift({ type: "clear-caches" });
+            return [{ ...base, status: "loading", directory, requestSeq: seq, error: null }, effects];
         }
         if (event.type === "refresh") {
             const seq = state.requestSeq + 1;
@@ -190,15 +202,91 @@ const machine = Object.freeze({
         }
         if (event.type === "select") {
             if (typeof event.hash !== "string" || event.hash === "") return [state, []];
-            if (state.selectedHash === event.hash && state.inspectorOpen) return [state, []];
-            return [{ ...state, selectedHash: event.hash, inspectorOpen: true }, []];
+            const sameHash = state.selectedHash === event.hash;
+            if (sameHash && state.inspectorOpen) return [state, []];
+            return [
+                {
+                    ...state,
+                    selectedHash: event.hash,
+                    inspectorOpen: true,
+                    activeDiffFile: sameHash ? state.activeDiffFile : null,
+                },
+                [{ type: "ensure-commit-detail", hash: event.hash }],
+            ];
+        }
+        if (event.type === "select-agent") {
+            if (typeof event.hash !== "string" || event.hash === "" || typeof event.sessionId !== "string" || event.sessionId === "") {
+                return [state, []];
+            }
+            const sameHash = state.selectedHash === event.hash;
+            const expandedAgentIds = { ...state.expandedAgentIds, [event.sessionId]: true };
+            return [
+                {
+                    ...state,
+                    selectedHash: event.hash,
+                    inspectorOpen: true,
+                    agentsFoldOpen: true,
+                    expandedAgentIds,
+                    activeDiffFile: sameHash ? state.activeDiffFile : null,
+                },
+                [
+                    { type: "ensure-commit-detail", hash: event.hash },
+                    { type: "ensure-subagent-detail", sessionId: event.sessionId, stamp: event.stamp },
+                ],
+            ];
         }
         if (event.type === "inspector.closed") {
             if (!state.inspectorOpen) return [state, []];
             return [{ ...state, inspectorOpen: false }, []];
         }
         if (event.type === "inspector.toggled") {
-            return [{ ...state, inspectorOpen: !state.inspectorOpen }, []];
+            const nextOpen = !state.inspectorOpen;
+            const effects =
+                nextOpen && state.selectedHash ? [{ type: "ensure-commit-detail", hash: state.selectedHash }] : [];
+            return [{ ...state, inspectorOpen: nextOpen }, effects];
+        }
+        if (event.type === "agents-fold.toggled") {
+            const open = Boolean(event.open);
+            if (state.agentsFoldOpen === open) return [state, []];
+            return [{ ...state, agentsFoldOpen: open }, []];
+        }
+        if (event.type === "files-fold.toggled") {
+            const open = Boolean(event.open);
+            if (state.filesFoldOpen === open) return [state, []];
+            const effects =
+                open && state.selectedHash ? [{ type: "ensure-commit-detail", hash: state.selectedHash }] : [];
+            return [{ ...state, filesFoldOpen: open }, effects];
+        }
+        if (event.type === "agent.toggled") {
+            if (typeof event.sessionId !== "string" || event.sessionId === "") return [state, []];
+            const nextExpanded = { ...state.expandedAgentIds };
+            const opening = !nextExpanded[event.sessionId];
+            if (opening) {
+                nextExpanded[event.sessionId] = true;
+            } else {
+                delete nextExpanded[event.sessionId];
+            }
+            const effects = opening
+                ? [{ type: "ensure-subagent-detail", sessionId: event.sessionId, stamp: event.stamp }]
+                : [];
+            return [{ ...state, expandedAgentIds: nextExpanded }, effects];
+        }
+        if (event.type === "diff-file.selected") {
+            if (typeof event.path !== "string" || event.path === "") return [state, []];
+            const nextFile = state.activeDiffFile === event.path ? null : event.path;
+            return [{ ...state, activeDiffFile: nextFile }, []];
+        }
+        if (event.type === "diff-file.closed") {
+            if (!state.activeDiffFile) return [state, []];
+            return [{ ...state, activeDiffFile: null }, []];
+        }
+        if (event.type === "diff-mode.toggled") {
+            return [{ ...state, diffMode: state.diffMode === "split" ? "unified" : "split" }, []];
+        }
+        if (event.type === "hover.changed") {
+            const hash = typeof event.hash === "string" && event.hash !== "" ? event.hash : null;
+            if (state.hoveredCommitHash === hash) return [state, []];
+            return [{ ...state, hoveredCommitHash: hash }, []];
         }
         return [state, []];
     },
@@ -215,17 +303,17 @@ function appendCommits(existing, incoming) {
     return out;
 }
 
-function basename(path) {
-    if (typeof path !== "string" || path === "") return "";
-    const parts = path.split(/[\\/]+/).filter(Boolean);
-    return parts.length > 0 ? parts[parts.length - 1] : "";
-}
-
-function worktreeState(wt) {
-    if (!wt) return null;
-    if (wt.isMain) return { status: "current" };
-    if (typeof wt.dirtyCount === "number" && wt.dirtyCount > 0) return { status: "running" };
-    return { status: "done" };
+function touchLru(cache, key, maxEntries, onEvict) {
+    const idx = cache.order.indexOf(key);
+    if (idx !== -1) cache.order.splice(idx, 1);
+    cache.order.push(key);
+    while (cache.order.length > maxEntries) {
+        const oldest = cache.order.shift();
+        if (oldest === key) continue;
+        const removed = cache.map.get(oldest);
+        cache.map.delete(oldest);
+        if (onEvict && removed !== undefined) onEvict(removed, oldest);
+    }
 }
 
 module.exports = plugin.defineWindow((ctx) => {
@@ -234,21 +322,47 @@ module.exports = plugin.defineWindow((ctx) => {
     const Server = ctx.GetService("Server");
     const Layout = ctx.GetService("Layout");
     const Theme = ctx.GetService("Theme");
+    const Popover = ctx.GetService("Popover");
+    const Tabs = ctx.GetService("Tabs");
+    const Diff = ctx.GetService("Diff");
+    const Contracts = ctx.GetService("Contracts");
+    const App = ctx.GetService("App");
+    const reviewChanges = Contracts.Use("review.changes");
     const changed = ctx.CreateSignal();
     const searchEditor = ctx.CreateEditor("");
 
     let state = { ...machine.initial(), search: searchEditor.Text() };
     let disposed = false;
     let debounceHandle = null;
+    let hoverTimerHandle = null;
+    let hoverPendingHash = null;
     let showScheduled = false;
     let wasActive = false;
     let activeSessionId = null;
     let activeDirectory = "";
+    let sessionsVersion = 0;
+    let detailVersion = 0;
     let cachedLayout = null;
-    let cachedWorktrees = null;
+    let cachedWorktreeKey = "";
     let cachedWorktreeMap = null;
     const savedScroll = Layout.ScrollGet(SCROLL_KEY);
-    const env = { scrollOffset: typeof savedScroll === "number" ? savedScroll : 0 };
+
+    const commitDetailCache = { map: new Map(), order: [] };
+    const diffDocCache = { map: new Map(), order: [] };
+
+    const env = {
+        scrollOffset: typeof savedScroll === "number" ? savedScroll : 0,
+        Server,
+        Diff,
+        task,
+        disposed: false,
+        subagentDetailCache: null,
+        onUpdated() {
+            if (disposed) return;
+            detailVersion += 1;
+            changed.Fire();
+        },
+    };
 
     function sessionDirectory(sessionId) {
         const session = sessionId ? Sessions.Get(sessionId) : Sessions.Routed();
@@ -267,6 +381,37 @@ module.exports = plugin.defineWindow((ctx) => {
             task.cancel(debounceHandle);
             debounceHandle = null;
         }
+    }
+
+    function cancelHoverTimer() {
+        hoverPendingHash = null;
+        if (hoverTimerHandle !== null) {
+            task.cancel(hoverTimerHandle);
+            hoverTimerHandle = null;
+        }
+    }
+
+    function closeDiffDoc(doc) {
+        if (doc && typeof doc.Close === "function") {
+            try {
+                doc.Close();
+            } catch {}
+        }
+    }
+
+    function clearCaches() {
+        cancelHoverTimer();
+        if (Popover && typeof Popover.IsOpen === "function" && Popover.IsOpen(POPOVER_AGENTS)) {
+            Popover.Close();
+        }
+        commitDetailCache.map.clear();
+        commitDetailCache.order.length = 0;
+        worktreeModel.clearSubagentCache(env);
+        for (const doc of diffDocCache.map.values()) closeDiffDoc(doc);
+        diffDocCache.map.clear();
+        diffDocCache.order.length = 0;
+        cachedWorktreeKey = "";
+        cachedWorktreeMap = null;
     }
 
     function scheduleRevalidate(delay) {
@@ -301,7 +446,7 @@ module.exports = plugin.defineWindow((ctx) => {
             return { ok: false, error: why };
         }
         const body = res.json && typeof res.json === "object" ? res.json : {};
-        const payload = body && body.data && typeof body.data === "object" ? body.data : body;
+        const payload = body && typeof body.data === "object" && body.data !== null ? body.data : body;
         const commits = Array.isArray(payload.commits)
             ? payload.commits.filter((commit) => commit && typeof commit.hash === "string" && commit.hash !== "")
             : [];
@@ -312,7 +457,110 @@ module.exports = plugin.defineWindow((ctx) => {
         return { ok: true, commits, worktrees, nextCursor };
     }
 
+    function parseCommitDetail(res) {
+        if (!res || !res.ok) {
+            const why = res && typeof res.error === "string" && res.error !== ""
+                ? res.error
+                : res && typeof res.status === "number" && res.status > 0
+                    ? `HTTP ${res.status}`
+                    : "";
+            return { ok: false, error: why };
+        }
+        const body = res.json && typeof res.json === "object" ? res.json : {};
+        const payload = body && typeof body.data === "object" && body.data !== null ? body.data : body;
+        const files = Array.isArray(payload.files) ? payload.files : [];
+        return { ok: true, detail: { ...payload, files } };
+    }
+
+    function getCommitDetail(hash) {
+        if (!hash) return null;
+        const entry = commitDetailCache.map.get(hash) || null;
+        if (entry) touchLru(commitDetailCache, hash, MAX_COMMIT_CACHE);
+        return entry;
+    }
+
+    function ensureCommitDetail(hash, force) {
+        if (disposed || typeof hash !== "string" || hash === "") return null;
+        const existing = commitDetailCache.map.get(hash);
+        if (!force && existing && (existing.status === "ready" || existing.status === "loading")) {
+            touchLru(commitDetailCache, hash, MAX_COMMIT_CACHE);
+            return existing;
+        }
+        const targetDir = state.directory || activeDirectory;
+        const entry = { status: "loading", detail: existing ? existing.detail : null, error: "", directory: targetDir };
+        commitDetailCache.map.set(hash, entry);
+        touchLru(commitDetailCache, hash, MAX_COMMIT_CACHE);
+        detailVersion += 1;
+        changed.Fire();
+
+        task.spawn(async () => {
+            try {
+                const options = { timeout: REQUEST_TIMEOUT_S };
+                if (targetDir) options.directory = targetDir;
+                const path = `/api/experimental/vcs/commit?hash=${Server.EncodeUri(hash)}`;
+                const res = await Server.RequestAsync("GET", path, null, options);
+                if (disposed) return;
+                const curDir = state.directory || activeDirectory;
+                if (curDir !== targetDir) return;
+                const parsed = parseCommitDetail(res);
+                if (!parsed.ok) {
+                    commitDetailCache.map.set(hash, {
+                        status: "error",
+                        detail: null,
+                        error: parsed.error,
+                        directory: targetDir,
+                    });
+                } else {
+                    commitDetailCache.map.set(hash, {
+                        status: "ready",
+                        detail: parsed.detail,
+                        error: "",
+                        directory: targetDir,
+                    });
+                }
+            } catch (err) {
+                if (disposed) return;
+                const curDir = state.directory || activeDirectory;
+                if (curDir !== targetDir) return;
+                const message = err && typeof err.message === "string" ? err.message : String(err);
+                commitDetailCache.map.set(hash, {
+                    status: "error",
+                    detail: null,
+                    error: message,
+                    directory: targetDir,
+                });
+            }
+            detailVersion += 1;
+            changed.Fire();
+        });
+        return entry;
+    }
+
+    function getDiffDocument(hash, filePath, patch) {
+        if (!hash || !filePath || typeof patch !== "string" || patch === "") return null;
+        if (!Diff || typeof Diff.FromPatch !== "function") return null;
+        const key = `${hash}:${filePath}:${patch.length}`;
+        const cached = diffDocCache.map.get(key);
+        if (cached) {
+            touchLru(diffDocCache, key, MAX_DIFF_DOC_CACHE, closeDiffDoc);
+            return cached;
+        }
+        try {
+            const doc = Diff.FromPatch(patch);
+            if (!doc) return null;
+            diffDocCache.map.set(key, doc);
+            touchLru(diffDocCache, key, MAX_DIFF_DOC_CACHE, closeDiffDoc);
+            return doc;
+        } catch {
+            return null;
+        }
+    }
+
     function runEffect(effect) {
+        if (effect.type === "clear-caches") {
+            clearCaches();
+            return;
+        }
         if (effect.type === "fetch") {
             const seq = effect.seq;
             task.spawn(async () => {
@@ -344,6 +592,14 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         if (effect.type === "schedule-revalidate") {
             scheduleRevalidate(effect.delay);
+            return;
+        }
+        if (effect.type === "ensure-commit-detail") {
+            ensureCommitDetail(effect.hash, false);
+            return;
+        }
+        if (effect.type === "ensure-subagent-detail") {
+            worktreeModel.loadSubagentDetail(env, effect.sessionId, effect.stamp);
         }
     }
 
@@ -354,8 +610,9 @@ module.exports = plugin.defineWindow((ctx) => {
         if (next === state && effects.length === 0) return;
         state = next;
         for (const effect of effects) runEffect(effect);
-        // Typing only changes the query; avoid redrawing commit rows on every keystroke, except
-        // when crossing empty/non-empty so `clearable` updates immediately.
+        // Typing only changes the query and hover tracking only drives the popover overlay; avoid
+        // rebuilding commit rows unless the visible panel state actually changed.
+        if (event.type === "hover.changed") return;
         if (event.type !== "search.changed" || prevSearchEmpty !== (state.search === "")) changed.Fire();
     }
 
@@ -395,23 +652,94 @@ module.exports = plugin.defineWindow((ctx) => {
         return layout;
     }
 
-    function worktreeMapOf(worktrees) {
-        if (cachedWorktreeMap !== null && cachedWorktrees === worktrees) return cachedWorktreeMap;
-        const map = new Map();
-        for (const wt of Array.isArray(worktrees) ? worktrees : []) {
-            if (!wt || typeof wt.head !== "string" || wt.head === "") continue;
-            const current = map.get(wt.head);
-            if (current == null || (current.isMain && !wt.isMain)) map.set(wt.head, wt);
-        }
-        cachedWorktrees = worktrees;
+    function worktreeMapOf(commits, worktrees) {
+        const routed = Sessions.Routed();
+        const routedId = routed ? routed.id : activeSessionId || "";
+        const localeId = I18n.Locale().id;
+        const key = `${state.requestSeq}:${commits.length}:${worktrees.length}:${sessionsVersion}:${routedId}:${localeId}`;
+        if (cachedWorktreeMap !== null && cachedWorktreeKey === key) return cachedWorktreeMap;
+        const sessions = typeof Sessions.List === "function" ? Sessions.List() : [];
+        const map = worktreeModel.attachWorktrees(commits, worktrees, sessions, routedId, {
+            I18n,
+            platform: App ? App.Platform : undefined,
+        });
+        cachedWorktreeKey = key;
         cachedWorktreeMap = map;
         return map;
     }
 
-    function worktreeLabel(wt) {
-        if (wt.isMain) return I18n.T("worktree.main");
-        if (typeof wt.branch === "string" && wt.branch !== "") return wt.branch;
-        return basename(wt.directory) || I18n.T("worktree.label");
+    function openAgentsPopover(hash, anchorKey, toggle) {
+        if (disposed || !Popover) return;
+        dispatch({ type: "hover.changed", hash });
+        const spec = {
+            id: POPOVER_AGENTS,
+            anchorKey,
+            triggerKey: anchorKey,
+            side: "bottom",
+            align: "start",
+            gap: 6,
+            data: { hash },
+        };
+        if (toggle && typeof Popover.Toggle === "function") {
+            Popover.Toggle(spec);
+        } else if (typeof Popover.Open === "function") {
+            Popover.Open(spec);
+        }
+    }
+
+    function handleAgentChipHover(hash, anchorKey, event) {
+        if (disposed || !event) return;
+        if (event.entered) {
+            cancelHoverTimer();
+            hoverPendingHash = hash;
+            hoverTimerHandle = task.delay(HOVER_POPOVER_DELAY_S, () => {
+                hoverTimerHandle = null;
+                if (disposed || hoverPendingHash !== hash || !isVisible()) return;
+                hoverPendingHash = null;
+                openAgentsPopover(hash, anchorKey, false);
+            });
+            return;
+        }
+        if (hoverPendingHash === hash) cancelHoverTimer();
+    }
+
+    function openReviewForSession(sessionId) {
+        if (!sessionId) return;
+        const contract = reviewChanges ? reviewChanges.Get() : null;
+        if (contract && typeof contract.open === "function") {
+            contract.open(sessionId);
+            return;
+        }
+        if (Tabs && typeof Tabs.Open === "function") {
+            Tabs.Open({ sessionId, focus: true });
+        }
+    }
+
+    function openAgentSession(sessionId) {
+        if (!sessionId || !Tabs || typeof Tabs.Open !== "function") return;
+        Tabs.Open({ sessionId, focus: true });
+    }
+
+    function inspectorHandlers() {
+        return {
+            onClose: () => dispatch({ type: "inspector.closed" }),
+            onOpenReview: openReviewForSession,
+            onOpenSession: openAgentSession,
+            onToggleAgentsFold: (open) => dispatch({ type: "agents-fold.toggled", open }),
+            onToggleFilesFold: (open) => dispatch({ type: "files-fold.toggled", open }),
+            onToggleAgent: (sessionId, stamp) => dispatch({ type: "agent.toggled", sessionId, stamp }),
+            onSelectAgent: (hash, sessionId, stamp) => {
+                if (Popover && typeof Popover.Close === "function") Popover.Close();
+                dispatch({ type: "select-agent", hash, sessionId, stamp });
+            },
+            onSelectDiffFile: (hash, path) => dispatch({ type: "diff-file.selected", hash, path }),
+            onCloseDiff: () => dispatch({ type: "diff-file.closed" }),
+            onToggleDiffMode: () => dispatch({ type: "diff-mode.toggled" }),
+            onRetryCommit: (hash) => ensureCommitDetail(hash, true),
+            getCommitDetail,
+            getAgentDetail: (sessionId) => worktreeModel.getSubagentDetail(env, sessionId),
+            getDiffDocument,
+        };
     }
 
     function formatRelativeTime(timestamp) {
@@ -443,30 +771,62 @@ module.exports = plugin.defineWindow((ctx) => {
         return ui.row({ key: `git-graph-refs-${row.hash}`, gap: 4, align: "center", shrink: true, minW: 0 }, nodes);
     }
 
-    function renderWorktreeChip(row, wt) {
-        const st = worktreeState(wt);
+    function renderWorktreeChip(row, wtModel) {
         const children = [
-            ui.box({ key: `git-graph-wt-dot-${row.hash}`, w: 6, h: 6, radius: 3, fill: graph.worktreeColor(st), shrink: false }),
-            ui.text(worktreeLabel(wt), STYLE_PILL_TEXT, { key: `git-graph-wt-label-${row.hash}`, color: "text-strong" }),
+            ui.box({ key: `git-graph-wt-dot-${row.hash}`, w: 6, h: 6, radius: 3, fill: graph.worktreeColor(wtModel), shrink: false }),
+            ui.text(wtModel.name, STYLE_PILL_TEXT, { key: `git-graph-wt-label-${row.hash}`, color: "text-strong" }),
         ];
-        if (typeof wt.dirtyCount === "number" && wt.dirtyCount > 0) {
+        if (wtModel.agents.length === 0 && wtModel.worktree && wtModel.worktree.dirtyCount > 0) {
             children.push(
-                ui.text(I18n.T("worktree.dirty", { count: wt.dirtyCount }), STYLE_PILL_TEXT, {
+                ui.text(I18n.T("worktree.dirty", { count: wtModel.worktree.dirtyCount }), STYLE_PILL_TEXT, {
                     key: `git-graph-wt-dirty-${row.hash}`,
                     color: "text-weak",
                 })
             );
         }
-        return ui.row(STYLE_PILL, {
-            key: `git-graph-wt-${row.hash}`,
-            fill: "surface-selected",
-            help: I18n.T(`worktree.${st.status}`),
-        }, children);
+        return ui.row(
+            STYLE_PILL,
+            {
+                key: `git-graph-wt-${row.hash}`,
+                fill: "surface-selected",
+                help: wtModel.statusText,
+            },
+            children
+        );
     }
 
-    function renderCommitRow(layout, row, selectedHash, worktree, width) {
+    function renderAgentChip(row, wtModel) {
+        if (!wtModel || !wtModel.agentChipText) return null;
+        const anchorKey = `git-graph-wt-agents-${row.hash}`;
+        const fill =
+            wtModel.status === "running"
+                ? "status-warning-bg"
+                : wtModel.status === "done"
+                    ? "status-success-bg"
+                    : "accent-subtle";
+        const ink =
+            wtModel.status === "running"
+                ? "status-warning"
+                : wtModel.status === "done"
+                    ? "status-success"
+                    : "accent";
+        return ui.row(
+            STYLE_AGENT_CHIP,
+            {
+                key: anchorKey,
+                fill,
+                role: "button",
+                label: `${wtModel.name} · ${wtModel.agentChipText}`,
+                onHover: (event) => handleAgentChipHover(row.hash, anchorKey, event),
+                onPress: () => openAgentsPopover(row.hash, anchorKey, true),
+            },
+            [ui.text(wtModel.agentChipText, STYLE_PILL_TEXT, { key: `git-graph-wt-agents-text-${row.hash}`, color: ink })]
+        );
+    }
+
+    function renderCommitRow(layout, row, selectedHash, wtModel, width) {
         const selected = row.hash === selectedHash;
-        const wtState = worktree ? { ...worktreeState(worktree), selected } : null;
+        const wtState = wtModel ? { status: wtModel.status, selected } : null;
         const rowView = selected ? { ...row, selected: true } : row;
         const graphNode = ui.canvas({
             key: `git-graph-canvas-${row.hash}`,
@@ -480,16 +840,24 @@ module.exports = plugin.defineWindow((ctx) => {
         const refs = Array.isArray(row.refs) ? row.refs : [];
         const relTime = formatRelativeTime(row.timestamp);
         const rowChildren = [graphNode];
-        if (worktree) rowChildren.push(renderWorktreeChip(row, worktree));
+        if (wtModel) {
+            rowChildren.push(renderWorktreeChip(row, wtModel));
+            const agentChip = renderAgentChip(row, wtModel);
+            if (agentChip) rowChildren.push(agentChip);
+        }
         if (refs.length > 0) rowChildren.push(renderRefs(row, refs));
         rowChildren.push(ui.text(subject, STYLE_SUBJECT, { key: `git-graph-subject-${row.hash}` }));
         if (row.shortHash) rowChildren.push(ui.text(row.shortHash, STYLE_HASH, { key: `git-graph-hash-${row.hash}` }));
         if (relTime) rowChildren.push(ui.text(relTime, STYLE_TIME, { key: `git-graph-time-${row.hash}` }));
-        return ui.row(STYLE_ROW, {
-            key: `git-graph-row-${row.hash}`,
-            selected,
-            onPress: () => dispatch({ type: "select", hash: row.hash }),
-        }, rowChildren);
+        return ui.row(
+            STYLE_ROW,
+            {
+                key: `git-graph-row-${row.hash}`,
+                selected,
+                onPress: () => dispatch({ type: "select", hash: row.hash }),
+            },
+            rowChildren
+        );
     }
 
     function renderToolbar() {
@@ -547,15 +915,19 @@ module.exports = plugin.defineWindow((ctx) => {
                 }),
             ]));
         }
-        return ui.col(STYLE_LIST, {
-            key: "git-graph-list",
-            onScroll: (event) => {
-                if (typeof event.y === "number") {
-                    env.scrollOffset = event.y;
-                    Layout.ScrollSet(SCROLL_KEY, event.y);
-                }
+        return ui.col(
+            STYLE_LIST,
+            {
+                key: "git-graph-list",
+                onScroll: (event) => {
+                    if (typeof event.y === "number") {
+                        env.scrollOffset = event.y;
+                        Layout.ScrollSet(SCROLL_KEY, event.y);
+                    }
+                },
             },
-        }, children);
+            children
+        );
     }
 
     function renderMessage(key, icon, color, message, detail, retry) {
@@ -590,52 +962,9 @@ module.exports = plugin.defineWindow((ctx) => {
         ]);
     }
 
-    function renderInspector(worktreeMap) {
-        if (!state.inspectorOpen) return null;
-        const selected = state.commits.find((commit) => commit && commit.hash === state.selectedHash) || null;
-        if (!selected) return null;
-        const wt = worktreeMap.get(selected.hash) || null;
-        const meta = [ui.text(selected.shortHash || "", STYLE_HASH, { key: "git-graph-inspector-hash" })];
-        if (typeof selected.authorName === "string" && selected.authorName !== "") {
-            meta.push(ui.text(selected.authorName, STYLE_META, { key: "git-graph-inspector-author" }));
-        }
-        if (typeof selected.timestamp === "number" && selected.timestamp > 0) {
-            meta.push(ui.text(I18n.Date(selected.timestamp * 1000, "monthDayTime"), STYLE_META, { key: "git-graph-inspector-date" }));
-        }
-        const children = [
-            ui.row({ key: "git-graph-inspector-head", w: "full", gap: 6, align: "center" }, [
-                ui.icon("git-graph", { key: "git-graph-inspector-icon", size: 14, color: "icon-weak", shrink: false }),
-                ui.text(selected.subject || selected.shortHash || "", STYLE_INSPECTOR_TITLE, { key: "git-graph-inspector-subject" }),
-                ui.button({
-                    key: "git-graph-inspector-close",
-                    text: I18n.T("inspector.close"),
-                    variant: "ghost",
-                    size: "small",
-                    onPress: () => dispatch({ type: "inspector.closed" }),
-                }),
-            ]),
-            ui.row({ key: "git-graph-inspector-meta", w: "full", gap: 8, align: "center", wrap: true }, meta),
-        ];
-        if (wt) {
-            const wtMeta = [ui.text(worktreeLabel(wt), STYLE_META, { key: "git-graph-inspector-wt" })];
-            if (typeof wt.dirtyCount === "number" && wt.dirtyCount > 0) {
-                wtMeta.push(ui.text(I18n.T("worktree.dirty", { count: wt.dirtyCount }), STYLE_META, { key: "git-graph-inspector-dirty" }));
-            }
-            if ((typeof wt.additions === "number" && wt.additions > 0) || (typeof wt.deletions === "number" && wt.deletions > 0)) {
-                wtMeta.push(
-                    ui.text(I18n.T("worktree.stats", { added: wt.additions || 0, removed: wt.deletions || 0 }), STYLE_META, {
-                        key: "git-graph-inspector-stats",
-                    })
-                );
-            }
-            children.push(ui.row({ key: "git-graph-inspector-worktree", w: "full", gap: 8, align: "center", wrap: true }, wtMeta));
-        }
-        return ui.col(STYLE_INSPECTOR, children);
-    }
-
     function buildPanel(view, props) {
         const layout = layoutOf(state.commits);
-        const worktreeMap = worktreeMapOf(state.worktrees);
+        const worktreeMap = worktreeMapOf(state.commits, state.worktrees);
         const children = [renderToolbar()];
         if (state.status === "error" && state.commits.length > 0) children.push(renderErrorBanner());
         if (state.status === "loading" && state.commits.length === 0) {
@@ -647,8 +976,10 @@ module.exports = plugin.defineWindow((ctx) => {
         } else {
             children.push(renderList(layout, worktreeMap));
         }
-        const inspector = renderInspector(worktreeMap);
-        if (inspector) children.push(inspector);
+        const selected = state.selectedHash ? state.commits.find((commit) => commit && commit.hash === state.selectedHash) || null : null;
+        const selectedWt = selected ? worktreeMap.get(selected.hash) || null : null;
+        const inspectorNode = inspector.renderInspector(selected, selectedWt, state, I18n, inspectorHandlers());
+        if (inspectorNode) children.push(inspectorNode);
         return ui.col(STYLE_ROOT, { key: `git-graph-root-${props.sessionId}` }, children);
     }
 
@@ -670,14 +1001,23 @@ module.exports = plugin.defineWindow((ctx) => {
         } else {
             wasActive = false;
             cancelDebounce();
+            cancelHoverTimer();
         }
+        const expandedKey = Object.keys(state.expandedAgentIds).sort().join(",");
         const version = [
             changed.Version(),
+            sessionsVersion,
+            detailVersion,
             state.requestSeq,
             state.status,
             state.directory,
             state.selectedHash || "",
             state.inspectorOpen ? 1 : 0,
+            state.agentsFoldOpen ? 1 : 0,
+            state.filesFoldOpen ? 1 : 0,
+            expandedKey,
+            state.activeDiffFile || "",
+            state.diffMode,
             state.search,
             state.branchesFilter,
             state.commits.length,
@@ -690,6 +1030,22 @@ module.exports = plugin.defineWindow((ctx) => {
         ].join(":");
         return view.Memo(`git-graph-panel-${props.sessionId}`, version, () => buildPanel(view, props));
     }
+
+    ctx.AddPopover({
+        id: POPOVER_AGENTS,
+        title: I18n.T("popover.agentsTitle"),
+        width: 320,
+        render: (_view, props) => {
+            const hash = (props && props.data && props.data.hash) || state.hoveredCommitHash;
+            if (!hash) return null;
+            const commit = state.commits.find((item) => item && item.hash === hash) || null;
+            if (!commit) return null;
+            const wtMap = worktreeMapOf(state.commits, state.worktrees);
+            const wtModel = wtMap.get(hash) || null;
+            if (!wtModel) return null;
+            return inspector.renderHoverPopover(wtModel, commit, I18n, inspectorHandlers());
+        },
+    });
 
     ctx.AddPanel({
         id: TAB,
@@ -708,6 +1064,7 @@ module.exports = plugin.defineWindow((ctx) => {
         onClose() {
             wasActive = false;
             cancelDebounce();
+            clearCaches();
         },
     });
 
@@ -750,9 +1107,16 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     // Event-driven revalidation while visible; hidden tabs ignore events and keep zero timers.
-    Sessions.Changed.Connect((session) => {
-        if (session && activeDirectory && session.directory && session.directory !== activeDirectory) return;
+    Sessions.Changed.Connect(() => {
+        if (disposed || (!isVisible() && !wasActive)) return;
+        sessionsVersion += 1;
+        changed.Fire();
         scheduleRevalidate();
+    });
+    Sessions.RoutedChanged.Connect(() => {
+        if (disposed || (!isVisible() && !wasActive)) return;
+        sessionsVersion += 1;
+        changed.Fire();
     });
     Server.OnEvent("vcs.").Connect(() => scheduleRevalidate());
     Server.OnEvent("worktree.").Connect(() => scheduleRevalidate());
@@ -765,6 +1129,8 @@ module.exports = plugin.defineWindow((ctx) => {
 
     ctx.Disposing.Connect(() => {
         disposed = true;
+        env.disposed = true;
         cancelDebounce();
+        clearCaches();
     });
 });
