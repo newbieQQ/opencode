@@ -1,8 +1,9 @@
 //! View rendering for [`super`] (`packages/app/src/servers/connect/screen.tsx`, `screen.css`, and
-//! `scanner.tsx`): 160 pt OpenCode wordmark, pairing link / password form, camera scan button and
+//! `scanner.tsx`): 160 pt MYOC wordmark, pairing link / password form, camera scan button and
 //! availability hints, live QR scanner view, and selectable `opencode pair` footer pill.
 
 use opencode_i18n::t;
+use opencode_ui::wordmark;
 use rune::{Align, Color, Cx, Direction, El, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::{ButtonVariant, TextInput};
 
@@ -11,7 +12,6 @@ use super::super::machine::{self, Error, Event, Field, Method};
 use super::{CONNECT_SCREEN, Mode, ScreenEvent, dispatch_form, dispatch_screen, submit_form};
 use crate::App;
 use crate::palette::{Pal, kit};
-use crate::surfaces::egg::{WORDMARK_RECTS, wordmark_rect};
 
 fn error_words(e: &Error) -> String {
     match e {
@@ -32,18 +32,8 @@ fn scan_error_words(e: ScanError) -> &'static str {
     }
 }
 
-/// 160 pt OpenCode wordmark matching `@opencode/ui/wordmark` (`screen.css:19-23`).
 fn brand_wordmark(p: &Pal) -> El {
-    let w = 160.0_f32;
-    let k = w / 234.0;
-    let h = 42.0 * k;
-    let stem: Color = rune::color::hex(if p.dark { "#60A5FA" } else { "#2563EB" }).unwrap_or(p.text).alpha(if p.dark { 0.85 } else { 0.75 });
-    let weak: Color = rune::color::hex("#93C5FD").unwrap_or(p.text).alpha(if p.dark { 0.65 } else { 0.85 });
-    let mut logo = el().key("server-connect-brand").role("img").label("MYOC").size(w, h).dir(Direction::Ltr);
-    for &packed in &WORDMARK_RECTS {
-        let (x, y, rw, rh, counter) = wordmark_rect(packed);
-        logo = logo.child(el().absolute(x * k, y * k).size(rw * k, rh * k).fill(if counter { weak } else { stem }));
-    }
+    let logo = wordmark::compact(p, 160.0, wordmark::MYOC).key("server-connect-brand").role("img").label("MYOC");
     row().w_full().justify_center().mb(16.0).child(logo)
 }
 

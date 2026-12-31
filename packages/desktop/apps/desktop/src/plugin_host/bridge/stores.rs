@@ -92,6 +92,20 @@ pub fn set(ns: &str, key: &str, json: String) -> bool {
     true
 }
 
+/// The host forgets deleted servers even when the Islands plugin isn't running.
+pub(crate) fn forget_draft_activity(server: &str) {
+    const NS: &str = "plugin.islands";
+    const KEY: &str = "activity";
+    let Some(json) = text("islands", NS, KEY) else { return };
+    let Ok(mut entries) = serde_json::from_str::<Vec<serde_json::Value>>(&json) else { return };
+    let scope = format!("{:016x}", crate::launch::saved::server_hash(server));
+    let size = entries.len();
+    entries.retain(|entry| entry["server"] != scope);
+    if entries.len() != size && set(NS, KEY, serde_json::Value::Array(entries).to_string()) {
+        crate::plugin_host::services::store::store_changed("islands", KEY);
+    }
+}
+
 /// Session value `key` of store `name` was read (a render's first read of it, which the value's
 /// memo keeps to once per change) or written: its session moves first in the store's order.
 pub fn touch(plugin: &str, ns: &str, name: &str, key: &str) {

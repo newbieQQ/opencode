@@ -20,6 +20,20 @@ pub(super) fn preferred<'a>(app: &'a App, default: Option<&'a str>) -> Option<&'
     }
 }
 
+/// The splash can reserve the bundled layout's space before its window plugin starts.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn launch_navigation(app: &App) -> Option<&opencode_plugin_spec::ManifestNavigation> {
+    if let Some(spec) = app.settings.new_navigation.contribution() {
+        return Some(spec);
+    }
+    let plugins = Tracked::untracked(&app.plugins);
+    let queued = plugins.boot.later();
+    let default = queued.iter().find(|f| f.tier == Tier::Bundled && f.manifest.navigation.is_some());
+    let id = preferred(app, default.map(|f| f.manifest.id.as_str()))?;
+    if !plugins.plugin_available(id) { return None; }
+    queued.iter().find(|f| f.tier == Tier::Bundled && f.manifest.id == id)?.manifest.navigation.as_deref()
+}
+
 pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let stamp = (Tracked::version(&app.plugins), super::contrib::epoch(), Tracked::version(&app.settings));
     if app.kernel.slots.untracked(&STAMP) == &Some(stamp) { return false; }

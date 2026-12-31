@@ -1,14 +1,13 @@
 //! The new-session page's Easter egg, as Desktop's (`new-session/wordmark*`, `pin-board*`,
-//! `brick-breaker*`, `pin-sound.ts`): something lives in the top counter of the wordmark's final
-//! "e". Its eyes peek out when the pointer comes near; pulling it out pops every letter into a 3D
-//! board of 800 pins that lean toward the pointer and fly when knocked; dropping the lodger on the
-//! composer plays Brick Breaker with the pins as bricks; carrying it back into the "e" packs the
-//! board away.
+//! `brick-breaker*`, `pin-sound.ts`): something lives in the opening of the final C.
+//! Its eyes peek out when the pointer comes near. Pulling it out pops every letter into a 3D
+//! board of pins that lean toward the pointer and fly when knocked. Dropping the lodger on the
+//! composer plays Brick Breaker with the pins as bricks. Carrying it back into the C packs it away.
 //!
-//! Nothing of it runs, allocates or draws until the pointer comes near the "e": the page's
-//! wordmark is the plain one (`view::logo_at`), and `Egg::live` is `None`. While it moves, the
+//! Nothing of it runs, allocates or draws until the pointer comes near the C. The page's
+//! wordmark is the plain one (`opencode_ui::wordmark::draft`), and `Egg::live` is `None`. While it moves, the
 //! frames step here (`poll`) and draw in the compositor (`gpu.rs`) without rebuilding the view; at
-//! rest it asks for no frame, and once the lodger is back in the "e" with its eyes closed,
+//! rest it asks for no frame, and once the lodger is back in the C with its eyes closed,
 //! everything is let go.
 
 pub mod brick;
@@ -104,12 +103,41 @@ pub struct Geo {
 }
 
 impl Geo {
-    /// The lodger's stage: the 78x14 whole-point pitch footprint, its origin rounded in the panel
-    /// (`fitStage`).
+    /// Map the 234-unit interaction surface to the lettering, excluding the reflection.
     pub fn stage(&self) -> Stage {
-        let [x, y, w, h] = self.logo;
-        let pitch = (w / 78.0).round().max(3.0);
-        Stage { x: (x + (w - pitch * 78.0) / 2.0).round(), y: (y + (h - pitch * 14.0) / 2.0).round(), k: pitch / 3.0 }
+        let [x, y, w, _] = self.logo;
+        Stage { x, y, k: w.max(1.0) / lodger::W }
+    }
+
+    /// The pin board still needs room for the draggable lodger beside its last column.
+    /// Keep its original whole-point grid independent of the full-width MYOC lettering.
+    fn board_rect(&self) -> [f64; 4] {
+        let [x, y, w, _] = self.logo;
+        let h = w * f64::from(opencode_ui::wordmark::HEIGHT / opencode_ui::wordmark::WIDTH);
+        let pitch = (0.8 * w.min(720.0) / pins::COLS).round().max(3.0);
+        let (bw, bh) = (pitch * pins::COLS, pitch * pins::ROWS);
+        [(x + (w - bw) / 2.0).round(), (y + (h - bh) / 2.0).round(), bw, bh]
+    }
+
+    fn board_stage(&self) -> Stage {
+        let [x, y, w, _] = self.board_rect();
+        Stage { x, y, k: w / lodger::W }
+    }
+
+    /// The opening hop and the return of the letters bridge two different scales.
+    fn lodger_stage(&self, state: State, elapsed: f64) -> Stage {
+        let board = self.board_stage();
+        let t = match state {
+            State::Show { .. } => lodger::ease_out(lodger::seg(elapsed, 0.0, 0.45)),
+            State::Pack { .. } => 1.0 - lodger::ease_in_out(lodger::seg(elapsed, 0.32, 1.14)),
+            _ => return board,
+        };
+        let mark = self.stage();
+        Stage {
+            x: lodger::lerp(mark.x, board.x, t),
+            y: lodger::lerp(mark.y, board.y, t),
+            k: lodger::lerp(mark.k, board.k, t),
+        }
     }
 
     fn composer_span(&self) -> Option<[f64; 3]> {
@@ -249,14 +277,15 @@ impl Live {
     }
 
     /// The pin board is mounted from the moment the lodger pops it out until the last pin slots
-    /// back into the "e" (`selectPinBoard`), and closes while the lodger packs it.
+    /// back into the C (`selectPinBoard`), and closes while the lodger packs it.
     fn sync(&mut self, now: f64) {
         match wordmark::pin_board(self.state) {
             Some(sel) => {
+                let geo = self.geo.get();
+                self.lodger.stage = geo.lodger_stage(self.state, now - self.lodger.c.t0);
                 if self.board.is_none() {
-                    let geo = self.geo.get();
                     let mut pins = Pins::new(if sel.sweep { pins::Entrance::Sweep } else { pins::Entrance::Chain }, now, self.lodger.still);
-                    pins.layout(geo.panel[2], geo.panel[3], geo.logo, geo.composer_span());
+                    pins.layout(geo.panel[2], geo.panel[3], geo.board_rect(), geo.composer_span());
                     if let Some(cue) = pins.mount_cue() {
                         self.cues.extend(sound::ask(cue, now));
                     }
@@ -273,6 +302,7 @@ impl Live {
             }
             None => {
                 if let Some(mut b) = self.board.take() {
+                    self.lodger.stage = self.geo.get().stage();
                     b.pins.board = pins::machine::step(b.pins.board, pins::machine::Event::Dispose);
                 }
             }
@@ -306,17 +336,15 @@ impl Board {
     }
 }
 
-/// The pin board's theme colours (`readColors`): the panel's `bg-base` and the icon tokens.
+/// The raised faces use solid colours. The pin sides define the white edges.
 fn colors(dark: bool) -> Colors {
-    let t = |name: &str, fallback: [f64; 3]| {
-        opencode_ui::palette::token(dark, name).map_or(fallback, |c| [c.r, c.g, c.b].map(|v| (f64::from(rune::color::srgb_encode(v)) * 255.0).round()))
-    };
+    let rgb = |c: rune::Color| [c.r, c.g, c.b].map(|v| (f64::from(rune::color::srgb_encode(v)) * 255.0).round());
     Colors::new(
-        t("background-bg-base", [22.0; 3]),
-        t("icon-icon-faint", [92.0; 3]),
-        t("icon-icon-muted", [128.0; 3]),
-        t("icon-icon-base", [219.0; 3]),
-        t("orange-500", [255.0, 164.0, 120.0]),
+        opencode_ui::palette::token(dark, "background-bg-base").map_or([22.0; 3], rgb),
+        opencode_ui::palette::token(dark, "icon-icon-faint").map_or([92.0; 3], rgb),
+        [255.0; 3],
+        rgb(opencode_ui::wordmark::blue(dark)),
+        opencode_ui::palette::token(dark, "orange-500").map_or([255.0, 164.0, 120.0], rgb),
     )
 }
 
@@ -367,12 +395,12 @@ pub fn poll(s: &mut dyn EggHost, now: f64, tx: &mut Tx) -> bool {
             b.wake(now);
         }
         live.applied = geo;
-        live.lodger.stage = geo.stage();
-        if let Some(b) = live.board.as_deref_mut() && b.pins.layout(geo.panel[2], geo.panel[3], geo.logo, geo.composer_span()) {
+        live.lodger.stage = if live.board.is_some() { geo.lodger_stage(live.state, now - live.lodger.c.t0) } else { geo.stage() };
+        if let Some(b) = live.board.as_deref_mut() && b.pins.layout(geo.panel[2], geo.panel[3], geo.board_rect(), geo.composer_span()) {
             b.wake(now);
         }
         if let (Some(g), Some(c)) = (live.game.as_deref_mut(), geo.composer) {
-            g.layout(geo.panel[2], geo.panel[3], Some(geo.logo), brick::Box { x: c[0], y: c[1], w: c[2], h: c[3], r: geo.radius });
+            g.layout(geo.panel[2], geo.panel[3], Some(geo.board_rect()), brick::Box { x: c[0], y: c[1], w: c[2], h: c[3], r: geo.radius });
         }
     }
     if let BlinkTimer::Due(due) = live.lodger.blink_timer && now >= due { live.lodger.blink_due(now, live.state, &mut live.rng); }
@@ -470,8 +498,9 @@ fn trace(live: &Live, now: f64) {
         let Some(out) = out else { return };
         let (c, d) = (&live.lodger.c, &live.lodger.drawn);
         let [cx, cy] = d.critter.apply(0.0, 0.0);
+        let [panel_x, panel_y] = live.lodger.to_panel(cx, cy);
         let mut line = format!(
-            "{{\"t\":{now:.6},\"state\":\"{:?}\",\"x\":{cx},\"y\":{cy},\"cx\":{},\"cy\":{},\"body\":{},\"eyes\":{},\"pin\":{},\"neck\":{},\"notch\":{},\"letter0\":{},\"letter7\":{},\"flat\":\"{:?}\"",
+            "{{\"t\":{now:.6},\"state\":\"{:?}\",\"x\":{cx},\"y\":{cy},\"panelX\":{panel_x},\"panelY\":{panel_y},\"cx\":{},\"cy\":{},\"body\":{},\"eyes\":{},\"pin\":{},\"neck\":{},\"notch\":{},\"letter0\":{},\"letter7\":{},\"flat\":\"{:?}\"",
             live.state, c.x, c.y, d.body, d.eyes, d.pin, d.neck, d.notch, d.letters[0].0, d.letters[3].0, live.page.flat
         );
         let [poll_us, prepare_us] = COST.with(Cell::get);

@@ -5,12 +5,12 @@
 //! - `packages/desktop/src/renderer/startup/splash.css` (1000 ms ease-out normalized stroke draw)
 //! - `packages/desktop/src/renderer/startup/machine.ts` (`Booting -> Hydrating -> Fading -> Revealed`)
 //! - `packages/desktop/src/renderer/desktop-app.tsx` (300 ms ease-out opacity fade, `pointer-events-none`)
-//! - `packages/app/src/new-session/wordmark.tsx` (`234×42` view box and `fitStage` pitch grid)
+//! - `packages/app/src/new-session/wordmark.tsx` (stroke animation)
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::cell::Cell;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::OnceLock;
+use opencode_ui::wordmark;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ use rune::time::Instant;
 use rune::{Cx, El, Tx};
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{
-    Anim, Color, Direction, Easing, LineCap, LineJoin, Path, Shape, StrokeStyle, Transition,
+    Anim, Color, Direction, Easing, LineCap, LineJoin, Shape, StrokeStyle, Transition,
     WakeKey, canvas, el,
 };
 
@@ -94,33 +94,11 @@ const DRAW_STEP_INTERVAL: Duration = Duration::from_millis(16);
 #[cfg(not(target_arch = "wasm32"))]
 const SPLASH_WAKE_KEY: WakeKey = WakeKey::new(0x7370_6c73_685f_7730);
 
-#[cfg(not(target_arch = "wasm32"))]
-const WORDMARK_VIEW_W: f32 = 234.0;
-#[cfg(not(target_arch = "wasm32"))]
-const WORDMARK_VIEW_H: f32 = 42.0;
-
-/// The four paths of the `234×42` MYOC wordmark,
-/// matching `features/egg/src/view.rs::logo_at`'s integer `78×14` pitch grid vertex-for-vertex so the
-/// splash outline and New Session wordmark overlap with zero sub-pixel shift.
-#[cfg(not(target_arch = "wasm32"))]
-const WORDMARK_PATHS: [&str; 4] = [
-    "M14 6L23 6L32 17L41 6L50 6L50 36L43 36L43 17L32 30L21 17L21 36L14 36Z",
-    "M75 6L83 6L91 17L99 6L107 6L95 23L95 36L87 36L87 23Z",
-    "M164 6H140V36H164V6ZM158 12H146V30H158V12Z",
-    "M220 12H202V30H220V36H196V6H220V12Z",
-];
-
-#[cfg(not(target_arch = "wasm32"))]
-fn wordmark_paths() -> &'static [Path; 4] {
-    static PARSED: OnceLock<[Path; 4]> = OnceLock::new();
-    PARSED.get_or_init(|| std::array::from_fn(|i| Path::from_svg(WORDMARK_PATHS[i])))
-}
-
 /// Stroke-draw progress sub-phase while [`State::Hydrating`] is active.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DrawPhase {
-    /// Tracing the 4 wordmark paths from `0.0 -> 1.0` over `1000 ms ease-out`.
+    /// Tracing the wordmark paths from `0.0 -> 1.0` over `1000 ms ease-out`.
     Drawing,
     /// Full static wordmark outline painted (`1.0`); waiting quietly for onboarding or 30 s timeout.
     Complete,
@@ -497,80 +475,67 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Computes the exact `[x, y, w, h]` of the New Session wordmark in `inner` view points, matching
-/// `draft.rs` (`draft_logo_top`) and `features/egg/src/lib.rs::Geo::stage`
-/// (`78×14` whole-point pitch grid rounded inside `panel`) so the splash outline and New Session
-/// wordmark overlap with zero horizontal, vertical, or scale shift.
+/// Use the draft's wordmark geometry so the splash outline stays aligned during the fade.
 #[cfg(not(target_arch = "wasm32"))]
 fn wordmark_rect(s: &App, cx: &Cx<App>, safe: [f32; 4]) -> ([f32; 2], [f32; 4]) {
     let (raw_w, raw_h) = cx.window_size();
     let win_w = (if raw_w > 0.0 { raw_w } else { 1280.0 } - safe[1] - safe[3]).max(0.0);
     let win_h = (if raw_h > 0.0 { raw_h } else { 800.0 } - safe[0] - safe[2]).max(0.0);
     let c = super::chrome();
-    let inset = if s.narrow() { 1.0 } else if s.settings.new_navigation.project_sidebar() { 5.0 } else { 8.0 };
-    let sidebar_open = *s.sidebar_open && s.shows_sidebar();
-    let rail = if s.narrow() || s.compact_nav() || s.settings.new_navigation.rail().is_empty() { 0.0 } else { super::titlebar::rail_width(sidebar_open) };
+    let navigation = crate::plugin_host::launch_navigation(s);
+    let tree = !s.narrow() && navigation.is_some_and(|spec| spec.project_sidebar == Some(true));
+    let compact = tree && s.compact_nav();
+    let inset = if s.narrow() { 1.0 } else if tree { 5.0 } else { 8.0 };
+    let sidebar_open = *s.sidebar_open && (tree || s.shows_sidebar()) && !compact;
+    let rail = if !s.narrow() && !compact && navigation.is_some_and(|spec| !spec.rail.is_empty()) {
+        super::titlebar::rail_width(sidebar_open)
+    } else { 0.0 };
     let main_x = match *s.gestures.sidebar_drag {
         super::sidebar::Resize::Dragging(from) if sidebar_open => from,
-        _ => s.sidebar_shown_w(),
+        _ if compact => super::sidebar::COMPACT_RAIL_W,
+        _ if sidebar_open => super::sidebar::effective_w(s),
+        _ => 0.0,
     };
     let main = [main_x, c.main_top()];
     let rtl = super::ui_direction() == Direction::Rtl;
-    let fallback_panel = [
+    // Home's provisional panel can span the whole window until the project sidebar mounts.
+    let bottom = if tree { 5.0 } else { 8.0 + c.foot() };
+    let fallback_draft = [
         if rtl { inset } else { rail + main_x + inset },
         c.top(),
         (win_w - rail - main_x - 2.0 * inset).max(0.0),
-        (win_h - c.top() - (8.0 + c.foot())).max(0.0),
+        (win_h - c.top() - bottom - if *s.diag.debug { 28.0 } else { 0.0 }).max(0.0),
     ];
-    let [panel_x, panel_y, panel_w, panel_h] = cx
-        .layout("panel")
+    let [panel_x, panel_y, panel_w, draft_h] = cx
+        .layout("draft")
         .filter(|r| r[2] > 0.0 && r[3] > 0.0)
         .map(|r| [r[0] - safe[3], r[1] - safe[0], r[2], r[3]])
-        .unwrap_or(fallback_panel);
-    let draft_h = cx
-        .layout("draft")
-        .filter(|r| r[3] > 0.0)
-        .map(|r| r[3])
-        .unwrap_or_else(|| if *s.diag.debug { (panel_h - 28.0).max(0.0) } else { panel_h });
-    if panel_w <= 48.0 || draft_h <= 0.0 {
+        .unwrap_or(fallback_draft);
+    let width = super::draft::content_width(panel_w);
+    if width <= 0.0 || super::draft::draft_mark(draft_h, width, false).is_none() {
         return (main, [0.0; 4]);
     }
-    let pw = f64::from(panel_w);
-    let bw = 0.8 * (pw - 48.0).min(720.0);
-    let bh = bw * (f64::from(WORDMARK_VIEW_H) / f64::from(WORDMARK_VIEW_W));
-    let content = (pw - 48.0).min(880.0);
-    let bx = 24.0 + (pw - 48.0 - content) / 2.0 + (content - bw) / 2.0;
-    let by = f64::from(super::draft::draft_logo_top(draft_h));
-    let pitch = (bw / 78.0).round().max(3.0);
-    let stage_w = pitch * 78.0;
-    let stage_h = pitch * 14.0;
-    let stage_x = (bx + (bw - stage_w) / 2.0).round();
-    let stage_y = (by + (bh - stage_h) / 2.0).round();
-    (main, [panel_x + stage_x as f32, panel_y + stage_y as f32, stage_w as f32, stage_h as f32])
+    let top = super::draft::draft_logo_top(draft_h, width);
+    (main, [panel_x + (panel_w - width) / 2.0, panel_y + top, width, width * wordmark::HEIGHT / wordmark::WIDTH])
 }
 
-/// Builds the `234×42` outlined MYOC wordmark trimmed to normalized `progress` (`0..=1`),
+/// Builds the outlined MYOC wordmark trimmed to normalized `progress` (`0..=1`),
 /// matching SVG `pathLength="1"` (`wordmark.tsx:24-56`, `splash.css:1-14`) with a non-scaling `1.0`
 /// stroke (`Shape::view_box` preserves point stroke width).
 #[cfg(not(target_arch = "wasm32"))]
 fn wordmark_shape(color: Color, progress: f32) -> Shape {
-    let paths = wordmark_paths();
+    let paths = wordmark::paths();
     let style = StrokeStyle::new().with_cap(LineCap::Butt).with_join(LineJoin::Miter);
     let p = progress.clamp(0.0, 1.0);
-    if p <= 0.0 {
-        return Shape::new().view_box(WORDMARK_VIEW_W, WORDMARK_VIEW_H);
-    }
-    if p >= 1.0 {
-        let mut shape = Shape::with_capacity(4).view_box(WORDMARK_VIEW_W, WORDMARK_VIEW_H);
-        for path in paths {
-            shape = shape.stroke_path_styled(path, 1.0, &style, color);
-        }
-        return shape;
-    }
-    let mut combined = Shape::with_capacity(4).view_box(WORDMARK_VIEW_W, WORDMARK_VIEW_H);
+    let mut combined = Shape::with_capacity(paths.len()).view_box(wordmark::WIDTH, wordmark::HEIGHT);
+    if p <= 0.0 { return combined; }
     for path in paths {
-        let letter = Shape::new().stroke_path_styled(path, 1.0, &style, color).drawn(p);
-        combined.ops.extend(letter.ops);
+        if p >= 1.0 {
+            combined = combined.stroke_path_styled(path, 1.0, &style, color);
+        } else {
+            let letter = Shape::new().stroke_path_styled(path, 1.0, &style, color).drawn(p);
+            combined.ops.extend(letter.ops);
+        }
     }
     combined
 }
@@ -628,7 +593,7 @@ pub(super) fn view(s: &App, p: &Pal, cx: &Cx<App>, safe: [f32; 4], reduced_motio
     let top_pad = c.top();
     let (main, [mark_x, mark_y, mark_w, mark_h]) = wordmark_rect(s, cx, safe);
 
-    let stroke = rune::color::hex("#2563EB").unwrap_or(p.icon_faint).alpha(0.55);
+    let stroke = wordmark::blue(p.dark).alpha(0.55);
     let mark = (mark_w > 0.0 && mark_h > 0.0).then(|| {
         // Match `main-content`'s `.paint_contained(main)` so fractional-DPI pixel snapping aligns
         // the splash outline with `draft.rs` / `egg::view::wordmark` to 0 px.

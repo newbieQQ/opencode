@@ -325,10 +325,15 @@ pub(crate) fn draft_header(app: &App, p: &Pal, width: f32, height: f32) -> Vec<E
     let name = SlotName::NewSessionHeader.as_str();
     let Some(found) = some_slots(app, name) else { return Vec::new() };
     let (server, dir) = active_context(app);
+    let explicit = server == opencode_kit::servers::ServerKey::SIDECAR && crate::launch::saved::sidecar_uses_address();
+    let own = (explicit && !crate::servers::runtime::active(app).is_sidecar()).then(crate::servers::runtime::own_server).flatten();
+    let storage = if explicit { own.as_ref().map_or_else(|| app.server_base(), |s| s.base.as_str()) } else { server };
+    let scope = crate::launch::saved::server_hash(storage);
     let minute = app.now_minute_ms();
-    let hash = hash_of(&(server, &dir, width.to_bits(), height.to_bits(), minute));
+    let hash = hash_of(&(server, scope, &dir, width.to_bits(), height.to_bits(), minute));
     render_ordered(app, p, found, |id| format!("slot:{name}:{id}"), hash, || {
-        map([("server", opt_str(Some(server))), ("directory", opt_str(dir.as_deref())),
+        map([("server", opt_str(Some(server))), ("serverStorageKey", Data::String(format!("{scope:016x}"))),
+            ("directory", opt_str(dir.as_deref())),
             ("width", Data::Number(width.into())), ("height", Data::Number(height.into())),
             ("minute", Data::Number(minute as f64))])
     })

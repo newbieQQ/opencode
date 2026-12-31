@@ -196,7 +196,7 @@ string_enum! {
         HomeMain = "home.main",
         /// Rendered directly below the new-session (draft) composer. Receives `{ server?, directory? }`.
         NewSessionComposerAfter = "new-session.composer.after",
-        /// Below the new-session wordmark, above the composer. Receives the active server, directory, available width, panel height and current minute. Navigation providers contribute here only while selected.
+        /// Below the new-session wordmark, above the composer. Receives the active server, its storage key, directory, available width, panel height and current minute. Navigation providers contribute here only while selected.
         NewSessionHeader = "new-session.header",
         /// Rendered beneath each assistant turn in the session timeline. Receives `{ sessionId, messageId, model?, provider?, inputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheWriteTokens, cost, steps, completed }`.
         SessionMessageFooter = "session.message.footer",

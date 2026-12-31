@@ -1,4 +1,4 @@
-//! The lodger in the final "e" (Desktop's `new-session/wordmark.tsx` `mountLodger`): eyes peek out
+//! The lodger in the final C (Desktop's `new-session/wordmark.tsx` `mountLodger`): eyes peek out
 //! when the pointer comes near; dragging them pulls the lodger and a single corner pin out on a
 //! stretchy neck; pull far enough and the pin sets off the pin board. From its perch beside the
 //! board it can be carried back into the hole, tapped to hop, or dropped on the composer to play.
@@ -15,7 +15,7 @@ use super::{FrameLoop, FrameLoopEvent};
 pub const W: f64 = 234.0;
 pub const HOLE: [f64; 2] = [211.0, 17.0];
 pub const REST: [f64; 2] = [211.0, 23.0];
-pub const PIN_SLOT: [f64; 2] = [214.0, 15.0];
+pub const PIN_SLOT: [f64; 2] = [229.5, 4.5];
 pub const GROUND: f64 = 36.0;
 pub const HOME: f64 = 246.0;
 const SLIP: f64 = 60.0;
@@ -24,7 +24,7 @@ const HOLE_MAGNET: f64 = 24.0;
 pub const BLINK: f64 = 0.16;
 
 /// Each letter's bottom-centre pivot.
-pub const LETTER_CX: [f64; 4] = [32.0, 91.0, 152.0, 208.0];
+pub const LETTER_CX: [f64; 4] = [26.0, 92.0, 146.0, 211.0];
 
 /// Everything the lodger draws, as `render` writes it (`c` in Desktop).
 #[derive(Clone, Copy, Debug)]
@@ -302,7 +302,7 @@ impl Lodger {
     // Pointer input, in panel points.
 
     /// The pointer moved over the panel (`onMove`). Moves only ask for a frame when the lodger
-    /// visibly changes; far from the "e" they do nothing.
+    /// visibly changes. Far from the C they do nothing.
     pub fn pointer_move(&mut self, x: f64, y: f64, now: f64, state: State) -> bool {
         let [ux, uy] = self.to_units(x, y);
         self.pointer.x = ux;
@@ -318,7 +318,7 @@ impl Lodger {
             State::Hidden => {
                 let eyes = self.c.near * 0.55;
                 let same = eyes == self.c.eyes;
-                // Far from the "e" (eyes shut) a move does nothing.
+                // Far from the C (eyes shut) a move does nothing.
                 if same && eyes == 0.0 {
                     return false;
                 }

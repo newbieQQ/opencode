@@ -13,6 +13,10 @@ tab_min_width = 144
 panel_tools = ["file.open", "review.open", "terminal.new", "browser.open", "context.main", "details.toggle", "sources.turn"]
 composer_usage = true
 
+[[stores]]
+name = "activity"
+scope = "global"
+
 [[settings_search]]
 id = "plugin-islands"
 page = "plugins"

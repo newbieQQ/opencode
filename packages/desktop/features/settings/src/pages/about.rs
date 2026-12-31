@@ -21,8 +21,7 @@ use opencode_i18n::t;
 use rune::{Cursor, El, Icon, Link, LinkPaint, TextStyle, Tx, WakeKey, col, el, icon, row, text};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use rune::{Path, Shape, canvas};
-use rune::shape::FillRule;
+use opencode_ui::wordmark;
 
 pub use self::notices::NoticesState;
 #[cfg(not(target_arch = "wasm32"))]
@@ -266,10 +265,7 @@ fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], 
     let mut writer_links: Vec<(String, String)> = WRITERS.iter().map(|w| ((*w).to_owned(), profile(w))).collect();
     writer_links.push((others_label, "https://github.com/anomalyco/opencode/graphs/contributors".to_owned()));
     let illustrator_links: Vec<(String, String)> = ILLUSTRATORS.iter().map(|w| ((*w).to_owned(), profile(w))).collect();
-    let ink = p.muted;
-    let hex = |h: &str| rune::color::hex(h).unwrap_or(ink);
-    let (stem, weak) = if p.dark { (hex("#60A5FA"), hex("#E0EDFF")) } else { (hex("#2563EB"), hex("#172554")) };
-    let wordmark = wordmark(&s.settings_pages().wordmark.letters, 178.0 / 234.0, stem, weak).key("settings-about-wordmark");
+    let wordmark = wordmark::compact(p, 178.0, s.settings_pages().wordmark.letters).key("settings-about-wordmark").role("img").label("MYOC");
     let clipped = |key: &str, glyph: rune::IconSource, w: f32, h: f32| el().key(key.to_owned()).size(w, h).clip_soft(0.0).child(icon(glyph, w));
     #[cfg(not(target_arch = "wasm32"))]
     let brush = brush_native::icon().map(|ic| clipped("settings-about-anomaly-brush", ic.into(), 126.72, 48.384));
@@ -336,18 +332,9 @@ fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], 
 }
 
 /// The wordmark's letters spell M Y O C.
-const TARGET: [u8; 4] = [0, 1, 2, 3];
+const TARGET: [u8; 4] = wordmark::MYOC;
 /// The letters a scramble draws from: M, Y, O, C.
 const CHOICES: u8 = 4;
-/// Each letter's local SVG outline (top-left x at 0) and width in the 234x42 wordmark grid.
-const LETTER_PATHS: [(f32, &str); 4] = [
-    (36.0, "M0 6L9 6L18 17L27 6L36 6L36 36L29 36L29 17L18 30L7 17L7 36L0 36Z"),
-    (32.0, "M0 6L8 6L16 17L24 6L32 6L20 23L20 36L12 36L12 23Z"),
-    (24.0, "M24 6H0V36H24V6ZM18 12H6V30H18V12Z"),
-    (24.0, "M24 12H6V30H24V36H0V6H24V12Z"),
-];
-/// Horizontal centres of the four wordmark slots in the 234x42 grid.
-const CENTERS: [f32; 4] = [32.0, 91.0, 152.0, 208.0];
 /// A scramble's step (`tick * 75` ms).
 const TICK: f64 = 0.075;
 
@@ -687,25 +674,4 @@ mod brush_web {
             drop(step(&mut state, Event::Failed));
         }
     }
-}
-
-/// Keep the same two-tone letter positions as the new-session wordmark during the scramble.
-fn wordmark(letters: &[u8; 4], k: f32, stem: rune::Color, weak: rune::Color) -> El {
-    let h = (42.0 * k).round();
-    let mut logo = el().size((234.0 * k).round(), h).dir(rune::Direction::Ltr).pixel_snap(false);
-    for (i, &letter) in letters.iter().enumerate() {
-        let (w, d) = LETTER_PATHS[usize::from(letter) % LETTER_PATHS.len()];
-        let left = (CENTERS[i] - w / 2.0) * k;
-        let width = (w * k).round();
-        let path = Path::from_svg(d);
-        let color = if i < 2 { stem } else { weak };
-        let shape = Shape::new().view_box(w, 42.0).fill_path_with(&path, FillRule::EvenOdd, color);
-        logo = logo.child(
-            el().key(format!("settings-about-letter-{i}"))
-                .absolute(left, 0.0)
-                .size(width, h)
-                .child(canvas(shape).absolute(0.0, 0.0).size(width, h).dir(rune::Direction::Ltr).unmirrored()),
-        );
-    }
-    logo
 }

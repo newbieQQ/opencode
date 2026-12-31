@@ -108,7 +108,7 @@ impl Lodger {
         self.wake(now);
     }
 
-    /// Pulling one pin out of the "e" sets off an elastic 3D pull-wave that pops every pin out
+    /// Pulling one pin out of the C sets off an elastic 3D pull-wave that pops every pin out
     /// toward the viewer from right to left; then the lodger hops up to slot its starter pin back in.
     pub(super) fn show(&mut self, t: f64, cue: u8, s: &mut Sender) {
         let mut land = [false; 5];
@@ -117,7 +117,7 @@ impl Lodger {
             self.land(0.38, s);
         }
         if land[2] {
-            s.sound(Cue::Slot { column: 75.0, columns: 78.0, x: PIN_SLOT[0], width: W }, self.now);
+            s.sound(Cue::Slot { column: 76.0, columns: 78.0, x: PIN_SLOT[0], width: W }, self.now);
         }
         if land[3] {
             self.land(0.32, s);
@@ -196,7 +196,7 @@ impl Lodger {
         self.render();
     }
 
-    /// Carrying the lodger from its perch: it dangles under the pointer and looks toward the "e" hole.
+    /// Carrying the lodger from its perch: it dangles under the pointer and looks toward the C.
     pub(super) fn drag_carry(&mut self, dt: f64, was_over: bool, s: &mut Sender) {
         let dx = self.pointer.x - self.pointer.down_x;
         let dy = self.pointer.y - self.pointer.down_y;
@@ -279,13 +279,12 @@ impl Lodger {
         self.wake(now);
     }
 
-    /// The reverse: the lodger hops into the "e" hole, grabs the corner pin, and reels all 800
-    /// pins from the "o" back into the "e" before tucking itself back inside.
+    /// The lodger hops into the C, grabs the corner pin and reels in the other pins.
     pub(super) fn pack(&mut self, t: f64, cue: u8, s: &mut Sender) {
         let mut ran = [false; 2];
         let reached = run_cues(&SLOT_PACK, cue, t, |i| ran[i] = true);
         if ran[0] {
-            s.sound(Cue::Slot { column: 75.0, columns: 78.0, x: HOLE[0], width: W }, self.now);
+            s.sound(Cue::Slot { column: 76.0, columns: 78.0, x: HOLE[0], width: W }, self.now);
         }
         if ran[1] {
             self.blink_once();
@@ -305,7 +304,7 @@ impl Lodger {
             p.y = 0.0;
         }
         let c = &mut self.c;
-        // Hops from the pointer into the "e" counter and grabs the corner starter pin while any
+        // Hops from the pointer into the C and grabs the corner starter pin while any
         // loose pins fly home.
         if t < 0.3 {
             let u = t / 0.3;
@@ -325,7 +324,7 @@ impl Lodger {
             c.pin_scale = 1.3;
             return;
         }
-        // Reels the wave in from "o" to "e" while holding the corner pin.
+        // Reels the wave in from M to C while holding the corner pin.
         if t < 0.9 {
             let u = seg(t, 0.3, 0.9);
             let tug = (u * std::f64::consts::PI * 3.0).sin();
@@ -345,7 +344,7 @@ impl Lodger {
             c.pin_scale = lerp(1.3, 1.0, u);
             return;
         }
-        // Slots the corner pin flush and sinks back into the "e" hole.
+        // Slots the corner pin flush and sinks back into the C.
         let u = seg(t, 0.9, 1.14);
         c.x = REST[0];
         c.y = lerp(REST[1] - 1.0, REST[1], ease_out(u));

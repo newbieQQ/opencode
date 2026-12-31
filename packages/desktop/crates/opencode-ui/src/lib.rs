@@ -44,6 +44,7 @@ pub mod tooltip;
 pub mod video_overlay;
 pub mod virtual_key;
 pub mod widgets;
+pub mod wordmark;
 
 /// Sends a large old buffer to a serial background drop queue (`rune::task::queue`), borrowing
 /// a shared task-pool worker only while freeing so the UI thread neither frees proportional-size

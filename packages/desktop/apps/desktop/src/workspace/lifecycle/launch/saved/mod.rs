@@ -25,16 +25,24 @@ pub(crate) fn save(s: &mut crate::App) {
 /// - Browser (`wasm32`) and explicit `--server` / `OPENCODE_SERVER_URL`: namespaces the key by
 ///   the 64-bit FNV-1a hash of canonical `server_base` so switching A -> B -> A retains both caches.
 pub(super) fn scope(server_base: &str, base_key: &str) -> (String, String) {
-    if !cfg!(target_arch = "wasm32") && !crate::servers::has_explicit_server() {
+    if !sidecar_uses_address() {
         return (base_key.to_owned(), "sidecar:local".to_owned());
     }
     hashed(server_base, base_key)
 }
 
+/// The managed service's ephemeral port must not become part of a persisted key.
+pub(crate) fn sidecar_uses_address() -> bool {
+    cfg!(target_arch = "wasm32") || crate::servers::has_explicit_server()
+}
+
 /// `base_key` namespaced by `server`: the canonical address of an explicit server, or the key of
 /// one the app added.
 fn hashed(server: &str, base_key: &str) -> (String, String) {
-    let canonical = server.trim_end_matches('/');
-    let hash = crate::windows::fnv1a_64(canonical.as_bytes());
-    (format!("{base_key}.{hash:016x}"), canonical.to_owned())
+    let hash = server_hash(server);
+    (format!("{base_key}.{hash:016x}"), server.trim_end_matches('/').to_owned())
+}
+
+pub(crate) fn server_hash(server: &str) -> u64 {
+    crate::windows::fnv1a_64(server.trim_end_matches('/').as_bytes())
 }

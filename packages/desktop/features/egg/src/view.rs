@@ -1,12 +1,12 @@
 //! The egg's elements on the new-session page (`apps/desktop/src/shell/view/draft.rs`): the wordmark with the lodger's
 //! grip, the slots the egg draws in, the panel's pointer surface, the game's surface and HUD, and
 //! what the egg does to the composer. At rest it's the plain wordmark and two invisible hit areas
-//! in the "e"; the rest exists only while the egg is out.
+//! in the C; the rest exists only while the egg is out.
 
-use rune::{Anim, Curve, Cursor, El, Easing, Path, PointerEvent, Shape, Transition, Tx, canvas, el, row, text};
-use rune::shape::FillRule;
+use rune::{Anim, Curve, Cursor, El, Easing, PointerEvent, Transition, Tx, el, row, text};
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::with_u64_key;
+use opencode_ui::wordmark::DraftMark;
 
 use super::lodger::{HOLE, Stage};
 use super::wordmark::{self, Grip, State};
@@ -24,11 +24,10 @@ struct WordmarkParts {
     lifted: bool,
 }
 
-fn wordmark_parts(s: &dyn EggHost, p: &Pal, width: f32, top: Option<f32>, dark: bool) -> WordmarkParts {
-    let geo = rest_geo(width, top, dark);
+fn wordmark_parts(s: &dyn EggHost, mark: El, geo: Geo) -> WordmarkParts {
     s.egg().rest.set(geo);
-    let stage = geo.stage();
     let live = s.egg().live.as_deref();
+    let stage = if live.is_some_and(|l| l.board.is_some()) { geo.board_stage() } else { geo.stage() };
     if let Some(live) = live {
         live.geo.set(read_geo(geo));
     }
@@ -36,9 +35,8 @@ fn wordmark_parts(s: &dyn EggHost, p: &Pal, width: f32, top: Option<f32>, dark: 
     let k = stage.k as f32;
     let at = [(stage.x - bx) as f32, (stage.y - by) as f32];
     // The egg's parts come and go at once: their motion is the egg's own.
-    let mut boxed = el().key("wordmark-box").w(bw as f32).h(bh as f32).instant_changes();
-    let (stem, weak) = letter_colors(p);
-    let still = logo_at(k, stem, weak).key("wordmark").absolute(at[0], at[1]);
+    let mut boxed = el().key("wordmark-box").size(bw as f32, bh as f32).dir(rune::Direction::Ltr).instant_changes();
+    let still = mark.absolute(0.0, 0.0);
     // While the egg draws the letters (or the board stands in for them), the page's own hide at
     // once, in the frame the egg's show: never both, never a fade between.
     boxed = boxed.child(match live {
@@ -62,7 +60,7 @@ fn wordmark_parts(s: &dyn EggHost, p: &Pal, width: f32, top: Option<f32>, dark: 
     });
     let grip = wordmark::grip(state);
     let grip = (grip != Grip::None).then(|| {
-        let (gx, gy, gw, gh) = if grip == Grip::Hidden { (196.0, 10.0, 24.0, 22.0) } else { (234.0, 18.0, 24.0, 24.0) };
+        let (gx, gy, gw, gh) = if grip == Grip::Hidden { (196.0, 0.0, 38.0, 32.0) } else { (234.0, 18.0, 24.0, 24.0) };
         let el = el()
             .key("egg-grip")
             .absolute(at[0] + gx as f32 * k, at[1] + gy as f32 * k)
@@ -77,7 +75,7 @@ fn wordmark_parts(s: &dyn EggHost, p: &Pal, width: f32, top: Option<f32>, dark: 
             .preserve_focus_on_press(true)
             // Desktop's grip is inside the panel that hears the pointer (`wordmark.tsx:1177-1179`):
             // over it the eyes still follow, and the pointer hasn't left. Here it's a layer over
-            // the "e"'s reach and the panel's surface: hover passes through it to them, and it
+            // the C's reach and the panel's surface: hover passes through it to them, and it
             // sends on the moves it takes (`wordmark`).
             .hover_passes_below()
             // No `.cursor`: the arrow stays over the grip and through a pull, by the owner's word
@@ -94,12 +92,10 @@ fn wordmark_row(boxed: El, lifted: bool) -> El {
     row().key("wordmark-row").w_full().justify_center().paint_order(if lifted { 1 } else { 0 }).child(boxed)
 }
 
-/// The new-session wordmark (`view.tsx:105-113`): its box spans 80% of up to 720 pt at the logo's
-/// 234:42; the logo inside is 78x14 whole-point pitches, `max(3, round(box / 78))`, its origin
-/// rounded in the panel (`fitStage`). `width` and `height` are the panel's, from the last layout;
-/// `top` is the box's top in the panel.
-pub fn wordmark<H: EggHost + 'static>(s: &H, p: &Pal, width: f32, top: Option<f32>, dark: bool) -> El {
-    let WordmarkParts { mut boxed, geo, stage, near, grip, lifted } = wordmark_parts(s, p, width, top, dark);
+/// Align the visible letters with the composer, keeping pointer coordinates in the original view box.
+pub fn wordmark<H: EggHost + 'static>(s: &H, p: &Pal, panel_width: f32, mark: DraftMark, top: f32) -> El {
+    let geo = rest_geo(panel_width, mark, top, p.dark);
+    let WordmarkParts { mut boxed, geo, stage, near, grip, lifted } = wordmark_parts(s, mark.view(p), geo);
     if let Some((near, zone)) = near {
         boxed = boxed.child(
             near.on_pointer_move_local(move |s: &mut H, e: PointerEvent, tx: &mut Tx| {
@@ -112,7 +108,7 @@ pub fn wordmark<H: EggHost + 'static>(s: &H, p: &Pal, width: f32, top: Option<f3
         let at = move |x: f32, y: f32| (stage.x + gx * stage.k + f64::from(x), stage.y + gy * stage.k + f64::from(y));
         boxed = boxed.child(
             grip.on_key(|s: &mut H, ev, tx| super::grip_key(s, ev, tx))
-                // A pointer over the grip is over the "e"'s reach (or the panel) too: the eyes
+            // A pointer over the grip is over the C's reach (or the panel) too: the eyes
                 // keep looking at it.
                 .on_pointer_move_local(move |s: &mut H, e: PointerEvent, tx: &mut Tx| {
                     let (x, y) = at(e.x, e.y);
@@ -132,35 +128,16 @@ pub fn wordmark<H: EggHost + 'static>(s: &H, p: &Pal, width: f32, top: Option<f3
     wordmark_row(boxed, lifted)
 }
 
-/// The MYOC wordmark at `k` points a unit (234 x 42 units): `MY` in `stem`, `OC` in `weak`.
-/// Vector paths (O uses the icon's 24x30 block outline with a 6-unit wall) avoid seams between blocks.
-const MYOC_PATHS: [&str; 4] = [
-    "M14 6L23 6L32 17L41 6L50 6L50 36L43 36L43 17L32 30L21 17L21 36L14 36Z",
-    "M75 6L83 6L91 17L99 6L107 6L95 23L95 36L87 36L87 23Z",
-    "M164 6H140V36H164V6ZM158 12H146V30H158V12Z",
-    "M220 12H202V30H220V36H196V6H220V12Z",
-];
-
-pub fn logo_at(k: f32, stem: rune::Color, weak: rune::Color) -> El {
-    let mut shape = Shape::new().view_box(234.0, 42.0);
-    for (i, d) in MYOC_PATHS.iter().enumerate() {
-        let path = Path::from_svg(d);
-        let color = if i < 2 { stem } else { weak };
-        shape = shape.fill_path_with(&path, FillRule::EvenOdd, color);
+fn rest_geo(panel_width: f32, mark: DraftMark, top: f32, dark: bool) -> Geo {
+    let panel = f64::from(panel_width);
+    let [w, h] = mark.size().map(f64::from);
+    Geo {
+        panel: [0.0, 0.0, panel, 0.0],
+        logo: [(panel - w) / 2.0, f64::from(top), w, h],
+        radius: f64::from(opencode_ui::style::COMPOSER_RADIUS),
+        dark,
+        ..Geo::default()
     }
-    el().size(234.0 * k, 42.0 * k).dir(rune::Direction::Ltr).unmirrored().child(
-        canvas(shape).absolute(0.0, 0.0).size(234.0 * k, 42.0 * k).dir(rune::Direction::Ltr).unmirrored(),
-    )
-}
-/// The panel's geometry from arithmetic on its size, as the draft page lays it out: what the egg
-/// starts from before a layout of its own has been read.
-fn rest_geo(width: f32, top: Option<f32>, dark: bool) -> Geo {
-    let width = f64::from(if width > 0.0 { width } else { 1280.0 });
-    let span = 0.8 * (width - 48.0).min(720.0);
-    let content = (width - 48.0).min(880.0);
-    let x = 24.0 + (width - 48.0 - content) / 2.0 + (content - span) / 2.0;
-    let y = f64::from(top.unwrap_or(0.0));
-    Geo { panel: [0.0, 0.0, width, 0.0], logo: [x, y, span, span * 42.0 / 234.0], composer: None, wrap: None, radius: f64::from(opencode_ui::style::COMPOSER_RADIUS), dark }
 }
 
 /// The geometry the last layout put on screen, read while the egg is out (each read re-runs
@@ -287,9 +264,3 @@ pub fn over<H: EggHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
 
 /// The score (`font-mono text-[11px] leading-[16px] tabular-nums`).
 const SCORE: rune::TextStyle = rune::TextStyle::new(11.0, 400.0).mono().lh(16.0).features("\"tnum\"");
-
-/// MYOC's two letter colors, with a lighter pair on dark backgrounds.
-pub fn letter_colors(p: &Pal) -> (rune::Color, rune::Color) {
-    let hex = |h: &str| rune::color::hex(h).unwrap_or(rune::Color::BLACK);
-    if p.dark { (hex("#60A5FA"), hex("#E0EDFF")) } else { (hex("#2563EB"), hex("#172554")) }
-}

@@ -1,4 +1,16 @@
 use super::*;
+use opencode_ui::wordmark::{self, DraftMark};
+
+const SIDE: f32 = 24.0;
+const HEADER_HEIGHT: f32 = 48.0;
+const MAX_WIDTH: f32 = 880.0;
+const COMPOSER_GAP: f32 = 32.0;
+// Reserve two lines in the editor, the gap and the project picker before placing the artwork.
+const CONTROLS_HEIGHT: f32 = 98.0 + 4.0 + 40.0;
+
+pub(super) fn content_width(panel_width: f32) -> f32 {
+    (panel_width - 2.0 * SIDE).clamp(0.0, MAX_WIDTH)
+}
 
 /// Whether the new-session Easter egg is live and requires mounting the composer inline outside
 /// `RetainedRegion`.
@@ -135,7 +147,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     // on Frame 1 so there is zero vertical jump.
     let fallback_h = (panel_h > 0.0).then(|| if *s.diag.debug { (panel_h - 28.0).max(0.0) } else { panel_h });
     let draft_h = rune::memo::layout_with("draft", |r| r[3]).or(fallback_h);
-    let above_h = draft_h.map(|h| (draft_logo_top(h) - 48.0).max(0.0));
+    let span = content_width(width);
     // Isolate `draft-composer` from raw `panel_sz`: only the folder path visibility
     // (`width > 560.0`) depends on panel width, so wide-window sidebar toggles still update
     // `egg::view::wordmark` with exact `width` (preserving `#3720` splash alignment and egg
@@ -143,6 +155,8 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     let show_folder = width > 560.0;
     let missing = crate::location_missing::replaces_composer(s);
     let egg = egg_live(s);
+    let mark = draft_mark(draft_h.unwrap_or(f32::INFINITY), span, egg);
+    let top = draft_h.filter(|_| mark.is_some()).map(|h| draft_logo_top(h, span));
     if let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION) {
         let retained = !missing && !egg;
         slot.last_draft_chrome_stamp
@@ -154,14 +168,14 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     }
     let wrap = rune::region_with("draft-composer", (composer_stamp(s, p), show_folder), || {
         let primary = if missing {
-            crate::location_missing::panel(s, p).max_w(880.0)
+            crate::location_missing::panel(s, p)
         } else if !egg
             && let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION)
         {
-            composer_retained(s, p, &slot.draft_region, &slot.draft_submit_region).max_w(880.0)
+            composer_retained(s, p, &slot.draft_region, &slot.draft_submit_region)
         } else {
-            composer(s, p).max_w(880.0)
-        };
+            composer(s, p)
+        }.max_w(MAX_WIDTH).shrink();
         let location_inputs = (
             super::shell_region_stamp(p),
             super::project_servers_stamp(),
@@ -178,29 +192,17 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
                 .w_full()
                 .child(super::draft_location::location(s, p, show_folder))
         });
+        let wrap = col().key("draft-composer").w_full().shrink().min_h(0.0).mt(COMPOSER_GAP).gap(4.0);
         #[cfg(not(target_arch = "wasm32"))]
         {
             let composer = crate::egg::view::composer_part(s, primary);
             let composer = if egg { composer.paint_order(1) } else { composer };
             let tray = crate::egg::view::composer_part(s, location);
-            let wrap = col()
-                .key("draft-composer")
-                .w_full()
-                .mt(32.0)
-                .gap(4.0)
-                .child(composer)
-                .child(tray)
-                .children(crate::egg::view::front(s));
+            let wrap = wrap.child(composer).child(tray).children(crate::egg::view::front(s));
             crate::egg::view::composer_wrap(s, wrap)
         }
         #[cfg(target_arch = "wasm32")]
-        col()
-            .key("draft-composer")
-            .w_full()
-            .mt(32.0)
-            .gap(4.0)
-            .child(primary)
-            .child(location)
+        wrap.child(primary).child(location)
     });
     let draft_pills = match &*s.route {
         Route::Draft(id) => crate::plugin_host::draft_pill_views(s, p, id),
@@ -210,9 +212,15 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     let content = col()
         .key("draft-content")
         .w_full()
-        .max_w(880.0)
-        .child(crate::egg::view::wordmark(s, p, width, above_h.map(|a| 48.0 + a), p.dark))
-        .children(crate::plugin_host::ui::slots::draft_header(s, p, (width - 48.0).clamp(0.0, 880.0), draft_h.unwrap_or(panel_h)))
+        .max_w(MAX_WIDTH)
+        .children(mark.map(|mark| {
+            let logo = crate::egg::view::wordmark(s, p, width, mark, top.unwrap_or(HEADER_HEIGHT));
+            match mark {
+                DraftMark::Reflected(_) => logo,
+                DraftMark::Plain(_) => logo.mb(12.0 - COMPOSER_GAP),
+            }
+        }))
+        .children(crate::plugin_host::ui::slots::draft_header(s, p, span, draft_h.unwrap_or(panel_h)))
         .children((!draft_pills.is_empty()).then(|| {
             row().key("activity-lane").w_full().mt(16.0).mb(-24.0).gap(6.0).center_y().children(draft_pills)
         }))
@@ -222,8 +230,13 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         })
         .child(wrap)
         .children((!after.is_empty()).then(|| col().key("plugin-draft-composer-after").w_full().mt(12.0).gap(8.0).children(after)));
-    let above = match above_h {
-        Some(h) => el().key("above").h(h).shrink(),
+    // Let the top spacer give way first, then scroll long prompts inside the editor.
+    let content = match draft_h {
+        Some(h) => content.max_h((h - HEADER_HEIGHT).max(0.0)),
+        None => content,
+    };
+    let above = match top {
+        Some(y) => el().key("above").h(y - HEADER_HEIGHT).shrink(),
         None => el().key("above").grow(0.3),
     };
     let root = col()
@@ -235,12 +248,12 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         .children(crate::speech::listening(s).then(draft_heading));
     #[cfg(not(target_arch = "wasm32"))]
     let root = root.children(crate::egg::view::under(s).into_iter().flatten());
-    let header = row().key("header").h(48.0).pl(14.0).center_y().child(collapsed_slot(s));
+    let header = row().key("header").h(HEADER_HEIGHT).pl(14.0).center_y().child(collapsed_slot(s));
     let header = if chrome().sidebar_header() { header.window_drag_thresholded() } else { header };
     let root = root
         .child(header)
         .child(above)
-        .child(col().key("draft-column").w_full().px(24.0).center().child(content))
+        .child(col().key("draft-column").w_full().px(SIDE).center().child(content))
         .child(el().key("below").grow(0.7))
         .children(super::home::tip::new_session(s, p));
     #[cfg(not(target_arch = "wasm32"))]
@@ -248,7 +261,18 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     root
 }
 
-/// Reserve space for the header, editor and location tray on short windows.
-pub(super) fn draft_logo_top(height: f32) -> f32 {
-    (0.25375 * height).min(height - 395.0).max(48.0)
+pub(super) fn draft_mark(height: f32, width: f32, egg: bool) -> Option<DraftMark> {
+    let room = height - HEADER_HEIGHT - CONTROLS_HEIGHT;
+    if room >= DraftMark::Reflected(width).size()[1] + COMPOSER_GAP {
+        return Some(DraftMark::Reflected(width));
+    }
+    let available = (room - 12.0).max(0.0) * wordmark::WIDTH / wordmark::HEIGHT;
+    // A running game keeps its drawing surface when the window shrinks.
+    (width <= available || egg).then(|| DraftMark::Plain(width.min(available)))
+}
+
+/// Keep room for the editor and tray as the logo and calendar grow with the column.
+pub(super) fn draft_logo_top(height: f32, width: f32) -> f32 {
+    let reserve = (235.0 + width * (wordmark::DRAFT_HEIGHT / wordmark::WIDTH + 7.0 / 52.0)).max(395.0);
+    (0.25375 * height).min(height - reserve).max(HEADER_HEIGHT)
 }

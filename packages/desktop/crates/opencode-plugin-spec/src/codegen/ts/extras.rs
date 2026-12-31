@@ -100,7 +100,7 @@ pub(super) fn emit_slot_props_map(o: &mut Out, c: &Contract) {
         ("DraftSlotProps", "server?: string; directory?: string;"),
         ("MessageFooterSlotProps", "sessionId: string; messageId: string; model?: string; provider?: string; inputTokens: number; outputTokens: number; reasoningTokens: number; cacheReadTokens: number; cacheWriteTokens: number; cost: number; steps: number; completed: boolean;"),
         ("MessageMenuSlotProps", "sessionId: string; messageId: string; role: string; text: string;"),
-        ("DraftHeaderSlotProps", "server?: string; directory?: string; width: number; height: number; minute: number;"),
+        ("DraftHeaderSlotProps", "server?: string; serverStorageKey: string; directory?: string; width: number; height: number; minute: number;"),
         ("SidebarSlotProps", "server?: string; directory?: string;"),
         ("ComposerBeforeSlotProps", "server?: string; directory?: string; sessionId?: string; draft: boolean;"),
         ("ComposerToolbarSlotProps", "server?: string; directory?: string; sessionId?: string; compact: boolean;"),

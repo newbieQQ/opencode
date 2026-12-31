@@ -1109,7 +1109,7 @@ A fixed place in the app's shell that a slot fills.
 | `"session.panel.new.list"` | Below the launchers of the side panel's New tab view, before Recently closed. |
 | `"home.main"` | Rendered in the Home view above the session list. Receives `{ server?, directory? }`. Since 1.14. |
 | `"new-session.composer.after"` | Rendered directly below the new-session (draft) composer. Receives `{ server?, directory? }`. Since 1.14. |
-| `"new-session.header"` | Below the new-session wordmark, above the composer. Receives the active server, directory, available width, panel height and current minute. Navigation providers contribute here only while selected. Since 1.24. |
+| `"new-session.header"` | Below the new-session wordmark, above the composer. Receives the active server, its storage key, directory, available width, panel height and current minute. Navigation providers contribute here only while selected. Since 1.24. |
 | `"session.message.footer"` | Rendered beneath each assistant turn in the session timeline. Receives `{ sessionId, messageId, model?, provider?, inputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheWriteTokens, cost, steps, completed }`. Since 1.14. |
 | `"session.message.menu"` | Custom rows appended to a timeline message's action and context menu. Receives `{ sessionId, messageId, role, text }`. Since 1.14. |
 | `"sidebar.section"` | Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`. Since 1.14. |
@@ -4970,6 +4970,7 @@ What a slot's render receives.
 | `width` | `number \| undefined` | New tab, window edge and `new-session.header` slots receive available width in points. |
 | `height` | `number \| undefined` | Window edge and `new-session.header` slots receive the panel height in points. Since 1.17. |
 | `minute` | `number \| undefined` | `new-session.header` receives Unix milliseconds rounded down to the current minute. Since 1.24. |
+| `serverStorageKey` | `string \| undefined` | `new-session.header` receives an opaque key for saving data per server across launches. Use `server` for requests. Since 1.24. |
 | `focusToken` | `number \| undefined` | New tab slots: incremented when the user explicitly asked for this New tab, so its first field takes focus once. |
 | `server` | `string \| undefined` | Home, draft, sidebar, and overlay slots: the active server key. Since 1.14. |
 | `messageId` | `string \| undefined` | `session.message.footer` and `session.message.menu`: the message id. Since 1.14. |

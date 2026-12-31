@@ -10241,6 +10241,11 @@ interface SlotProps {
      * @since 1.24
      */
     minute?: number;
+    /**
+     * `new-session.header` receives an opaque key for saving data per server across launches. Use `server` for requests.
+     * @since 1.24
+     */
+    serverStorageKey?: string;
     /** New tab slots: incremented when the user explicitly asked for this New tab, so its first field takes focus once. */
     focusToken?: number;
     /**
@@ -10330,7 +10335,7 @@ interface HomeSlotProps { server?: string; directory?: string; }
 interface DraftSlotProps { server?: string; directory?: string; }
 interface MessageFooterSlotProps { sessionId: string; messageId: string; model?: string; provider?: string; inputTokens: number; outputTokens: number; reasoningTokens: number; cacheReadTokens: number; cacheWriteTokens: number; cost: number; steps: number; completed: boolean; }
 interface MessageMenuSlotProps { sessionId: string; messageId: string; role: string; text: string; }
-interface DraftHeaderSlotProps { server?: string; directory?: string; width: number; height: number; minute: number; }
+interface DraftHeaderSlotProps { server?: string; serverStorageKey: string; directory?: string; width: number; height: number; minute: number; }
 interface SidebarSlotProps { server?: string; directory?: string; }
 interface ComposerBeforeSlotProps { server?: string; directory?: string; sessionId?: string; draft: boolean; }
 interface ComposerToolbarSlotProps { server?: string; directory?: string; sessionId?: string; compact: boolean; }

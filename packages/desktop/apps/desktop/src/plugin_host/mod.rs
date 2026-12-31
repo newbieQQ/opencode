@@ -54,7 +54,7 @@ pub use contrib::{
     run_menubar, server_menu_items, settings_search,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use feature::notify_updater_state_changed;
+pub(crate) use {feature::notify_updater_state_changed, navigation::launch_navigation};
 pub use flyout::{Flyout, FlyoutEvent, Overlay};
 #[cfg(not(target_arch = "wasm32"))]
 pub use machines::HotEffect;

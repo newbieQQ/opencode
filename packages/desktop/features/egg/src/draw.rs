@@ -25,27 +25,20 @@ const SHIMMER_KIND: f32 = 4.0;
 const SHADOW: f32 = 5.0;
 const RING: f32 = 6.0;
 
-/// The logo's blocks (`ui/logo.tsx`), in its 234x42 units: x, y, w, h, and whether it's a
-/// counter's lower half (`--icon-weak-base`).
-const RECTS: [(f64, f64, f64, f64, bool); 67] = [
-    (14., 6., 9., 1., false), (14., 7., 10., 1., false), (14., 8., 11., 1., false), (14., 9., 12., 1., false),
-    (14., 10., 13., 1., false), (14., 11., 14., 2., false), (14., 13., 15., 1., false), (14., 14., 16., 1., false),
-    (14., 15., 17., 1., false), (14., 16., 18., 1., false), (14., 17., 7., 19., false), (21., 17., 22., 1., false),
-    (22., 18., 20., 1., false), (23., 19., 18., 1., false), (24., 20., 16., 1., false), (25., 21., 14., 1., false),
-    (26., 22., 12., 2., false), (27., 24., 10., 1., false), (28., 25., 8., 1., false), (29., 26., 6., 1., false),
-    (30., 27., 4., 1., false), (31., 28., 2., 1., false), (32., 16., 18., 1., false), (33., 15., 17., 1., false),
-    (34., 14., 16., 1., false), (35., 13., 15., 1., false), (36., 11., 14., 2., false), (37., 10., 13., 1., false),
-    (38., 9., 12., 1., false), (39., 8., 11., 1., false), (40., 7., 10., 1., false), (41., 6., 9., 1., false),
-    (43., 17., 7., 19., false), (75., 6., 8., 1., false), (76., 7., 8., 1., false), (77., 8., 8., 1., false),
-    (77., 9., 9., 1., false), (78., 10., 8., 1., false), (79., 11., 8., 1., false), (80., 12., 8., 2., false),
-    (81., 14., 8., 1., false), (82., 15., 8., 1., false), (82., 16., 9., 1., false), (83., 17., 16., 1., false),
-    (84., 18., 14., 1., false), (85., 19., 12., 2., false), (86., 21., 10., 1., false), (87., 22., 8., 14., false),
-    (91., 16., 9., 1., false), (92., 15., 8., 1., false), (93., 14., 8., 1., false), (94., 12., 8., 2., false),
-    (95., 11., 8., 1., false), (96., 9., 9., 1., false), (96., 10., 8., 1., false), (97., 8., 8., 1., false),
-    (98., 7., 8., 1., false), (99., 6., 8., 1., false), (140., 6., 24., 6., false), (140., 12., 6., 24., false),
-    (158., 12., 6., 24., false), (146., 30., 12., 6., false), (146., 18., 12., 12., true), (196., 6., 24., 6., false),
-    (196., 12., 6., 24., false), (196., 30., 24., 6., false), (202., 18., 18., 12., true),
-];
+/// Combine adjacent pins of the same colour while the letters are still flat.
+fn blocks() -> impl Iterator<Item = (usize, [f64; 4], bool)> {
+    super::pins::GRID.into_iter().enumerate().flat_map(|(row, cells)| {
+        let mut col = 0;
+        cells.as_bytes().chunk_by(|a, b| a == b).filter_map(move |run| {
+            let start = col;
+            col += run.len();
+            if run[0] == b'.' { return None; }
+            let letter = match start { 0..=19 => 0, 20..=39 => 1, 40..=59 => 2, _ => 3 };
+            let rect = [start as f64 * 3.0, row as f64 * 3.0, run.len() as f64 * 3.0, 3.0];
+            Some((letter, rect, run[0] == b'3'))
+        })
+    })
+}
 
 /// sRGB-encoded channels, 0 to 1, of a colour.
 fn enc(c: Color) -> [f64; 3] {
@@ -123,20 +116,18 @@ fn mid(out: &mut Vec<Shape>, live: &Live, p: &Pal, rect: [f32; 4], now: f64) {
     let stage = Affine([kd, 0.0, 0.0, kd, f64::from(rect[0]), f64::from(rect[1])]);
     let d = &live.lodger.drawn;
     let dark = live.geo.get().dark;
-    // While the flat wordmark is at rest the page draws it (iew::wordmark); the egg only while it moves.
+    // The page owns the vector lettering until the user pulls the lodger out.
     if live.page.flat == super::Flat::Egg {
-        let (stem, weak) = super::view::letter_colors(p);
-        let (weak_a, stem, weak) = (f64::from(weak.a), enc(stem), enc(weak));
-        for &(x, y, w, h, counter) in &RECTS {
-            let i = ((x / 60.0) as usize).min(3);
+        let blue = enc(opencode_ui::wordmark::blue(dark));
+        for (i, rect, is_blue) in blocks() {
             let (opacity, m) = d.letters[i];
-            let a = opacity * 0.16;
-            let color = if counter { premul(weak, a * weak_a) } else { premul(stem, a) };
-            out.push(axis_rect(stage.then(m), [x, y, w, h], color, RECT, [0.0; 4]));
+            let color = premul(if is_blue || !dark { blue } else { [1.0; 3] }, opacity * 0.16);
+            out.push(axis_rect(stage.then(m), rect, color, RECT, [0.0; 4]));
         }
         let (opacity, m) = d.letters[3];
         if d.notch * opacity > 0.0 {
-            out.push(axis_rect(stage.then(m), [212.1, 13.1, 3.8, 3.8], premul(enc(p.bg_base), d.notch * opacity), RECT, [0.0; 4]));
+            let [x, y] = super::lodger::PIN_SLOT;
+            out.push(axis_rect(stage.then(m), [x - 1.9, y - 1.9, 3.8, 3.8], premul(enc(p.bg_base), d.notch * opacity), RECT, [0.0; 4]));
         }
         if let Shimmer::Running { since } = live.shimmer {
             let t = ((now - since) / SHIMMER).clamp(0.0, 1.0);
@@ -145,10 +136,8 @@ fn mid(out: &mut Vec<Shape>, live: &Live, p: &Pal, rect: [f32; 4], now: f64) {
             let w = 234.0 * kd;
             let x50 = f64::from(rect[0]) + (-0.5 + 2.0 * t) * w;
             let mask = [(x50 - 0.3 * w) as f32, x50 as f32, (x50 + 0.3 * w) as f32, 0.0];
-            for &(x, y, ww, h, counter) in &RECTS {
-                if !counter {
-                    out.push(axis_rect(stage, [x, y, ww, h], premul([1.0; 3], o), SHIMMER_KIND, mask));
-                }
+            for (_, rect, _) in blocks() {
+                out.push(axis_rect(stage, rect, premul([1.0; 3], o), SHIMMER_KIND, mask));
             }
         }
     }

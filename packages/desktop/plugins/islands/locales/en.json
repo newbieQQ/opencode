@@ -4,7 +4,6 @@
   "calls.other": "{{count}} model calls",
   "days": "Last {{count}} days",
   "scope": "All projects",
-  "loading": "Loading activity across all projects…",
   "offline": "Connect to a server to see project activity",
   "unavailable": "Project activity is unavailable"
 }

@@ -9,7 +9,7 @@ use crate::wordmark::State;
 use crate::{EggHost, Geo, Live, brick, gpu, lodger, with_game, wordmark};
 
 /// The palette's Play Brick Breaker: the egg played as a pointer would, one step a frame. It
-/// pulls the lodger out of the `e` (`Pull`), waits for it to perch (`Perch`), then carries it
+/// pulls the lodger out of the C (`Pull`), waits for it to perch (`Perch`), then carries it
 /// onto the composer from where it perched (`Carry`) and lets go there.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Auto {
@@ -47,7 +47,7 @@ fn start_game(live: &mut Live, now: f64, tx: &mut Tx) {
     let [cx, cy] = geo.wrap.map_or([c[0] + c[2] / 2.0, c[1] + c[3] / 2.0], |w| [w[0] + w[2] / 2.0, w[1] + w[3] / 2.0]);
     let s = 1.0 - 0.015 * p;
     let composer = brick::Box { x: cx + (c[0] - cx) * s, y: cy + (c[1] - cy) * s + 3.0 * p, w: c[2] * s, h: c[3] * s, r: geo.radius };
-    live.game = Some(Box::new(brick::Game::new(now, geo.panel[2], geo.panel[3], Some(geo.logo), composer, live.lodger.ball_at())));
+    live.game = Some(Box::new(brick::Game::new(now, geo.panel[2], geo.panel[3], Some(geo.board_rect()), composer, live.lodger.ball_at())));
     if let Some(b) = live.board.as_deref_mut() { b.pins.play(now, &mut live.rng); b.wake(now); }
     live.page.composer_hidden = true;
     // The composer's focus goes (`wrap.inert`); the game's surface takes the keys.
@@ -71,7 +71,7 @@ fn board_wake(live: &mut Live, now: f64, tx: Option<&mut Tx>, f: impl FnOnce(&mu
     }
 }
 
-/// The pointer moved over the "e"'s reach or the grip, the egg not necessarily out yet: it wakes
+/// The pointer moved over the C's reach or the grip, the egg not necessarily out yet: it wakes
 /// once the eyes would show.
 pub fn pointer_move_at(s: &mut dyn EggHost, geo: Geo, x: f64, y: f64, tx: &mut Tx) {
     if s.egg().live.is_none() {
@@ -187,7 +187,7 @@ pub fn blur(s: &mut dyn EggHost) {
 // The keyboard's way in. Desktop has none: the egg is the pointer's alone. Here the palette
 // plays it the way a hand would, and the game then takes the keys as Desktop's does.
 
-/// The draft page shows, the lodger is in the "e" or perched with no game yet, and the egg has
+/// The draft page shows, the lodger is in the C or perched with no game yet, and the egg has
 /// been found in this run: an Easter egg the palette lists isn't hidden. Under Reduce Motion there's
 /// no game to play (`wordmark-machine.ts:209`).
 pub fn can_play_command(s: &dyn EggHost) -> bool {
@@ -212,7 +212,7 @@ pub fn run_play_command(s: &mut dyn EggHost, tx: &mut Tx) {
     tx.wake_after(Duration::ZERO);
 }
 
-/// Enter or Space on the "e" (or the perched lodger): the palette's play.
+/// Enter or Space on the C (or the perched lodger) starts the game.
 pub fn grip_key(s: &mut dyn EggHost, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let press = matches!(&ev.key, rune::Key::Enter) || matches!(&ev.key, rune::Key::Text(t) if t == " ");
     if press {

@@ -3,7 +3,6 @@
   "calls.other": "{{count}} 次模型呼叫",
   "days": "近 {{count}} 天",
   "scope": "所有專案",
-  "loading": "正在載入所有專案的活動…",
   "offline": "連線至伺服器後即可查看專案活動",
   "unavailable": "暫時無法取得專案活動"
 }
