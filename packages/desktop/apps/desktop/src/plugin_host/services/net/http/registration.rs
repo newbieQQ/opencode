@@ -1,4 +1,4 @@
-//! A one-use DSH registration has to close *after* its opening POST, even when the
+//! A one-use MYOC Remote registration has to close *after* its opening POST, even when the
 //! app VM is destroyed before it receives the response. Only the bundled app half
 //! owns this operation. Manual registration in the management window is independent.
 
@@ -11,10 +11,10 @@ use opencode_plugin_spec::{HttpMethod, HttpRequest};
 
 use super::{complete_http_response, run_native_request};
 use crate::plugin_host::plugin::{Half, Kind};
-use crate::plugin_host::{DSH_REMOTE, Tier};
+use crate::plugin_host::{MYOC_REMOTE, Tier};
 
 pub(in crate::plugin_host::services) fn owns(half: &Half) -> bool {
-    half.kind == Kind::App && half.tier == Tier::Bundled && half.id.as_ref() == DSH_REMOTE
+    half.kind == Kind::App && half.tier == Tier::Bundled && half.id.as_ref() == MYOC_REMOTE
 }
 
 pub(super) fn operation(req: &HttpRequest) -> Option<bool> {
@@ -73,16 +73,16 @@ fn step(event: Event) -> Action {
 pub(super) fn submit(vm: u64, req: HttpRequest, open: bool, done: Completer) -> JsResult<()> {
     if !open {
         let Action::Release(close) = step(Event::Close(vm)) else {
-            return Err(JsError::runtime("No active DSH registration"));
+            return Err(JsError::runtime("No active MYOC Remote registration"));
         };
-        return close.send(done).map_err(|_| JsError::runtime("DSH registration expired"));
+        return close.send(done).map_err(|_| JsError::runtime("MYOC Remote registration expired"));
     }
     let (close, released) = mpsc::channel();
     let (complete, finished) = mpsc::channel();
     if !matches!(step(Event::Open { vm, close, finished }), Action::Start) {
-        return Err(JsError::runtime("DSH registration still in progress"));
+        return Err(JsError::runtime("MYOC Remote registration still in progress"));
     }
-    std::thread::Builder::new().name("dsh-registration".into()).spawn(move || {
+    std::thread::Builder::new().name("myoc-remote-registration".into()).spawn(move || {
         run(req, done, released);
         complete.send(()).ok();
     }).map_err(|e| JsError::runtime(e.to_string()))?;
@@ -101,7 +101,7 @@ fn run(mut req: HttpRequest, done: Completer, released: Receiver<Completer>) {
     req.json = Some(serde_json::json!({"open": false}));
     let response = run_native_request(&req, None);
     if !response.as_ref().is_ok_and(|r| r.status().is_success()) {
-        eprintln!("MYOC: could not close temporary DSH registration");
+        eprintln!("MYOC: could not close temporary MYOC Remote registration");
     }
     if let Some(done) = reply { complete_http_response(response, false, done); }
 }
@@ -115,6 +115,6 @@ pub(in crate::plugin_host) fn finish_quit() {
     if let Action::Wait(finished) = step(Event::Quit)
         && matches!(finished.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Timeout))
     {
-        eprintln!("MYOC: DSH registration cleanup timed out, awaiting server expiry");
+        eprintln!("MYOC: MYOC Remote registration cleanup timed out, awaiting server expiry");
     }
 }

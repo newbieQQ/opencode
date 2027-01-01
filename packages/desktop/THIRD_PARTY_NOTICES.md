@@ -1558,7 +1558,7 @@ All remaining external Rust dependencies locked in `Cargo.lock` and `apps/browse
 
 ## 8. Native Desktop Plugins
 
-- **DSH Remote** (`https://github.com/newbieQQ/ds-harness-remote`, 1.0.0, adapted for MYOC in `plugins/dsh-remote-manager`) — MIT License
+- **DSH Remote** (`https://github.com/newbieQQ/ds-harness-remote`, 1.0.0, adapted for MYOC in `plugins/myoc-remote-manager`) — MIT License
 
 ### DSH Remote License
 

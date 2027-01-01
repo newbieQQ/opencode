@@ -70,7 +70,7 @@ function render(v, ctrl) {
         })
     ));
     if (relay && relay.api !== ctrl.official) {
-        rows.push(ui.settingsRow({ key: "relay-account", id: "settings-relay-account", title: "DSH Remote" }, ui.button({
+        rows.push(ui.settingsRow({ key: "relay-account", id: "settings-relay-account", title: "MYOC Remote" }, ui.button({
             key: "relay-manage", text: I18n.T("relay.manage"), variant: "neutral", disabled: locked,
             onPress: ctrl.manage,
         })));

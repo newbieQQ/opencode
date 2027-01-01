@@ -1,0 +1,14 @@
+#:schema ../plugin.schema.json
+id = "myoc-remote-manager"
+name = "MYOC Remote"
+version = "1.0.0"
+description = "在远程连接中登录自建服务器，管理设备、限时注册和 OpenTunnel 隧道。停用插件不会关闭已开启的远程访问。"
+contract = "1.22"
+os = ["windows", "macos", "linux"]
+entry = "init.js"
+app = "app.js"
+capabilities = ["network", "secrets"]
+
+[[stores]]
+name = "config"
+scope = "global"

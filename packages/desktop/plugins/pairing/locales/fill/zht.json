@@ -11,7 +11,7 @@
   "relay.switch": "切換連線方式？",
   "relay.warning": "切換至 {{api}} 將關閉遠端存取並中斷已配對裝置的連線。請重新配對以恢復連線。",
   "relay.confirm": "中斷並切換",
-  "relay.unavailable": "請先在外掛管理中啟用 DSH Remote，再使用自建伺服器。",
+  "relay.unavailable": "請先在外掛管理中啟用 MYOC Remote，再使用自建伺服器。",
   "relay.changed": "連線方式已變更，請重新開啟配對視窗。",
   "relay.mismatch": "本機通道與所選伺服器不符，無法配對。",
   "relay.loading": "正在讀取連線設定…",

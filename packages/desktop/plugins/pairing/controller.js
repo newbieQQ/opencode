@@ -723,7 +723,7 @@ function create(deps) {
         api,
         official: OFFICIAL,
         manage() {
-            if (!Commands.Run("dsh-remote-manager.manage", state.relay?.managed ? state.relay.api : "")) {
+            if (!Commands.Run("myoc-remote-manager.manage", state.relay?.managed ? state.relay.api : "")) {
                 Toast.Error(I18n.T("relay.server"), I18n.T("relay.unavailable"));
                 return;
             }

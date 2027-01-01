@@ -3,7 +3,7 @@
 const plugin = require('@opencode/plugin');
 const ui = require('@opencode/ui');
 const { ApiClientError, createApiClient, normalizeServerOrigin, relayOrigin } = require('./lib/api');
-const DIALOG_ID = 'dsh-remote-dialog';
+const DIALOG_ID = 'myoc-remote-dialog';
 const TOKEN_SECRET_KEY = 'session_token';
 const DAY_MS = 86400000;
 const THIRTY_DAYS_MS = 30 * DAY_MS;
@@ -102,7 +102,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // Rune delivers Store changes to windows. A live subscriber keeps this
   // window awake only while pairing needs the account, without sharing secrets.
   function publishAccount() {
-    Contracts.Provide('dsh-remote-manager.account', { version: configVersion });
+    Contracts.Provide('myoc-remote-manager.account', { version: configVersion });
   }
 
   function saveConfig(next) {
@@ -140,7 +140,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   async function withAuth(operation) {
     if (!session.token) {
-      const error = new ApiClientError('请先登录 DSH Remote 服务端', {
+      const error = new ApiClientError('请先登录 MYOC Remote 服务端', {
         status: 401,
         code: 'UNAUTHORIZED',
         unauthorized: true,
@@ -154,7 +154,7 @@ module.exports = plugin.defineWindow((ctx) => {
     } catch (error) {
       if (error && error.unauthorized && currentSession(request) && request.phase === 'signed-in') {
         signOut('登录已过期，请重新登录');
-        Toast.Info('登录状态已失效', '请重新登录 DSH Remote 服务端');
+        Toast.Info('登录状态已失效', '请重新登录 MYOC Remote 服务端');
         notify();
       }
       throw error;
@@ -207,7 +207,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const currentName = typeof device.name === 'string' ? device.name : '';
     const nextName = await Dialog.PromptAsync({
       title: '修改设备名称',
-      body: '请输入新的 DSH 设备名称。',
+      body: '请输入新的设备名称。',
       initial: currentName,
       placeholder: '新的设备名称',
       confirmLabel: '保存',
@@ -230,7 +230,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!deviceId) return;
     const displayName = typeof device.name === 'string' && device.name ? device.name : deviceId;
     const confirmed = await Dialog.ConfirmAsync({
-      title: '删除 DSH 设备',
+      title: '删除设备',
       body: `确定要删除设备“${displayName}”吗？删除后该设备的登录凭据会立即失效。`,
       confirmLabel: '删除',
       cancelLabel: '取消',
@@ -395,7 +395,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     parts.push(
       ui.field({
-        key: 'dsh-server-url',
+        key: 'myoc-server-url',
         editor: serverUrlEditor,
         w: 'full',
         dir: 'ltr',
@@ -411,7 +411,7 @@ module.exports = plugin.defineWindow((ctx) => {
     );
     parts.push(
       ui.field({
-        key: 'dsh-account',
+        key: 'myoc-account',
         editor: accountEditor,
         w: 'full',
         size: 'large',
@@ -424,7 +424,7 @@ module.exports = plugin.defineWindow((ctx) => {
     );
     parts.push(
       ui.field({
-        key: 'dsh-password',
+        key: 'myoc-password',
         editor: passwordEditor,
         secure: true,
         w: 'full',
@@ -439,7 +439,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const actionButtons = [
       ui.button({
-        key: 'dsh-login',
+        key: 'myoc-login',
         text: loginBusy ? '登录中…' : '登录（保持 30 天）',
         icon: 'lock',
         variant: 'primary',
@@ -450,12 +450,12 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
       }),
     ];
-    parts.push(ui.row({ key: 'dsh-login-row', w: 'full', gap: 8, align: 'center', wrap: true }, actionButtons));
+    parts.push(ui.row({ key: 'myoc-login-row', w: 'full', gap: 8, align: 'center', wrap: true }, actionButtons));
 
     if (!secretAvailable) {
       parts.push(
         ui.text('系统凭据存储不可用，无法保存或读取登录状态。', {
-          key: 'dsh-secrets-unavailable',
+          key: 'myoc-secrets-unavailable',
           size: 12,
           color: 'status-danger',
           role: 'alert',
@@ -466,7 +466,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (settingsError) {
       parts.push(
         ui.text(settingsError, {
-          key: 'dsh-settings-error',
+          key: 'myoc-settings-error',
           size: 12,
           color: 'status-danger',
           role: 'alert',
@@ -474,13 +474,13 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
       );
     }
-    parts.push(ui.row({ key: 'dsh-login-card-note', w: 'full', gap: 6, align: 'center' }, [
+    parts.push(ui.row({ key: 'myoc-login-card-note', w: 'full', gap: 6, align: 'center' }, [
       ui.icon('shield', { size: 14, color: 'icon-weak' }),
       ui.text('MYOC 不保存密码。登录凭据仅保存在系统凭据管理器中。', {
         size: 12, color: 'text-weaker', wrap: true, grow: 1, minW: 0,
       }),
     ]));
-    return ui.col({ key: 'dsh-dialog-login-form', w: 'full', gap: 12 }, parts);
+    return ui.col({ key: 'myoc-dialog-login-form', w: 'full', gap: 12 }, parts);
   }
 
   function renderTunnelSection(v) {
@@ -488,7 +488,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!status) {
       return ui.frame(
         {
-          key: 'dsh-open-tunnel-empty',
+          key: 'myoc-open-tunnel-empty',
           w: 'full',
           fill: 'surface-1',
           border: 'border-weak',
@@ -506,7 +506,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (status.enabled === false) {
       return ui.frame(
         {
-          key: 'dsh-open-tunnel-disabled',
+          key: 'myoc-open-tunnel-disabled',
           w: 'full',
           fill: 'surface-1',
           border: 'border-weak',
@@ -530,7 +530,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const registrationOpen = status.registration && status.registration.open === true;
     const activeBridges = typeof status.activeBridges === 'number' ? status.activeBridges : 0;
     const items = [
-      ui.row({ key: 'dsh-open-tunnel-summary', w: 'full', gap: 8, align: 'center', wrap: true }, [
+      ui.row({ key: 'myoc-open-tunnel-summary', w: 'full', gap: 8, align: 'center', wrap: true }, [
         ui.icon('globe', { size: 15, color: 'icon-weak' }),
         ui.text('OpenTunnel 隧道', { size: 13, weight: 'semibold', color: 'text-strong' }),
         ui.badge({ text: String(tunnels.length), variant: 'neutral' }),
@@ -545,7 +545,7 @@ module.exports = plugin.defineWindow((ctx) => {
       items.push(
         ui.frame(
           {
-            key: 'dsh-open-tunnel-empty-list',
+            key: 'myoc-open-tunnel-empty-list',
             w: 'full',
             fill: 'surface-1',
             border: 'border-weak',
@@ -562,7 +562,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ],
         ),
       );
-      return ui.col({ key: 'dsh-open-tunnel-section', w: 'full', gap: 8 }, items);
+      return ui.col({ key: 'myoc-open-tunnel-section', w: 'full', gap: 8 }, items);
     }
     for (const tunnel of tunnels) {
       const id = typeof tunnel.id === 'string' ? tunnel.id : '';
@@ -580,7 +580,7 @@ module.exports = plugin.defineWindow((ctx) => {
       items.push(
         ui.frame(
           {
-            key: `dsh-tunnel-${id}`,
+            key: `myoc-tunnel-${id}`,
             w: 'full',
             fill: 'surface-1',
             border: 'border-weak',
@@ -616,7 +616,7 @@ module.exports = plugin.defineWindow((ctx) => {
               ]),
               ui.row({ gap: 4, align: 'center' }, [
                 ui.switch({
-                  key: `dsh-tunnel-toggle-${id}`,
+                  key: `myoc-tunnel-toggle-${id}`,
                   checked: !disabled,
                   disabled: busy,
                   label: `启用隧道 ${displayName || id || ''}`.trim(),
@@ -626,7 +626,7 @@ module.exports = plugin.defineWindow((ctx) => {
                   }),
                 }),
                 ui.iconButton({
-                  key: `dsh-tunnel-rename-${id}`,
+                  key: `myoc-tunnel-rename-${id}`,
                   icon: 'pencil-line',
                   label: '改名',
                   help: '改名',
@@ -638,7 +638,7 @@ module.exports = plugin.defineWindow((ctx) => {
                   }),
                 }),
                 ui.iconButton({
-                  key: `dsh-tunnel-delete-${id}`,
+                  key: `myoc-tunnel-delete-${id}`,
                   icon: 'trash',
                   label: '删除',
                   help: '删除',
@@ -656,15 +656,15 @@ module.exports = plugin.defineWindow((ctx) => {
         ),
       );
     }
-    return ui.col({ key: 'dsh-open-tunnel-section', w: 'full', gap: 8 }, items);
+    return ui.col({ key: 'myoc-open-tunnel-section', w: 'full', gap: 8 }, items);
   }
 
   function renderDeviceSection(v) {
     const devices = Array.isArray(management.devices) ? management.devices : [];
     const items = [
-      ui.row({ key: 'dsh-devices-summary', w: 'full', gap: 8, align: 'center' }, [
+      ui.row({ key: 'myoc-devices-summary', w: 'full', gap: 8, align: 'center' }, [
         ui.icon('monitor', { size: 15, color: 'icon-weak' }),
-        ui.text('DSH 设备', { size: 13, weight: 'semibold', color: 'text-strong' }),
+        ui.text('设备', { size: 13, weight: 'semibold', color: 'text-strong' }),
         ui.badge({ text: String(devices.length), variant: 'neutral' }),
       ]),
     ];
@@ -672,7 +672,7 @@ module.exports = plugin.defineWindow((ctx) => {
       items.push(
         ui.frame(
           {
-            key: 'dsh-devices-empty',
+            key: 'myoc-devices-empty',
             w: 'full',
             fill: 'surface-1',
             border: 'border-weak',
@@ -683,11 +683,11 @@ module.exports = plugin.defineWindow((ctx) => {
           },
           [
             ui.icon('monitor', { size: 18, color: 'icon-weak' }),
-            ui.text('暂无 DSH 设备。', { size: 13, color: 'text-weak' }),
+            ui.text('暂无 设备。', { size: 13, color: 'text-weak' }),
           ],
         ),
       );
-      return ui.col({ key: 'dsh-devices-section', w: 'full', gap: 8 }, items);
+      return ui.col({ key: 'myoc-devices-section', w: 'full', gap: 8 }, items);
     }
     for (const device of devices) {
       const id = typeof device.deviceId === 'string' ? device.deviceId : '';
@@ -701,7 +701,7 @@ module.exports = plugin.defineWindow((ctx) => {
       items.push(
         ui.frame(
           {
-            key: `dsh-device-${id}`,
+            key: `myoc-device-${id}`,
             w: 'full',
             fill: 'surface-1',
             border: 'border-weak',
@@ -740,7 +740,7 @@ module.exports = plugin.defineWindow((ctx) => {
               ]),
               ui.row({ gap: 4, align: 'center' }, [
                 ui.iconButton({
-                  key: `dsh-device-rename-${id}`,
+                  key: `myoc-device-rename-${id}`,
                   icon: 'pencil-line',
                   label: '改名',
                   help: '改名',
@@ -752,7 +752,7 @@ module.exports = plugin.defineWindow((ctx) => {
                   }),
                 }),
                 ui.iconButton({
-                  key: `dsh-device-delete-${id}`,
+                  key: `myoc-device-delete-${id}`,
                   icon: 'trash',
                   label: '删除',
                   help: '删除',
@@ -770,16 +770,16 @@ module.exports = plugin.defineWindow((ctx) => {
         ),
       );
     }
-    return ui.col({ key: 'dsh-devices-section', w: 'full', gap: 8 }, items);
+    return ui.col({ key: 'myoc-devices-section', w: 'full', gap: 8 }, items);
   }
 
   function renderManagementTab(v) {
     const items = [];
     const loading = management.phase === 'loading' || management.phase === 'refreshing';
     items.push(
-      ui.row({ key: 'dsh-management-toolbar', w: 'full', align: 'center', justify: 'between', gap: 8 }, [
+      ui.row({ key: 'myoc-management-toolbar', w: 'full', align: 'center', justify: 'between', gap: 8 }, [
         ui.text('设备与隧道', {
-          key: 'dsh-management-summary',
+          key: 'myoc-management-summary',
           size: 13,
           weight: 'medium',
           color: 'text-weak',
@@ -788,7 +788,7 @@ module.exports = plugin.defineWindow((ctx) => {
           truncate: true,
         }),
         ui.button({
-          key: 'dsh-management-refresh',
+          key: 'myoc-management-refresh',
           text: loading ? '刷新中…' : '刷新',
           icon: 'refresh',
           variant: 'ghost',
@@ -804,7 +804,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (management.error) {
       items.push(
         ui.text(management.error, {
-          key: 'dsh-management-error',
+          key: 'myoc-management-error',
           size: 12,
           color: 'status-danger',
           role: 'alert',
@@ -814,7 +814,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     if (management.phase === 'loading') {
       items.push(
-        ui.row({ key: 'dsh-management-loading', w: 'full', gap: 8, align: 'center' }, [
+        ui.row({ key: 'myoc-management-loading', w: 'full', gap: 8, align: 'center' }, [
           ui.loader({ size: 18 }),
           ui.text('正在加载设备与隧道列表…', { size: 13, color: 'text-weak' }),
         ]),
@@ -826,7 +826,7 @@ module.exports = plugin.defineWindow((ctx) => {
       items.push(
         ui.frame(
           {
-            key: 'dsh-management-hint',
+            key: 'myoc-management-hint',
             w: 'full',
             fill: 'surface-1',
             border: 'border-weak',
@@ -847,7 +847,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ),
       );
     }
-    return ui.col({ key: 'dsh-management-tab', w: 'full', gap: 16 }, items);
+    return ui.col({ key: 'myoc-management-tab', w: 'full', gap: 16 }, items);
   }
 
   function renderDialog(v) {
@@ -865,20 +865,20 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.text(formatExpiry(config.expiresAt, System.Now()), { size: 12, color: 'text-weak' }),
         ]),
         ui.button({
-          key: 'dsh-logout', text: '退出登录', variant: 'ghost', size: 'small',
+          key: 'myoc-logout', text: '退出登录', variant: 'ghost', size: 'small',
           loading: session.phase === 'signing-out', onPress: v.Handler(doLogout),
         }),
       ]));
       if (management.status?.enabled) {
         const url = management.status.publicUrl;
         const current = typeof url === 'string' && url.replace(/\/$/, '').replace(/:443$/, '') === selected;
-        items.push(ui.frame({ key: 'dsh-relay', w: 'full', fill: 'surface-1', radius: 10, gap: 8, pad: 14 }, [
+        items.push(ui.frame({ key: 'myoc-relay', w: 'full', fill: 'surface-1', radius: 10, gap: 8, pad: 14 }, [
           ui.text(url || '未配置 OpenTunnel 公网地址', { size: 13, weight: 'medium', color: 'text-strong', wrap: true }),
           ui.text('首次创建隧道时，MYOC 将开放一次注册，最多两分钟。退出登录不会断开已开启的远程访问。', {
             size: 12, color: 'text-weak', wrap: true,
           }),
           ui.row({ w: 'full', gap: 8, wrap: true }, [ui.button({
-            key: 'dsh-use-server', text: current ? '已选用此服务器' : '使用此服务器', variant: current ? 'ghost' : 'primary',
+            key: 'myoc-use-server', text: current ? '已选用此服务器' : '使用此服务器', variant: current ? 'ghost' : 'primary',
             disabled: current || management.phase !== 'ready' || !!management.error || session.phase !== 'signed-in',
             onPress: v.Handler(() => {
               try {
@@ -895,12 +895,12 @@ module.exports = plugin.defineWindow((ctx) => {
       }
       items.push(renderManagementTab(v));
     }
-    return ui.col({ key: 'dsh-remote-dialog-body', w: 'full', h: 'full' }, [
+    return ui.col({ key: 'myoc-remote-dialog-body', w: 'full', h: 'full' }, [
       ui.dialogHeader({
-        key: 'dsh-dialog-header', title: '自建服务器',
-        description: connected ? config.serverUrl : '登录 DSH Remote 后，选择本机使用的 OpenTunnel 服务器。',
+        key: 'myoc-dialog-header', title: '自建服务器',
+        description: connected ? config.serverUrl : '登录 MYOC Remote 后，选择本机使用的 OpenTunnel 服务器。',
       }),
-      ui.col({ key: 'dsh-dialog-scroll', w: 'full', grow: 1, minH: 0, scrollY: true, px: 16, py: 16, gap: 16 }, items),
+      ui.col({ key: 'myoc-dialog-scroll', w: 'full', grow: 1, minH: 0, scrollY: true, px: 16, py: 16, gap: 16 }, items),
     ]);
   }
 
@@ -911,7 +911,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   ctx.AddCommand({
-    id: 'open', title: '远程连接', hidden: true, slash: { name: 'dsh-remote' },
+    id: 'open', title: '远程连接', hidden: true, slash: { name: 'myoc-remote' },
     run: () => Commands.Run('pairing.open'),
   });
   ctx.AddCommand({ id: 'wake', title: '检查自建服务器', hidden: true, run: () => {} });
@@ -929,7 +929,7 @@ module.exports = plugin.defineWindow((ctx) => {
     id: DIALOG_ID,
     title: '自建服务器',
     size: 'large',
-    render: (v) => v.Memo('dsh-remote-dialog', version(), () => renderDialog(v)),
+    render: (v) => v.Memo('myoc-remote-dialog', version(), () => renderDialog(v)),
     onDismiss: dismissManager,
   });
   if (dialogContribution) contributions.push(dialogContribution);

@@ -16,7 +16,7 @@
   "relay.switch": "切换连接方式？",
   "relay.warning": "切换到 {{api}} 会关闭远程访问并断开已配对设备。要恢复连接，请重新配对。",
   "relay.confirm": "断开并切换",
-  "relay.unavailable": "请先在插件管理中启用 DSH Remote，再使用自建服务器。",
+  "relay.unavailable": "请先在插件管理中启用 MYOC Remote，再使用自建服务器。",
   "relay.changed": "连接方式已更改，请重新打开配对窗口。",
   "relay.mismatch": "本机隧道与所选服务器不一致，无法配对。",
   "relay.loading": "正在读取连接设置…",

@@ -36,7 +36,7 @@ Copy-Item -LiteralPath $cliPath -Destination "$stage/opencode-cli.exe"
 Set-Content -LiteralPath "$stage/opencode-cli.version" -Value $Version -Encoding ascii -NoNewline
 Copy-Item -LiteralPath 'apps/desktop/assets/icon-prod/art-512.png' -Destination "$stage/notification-icon.png"
 Copy-Item -LiteralPath 'LICENSE','THIRD_PARTY_NOTICES.md' -Destination $stage
-Copy-Item -LiteralPath 'plugins/dsh-remote-manager/LICENSE' -Destination "$stage/LICENSE-DSH-Remote"
+Copy-Item -LiteralPath 'plugins/myoc-remote-manager/LICENSE' -Destination "$stage/LICENSE-DSH-Remote"
 $locales = (Get-Content -LiteralPath 'crates/opencode-i18n/locales/locales.json' -Encoding UTF8 -Raw | ConvertFrom-Json).locales
 # The i18n build script writes three levels up from OUT_DIR. Cargo's split layout adds a level.
 $languages = if (Test-Path -LiteralPath "$bin/i18n") { "$bin/i18n" } else { "$bin/build/i18n" }

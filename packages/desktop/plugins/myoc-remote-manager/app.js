@@ -42,7 +42,7 @@ module.exports = plugin.defineApp((ctx) => {
   let result = null;
 
   function publish() {
-    Contracts.Provide('dsh-remote-manager.service', { request, release, result });
+    Contracts.Provide('myoc-remote-manager.service', { request, release, result });
   }
 
   function request(input) {
@@ -67,7 +67,7 @@ module.exports = plugin.defineApp((ctx) => {
     if (current !== state || current.version !== config.Version()) return release(current.id);
     if (relayOrigin(status) !== input.api) throw new Error('当前登录的服务器与所选连接不一致。');
     if (input.hostname) {
-      // Without an admin token DSH only lists disabled IDs. The selected SDK
+      // Without an admin token the server only lists disabled IDs. The selected SDK
       // profile must then use <id>.<host>, also checked against the live URL by pairing.
       const [id, ...domain] = input.hostname.split('.');
       const tunnels = Array.isArray(status.tunnels) ? status.tunnels : [];
@@ -97,7 +97,7 @@ module.exports = plugin.defineApp((ctx) => {
       if (current.phase === 'open') timer = task.delay(120, () => { timer = null; release(id); });
       publish();
       // A dismissed dialog has already released its subscriptions.
-      if (action === 'closed' && event.error) Toast.Error('DSH Remote', event.error);
+      if (action === 'closed' && event.error) Toast.Error('MYOC Remote', event.error);
       return;
     }
     if (action === 'close' && timer != null) {

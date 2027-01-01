@@ -25,7 +25,7 @@ fn show_dev(app: &App) -> bool {
 
 fn can_toggle(lp: &Plugin, dev: bool) -> bool {
     dev || lp.tier != Tier::Bundled || lp.manifest.navigation.is_some()
-        || lp.manifest.id == crate::plugin_host::DSH_REMOTE || matches!(lp.life, Life::Disabled)
+        || lp.manifest.id == crate::plugin_host::MYOC_REMOTE || matches!(lp.life, Life::Disabled)
 }
 
 fn listed_in_settings(lp: &Plugin, dev: bool) -> bool {

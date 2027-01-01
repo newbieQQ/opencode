@@ -79,7 +79,7 @@ module.exports = plugin.defineWindow((ctx) => {
         description: I18n.T("description"),
         entries: [
             { id: "pairing", title: I18n.T("title"), keywords: "pair device qr phone remote 配对 远程连接" },
-            { id: "settings-relay", title: I18n.T("relay.title"), keywords: "DSH self-hosted OpenTunnel 自建服务器 防蹭" },
+            { id: "settings-relay", title: I18n.T("relay.title"), keywords: "MYOC Remote self-hosted OpenTunnel 自建服务器 防蹭" },
             {
                 id: "settings-remote-access",
                 title: I18n.T("remote.title"),
@@ -126,7 +126,7 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddCommand({
         id: "open",
         title: I18n.T("command.title"),
-        keywords: "pair remote DSH OpenTunnel 二维码 配对 自建服务器",
+        keywords: "pair remote MYOC Remote OpenTunnel 二维码 配对 自建服务器",
         group: I18n.T("command.category.server"),
         slash: { name: "pair" },
         run: () => {

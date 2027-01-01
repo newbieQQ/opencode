@@ -87,7 +87,7 @@ pub use trust::dialog as trust_dialog;
 pub use ui::slots::{composer_before_slots, composer_toolbar_slots, draft_pill_views, location_menu_slots, panel_end_slots, panel_end_slots_version, panel_new_list_slots, panel_new_slots};
 pub use ui::view::settings_section;
 
-const DSH_REMOTE: &str = "dsh-remote-manager";
+const MYOC_REMOTE: &str = "myoc-remote-manager";
 
 thread_local! {
     static EPOCH: Cell<u64> = const { Cell::new(0) };

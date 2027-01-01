@@ -95,12 +95,12 @@ function normalizeServerOrigin(input) {
   return `${scheme}://${normalizedHost}${port === null ? '' : `:${port}`}`;
 }
 
-// DSH's management endpoint and the public OpenTunnel API can be on different hosts.
+// the server's management endpoint and the public OpenTunnel API can be on different hosts.
 function relayOrigin(status) {
   if (!status || status.enabled !== true) throw new Error('服务器未启用 OpenTunnel。');
   const api = normalizeServerOrigin(status.publicUrl).replace(/:443$/, '');
   if (!api.startsWith('https://') || api === 'https://opentunnel.xyz') {
-    throw new Error('请在 DSH 服务器上配置自建 OpenTunnel 的 HTTPS 公网地址。');
+    throw new Error('请在自建服务器上配置 OpenTunnel 的 HTTPS 公网地址。');
   }
   return api;
 }
@@ -193,7 +193,7 @@ function createApiClient(fetchAsync) {
 
   function requireToken(token) {
     if (typeof token !== 'string' || !token) {
-      throw new ApiClientError('请先登录 DSH Remote 服务端', {
+      throw new ApiClientError('请先登录 MYOC Remote 服务端', {
         status: 401,
         code: 'UNAUTHORIZED',
         unauthorized: true,
